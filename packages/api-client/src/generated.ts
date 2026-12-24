@@ -1507,6 +1507,11 @@ export interface components {
             /** Format: uuid */
             media_file_id: string;
             native_hls_url?: string | null;
+            /**
+             * @description The original file at a private path, for players that hold one URL for longer than an
+             *     access token lasts. Each read rechecks the opening sign-in, profile and permissions.
+             */
+            native_stream_url?: string | null;
             series_tracks?: null | components["schemas"]["SeriesTracksDto"];
             /** Format: uuid */
             session_id: string;

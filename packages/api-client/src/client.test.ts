@@ -61,6 +61,21 @@ describe("PrismClient direct-first and 1:1 relay fallback", () => {
     expect(() => client.workerStreamUrl(signed, "a+b")).toThrow();
   });
 
+  it("gives players a link without the account token, or the token for an older worker", () => {
+    const client = new PrismClient({
+      baseUrl: "http://worker", relayUrl: "https://relay", relayLinkageKeyId: "key", relayLinkageKey: "link",
+      getAccessToken: () => "a+b",
+    });
+    const older = { stream_url: "/api/v1/stream/file", media_file_id: "file", session_id: "play" };
+    expect(client.playerStreamUrl(older)).toBe("http://worker/api/v1/stream/file?token=a%2Bb");
+    const link = "/api/v1/stream/play/native/private";
+    expect(client.playerStreamUrl({ ...older, native_stream_url: link })).toBe("http://worker" + link);
+    expect(client.playerStreamUrl({ ...older, stream_url: link, native_stream_url: link })).toBe("https://relay" + link);
+    for (const path of ["https://unrelated/file", "/api/v1/stream/other/native/private"]) {
+      expect(() => client.playerStreamUrl({ ...older, native_stream_url: path })).toThrow();
+    }
+  });
+
   it("keeps native subtitle links on the issuing server and rejects unrelated paths", () => {
     const client = new PrismClient({
       baseUrl: "http://worker", relayUrl: "https://relay", relayLinkageKeyId: "key", relayLinkageKey: "link",

@@ -359,6 +359,19 @@ export class PrismClient {
     return `${this.activeBaseUrl}${path}?token=${encodeURIComponent(accessToken ?? "")}`;
   }
 
+  /** A file URL a media element or mpv can hold for as long as it plays, whatever happens to the access token. */
+  playerStreamUrl(
+    session: Pick<PlaybackSessionResponse, "stream_url" | "native_stream_url" | "session_id" | "media_file_id">,
+  ): string {
+    const link = session.native_stream_url;
+    // Relay sessions already stream from their private link, and an older worker sends none.
+    if (!link || link === session.stream_url) {
+      return this.workerStreamUrl(session, this.config.getAccessToken?.() ?? null);
+    }
+    if (!link.startsWith(`/api/v1/stream/${session.session_id}/native/`)) throw new Error("Unexpected file link from the worker.");
+    return this.activeBaseUrl + link;
+  }
+
   /** Reads a session's file from the worker. Outlives the access token the session opened with. */
   fetchWorkerFile(
     session: Pick<PlaybackSessionResponse, "stream_url" | "session_id" | "media_file_id">,

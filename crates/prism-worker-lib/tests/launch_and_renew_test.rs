@@ -1324,6 +1324,145 @@ async fn native_hls_links_are_scoped_to_one_conversion_and_sign_in() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn direct_file_links_outlive_a_token_but_not_the_sign_in() {
+    let media = tempfile::tempdir().unwrap();
+    let clip = media.path().join("Local Clip (2020).mp4");
+    make_clip(&clip);
+    let worker = Harness::start(media.path(), None).await;
+    worker.scan().await;
+    let item = wait_filed(&worker, "Local Clip").await;
+    let original = std::fs::read(&clip).unwrap();
+    let read = async |path: &str| {
+        let response = worker
+            .http
+            .get(format!("{}{path}", worker.base))
+            .header(reqwest::header::RANGE, "bytes=16-47")
+            .send()
+            .await
+            .map_err(reqwest::Error::without_url)
+            .unwrap();
+        let status = response.status();
+        if status.is_success() {
+            assert_eq!(
+                response.headers()[reqwest::header::CACHE_CONTROL],
+                "private, no-store"
+            );
+            assert_eq!(response.bytes().await.unwrap().as_ref(), &original[16..48]);
+        }
+        status
+    };
+    let open = async |token: &str| {
+        let (status, body) = open_with_container(&worker, token, &item, "mp4").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["delivery"], "worker_stream");
+        serde_json::from_value::<PlaybackSessionResponse>(body).unwrap()
+    };
+
+    let tablet = sign_in(&worker, "admin", "admin-password", "file-tablet").await;
+    let first = open(&tablet.access_token).await;
+    let second = open(&worker.token).await;
+    // Older apps check the plain path and keep adding their own token to it.
+    assert_eq!(
+        first.stream_url,
+        format!("/api/v1/stream/{}", first.media_file_id)
+    );
+    assert_eq!(read(&first.stream_url).await, StatusCode::UNAUTHORIZED);
+    let link = first.native_stream_url.unwrap();
+    let sibling = second.native_stream_url.unwrap();
+    assert_eq!(read(&link).await, StatusCode::PARTIAL_CONTENT);
+    let wrong = link.replace(
+        &first.session_id.to_string(),
+        &second.session_id.to_string(),
+    );
+    assert_eq!(read(&wrong).await, StatusCode::UNAUTHORIZED);
+    let capability = link.rsplit('/').next().unwrap();
+    assert_eq!(
+        call(&worker, Method::GET, capability, "/api/v1/auth/me", None)
+            .await
+            .0,
+        StatusCode::UNAUTHORIZED
+    );
+
+    let refreshed: AuthResponse = worker
+        .http
+        .post(format!("{}/api/v1/auth/refresh", worker.base))
+        .json(&json!({"refresh_token": tablet.refresh_token}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(read(&link).await, StatusCode::PARTIAL_CONTENT);
+
+    let profile = worker
+        .post(
+            "/api/v1/me/profiles",
+            json!({"name": "Kids", "is_kids": true, "max_content_rating": "PG", "allow_unrated": true}),
+        )
+        .await;
+    for target in [profile["id"].clone(), Value::Null] {
+        let (status, _) = call(
+            &worker,
+            Method::POST,
+            &refreshed.access_token,
+            "/api/v1/me/profiles/select",
+            Some(json!({"profile_id": target, "password": "admin-password"})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(read(&link).await, StatusCode::UNAUTHORIZED);
+        assert_eq!(read(&sibling).await, StatusCode::PARTIAL_CONTENT);
+    }
+
+    let (guest, permissions, grant) = read_only_guest(&worker).await;
+    let shared = open(&guest).await.native_stream_url.unwrap();
+    assert_eq!(read(&shared).await, StatusCode::PARTIAL_CONTENT);
+    worker.put(&permissions, json!({"permissions": []})).await;
+    assert_eq!(read(&shared).await, StatusCode::FORBIDDEN);
+    worker.put(&permissions, grant).await;
+    assert_eq!(read(&shared).await, StatusCode::PARTIAL_CONTENT);
+
+    // Like a cast link, only a digest is stored. It ends after 12 hours however recently it was read.
+    let pool = worker.worker.state.db.pool();
+    let hours: f64 = sqlx::query_scalar(
+        "SELECT EXTRACT(EPOCH FROM expires_at - NOW())::float8 / 3600 FROM file_links
+         WHERE session_id = $1 AND token_hash <> convert_to($2, 'UTF8')",
+    )
+    .bind(second.session_id)
+    .bind(sibling.rsplit('/').next().unwrap())
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert!((11.9..=12.0).contains(&hours), "{hours}");
+    sqlx::query("UPDATE file_links SET expires_at = NOW() WHERE session_id = $1")
+        .bind(second.session_id)
+        .execute(pool)
+        .await
+        .unwrap();
+    assert_eq!(read(&sibling).await, StatusCode::UNAUTHORIZED);
+
+    let active = open(&refreshed.access_token)
+        .await
+        .native_stream_url
+        .unwrap();
+    assert_eq!(read(&active).await, StatusCode::PARTIAL_CONTENT);
+    let (status, _) = call(
+        &worker,
+        Method::POST,
+        &refreshed.access_token,
+        "/api/v1/auth/logout",
+        None,
+    )
+    .await;
+    assert!(status.is_success());
+    assert_eq!(read(&active).await, StatusCode::UNAUTHORIZED);
+    worker.worker.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn hls_access_follows_the_opening_profile_and_current_permissions() {
     let media = tempfile::tempdir().unwrap();
     make_clip(&media.path().join("Local Clip (2020).mp4"));

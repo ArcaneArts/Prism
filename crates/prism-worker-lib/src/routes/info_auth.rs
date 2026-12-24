@@ -15,7 +15,15 @@ use crate::auth::AuthUser;
 use crate::error::AppResult;
 use crate::state::WorkerState;
 
-pub(crate) const ACCESS_TOKEN_TTL_SECS: i64 = 15 * 60;
+/// How long an access token lasts: 15 minutes, or `PRISM_ACCESS_TOKEN_TTL_SECS` (at least 10 s;
+/// tests use a short one to watch clients refresh during playback).
+pub(crate) fn access_token_ttl_secs() -> i64 {
+    std::env::var("PRISM_ACCESS_TOKEN_TTL_SECS")
+        .ok()
+        .and_then(|value| value.trim().parse::<i64>().ok())
+        .filter(|seconds| (10..=15 * 60).contains(seconds))
+        .unwrap_or(15 * 60)
+}
 pub(crate) const REFRESH_TOKEN_TTL_DAYS: i64 = 30;
 
 pub fn user_row_to_dto(u: &users_repo::UserRow) -> UserDto {
@@ -120,7 +128,7 @@ pub async fn bootstrap(
         created.session.id,
         user.is_admin,
         user.is_owner,
-        ACCESS_TOKEN_TTL_SECS,
+        access_token_ttl_secs(),
     )?;
 
     let relay_linkage = build_relay_linkage(
@@ -135,7 +143,7 @@ pub async fn bootstrap(
         Json(AuthResponse {
             access_token,
             refresh_token: created.refresh_token,
-            expires_in_secs: ACCESS_TOKEN_TTL_SECS as u64,
+            expires_in_secs: access_token_ttl_secs() as u64,
             user: user_row_to_dto(&user),
             relay_linkage,
         }),
@@ -173,7 +181,7 @@ pub async fn login(
         created.session.id,
         user.is_admin,
         user.is_owner,
-        ACCESS_TOKEN_TTL_SECS,
+        access_token_ttl_secs(),
     )?;
 
     let relay_linkage = build_relay_linkage(
@@ -186,7 +194,7 @@ pub async fn login(
     Ok(Json(AuthResponse {
         access_token,
         refresh_token: created.refresh_token,
-        expires_in_secs: ACCESS_TOKEN_TTL_SECS as u64,
+        expires_in_secs: access_token_ttl_secs() as u64,
         user: user_row_to_dto(&user),
         relay_linkage,
     }))
@@ -216,13 +224,13 @@ pub async fn refresh(
         new_session.id,
         user.is_admin,
         user.is_owner,
-        ACCESS_TOKEN_TTL_SECS,
+        access_token_ttl_secs(),
     )?;
 
     Ok(Json(AuthResponse {
         access_token,
         refresh_token: new_refresh_token,
-        expires_in_secs: ACCESS_TOKEN_TTL_SECS as u64,
+        expires_in_secs: access_token_ttl_secs() as u64,
         user: user_row_to_dto(&user),
         relay_linkage: None,
     }))
@@ -261,12 +269,12 @@ pub async fn companion(
         created.session.id,
         auth.user.is_admin,
         auth.user.is_owner,
-        ACCESS_TOKEN_TTL_SECS,
+        access_token_ttl_secs(),
     )?;
     Ok(Json(AuthResponse {
         access_token,
         refresh_token: created.refresh_token,
-        expires_in_secs: ACCESS_TOKEN_TTL_SECS as u64,
+        expires_in_secs: access_token_ttl_secs() as u64,
         user: user_row_to_dto(&auth.user),
         relay_linkage: None,
     }))

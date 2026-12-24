@@ -274,6 +274,7 @@ public struct TVPlaybackSession: Codable, Sendable, Equatable {
     public let mediaFileId: String
     public let delivery: String
     public let streamUrl: String
+    public let nativeStreamUrl: String?
     public let nativeHlsUrl: String?
     public let streamStartMs: Int64?
     public let decryption: TVS3Decryption?
@@ -285,6 +286,7 @@ public struct TVPlaybackSession: Codable, Sendable, Equatable {
         case mediaFileId = "media_file_id"
         case delivery
         case streamUrl = "stream_url"
+        case nativeStreamUrl = "native_stream_url"
         case nativeHlsUrl = "native_hls_url"
         case streamStartMs = "stream_start_ms"
         case decryption

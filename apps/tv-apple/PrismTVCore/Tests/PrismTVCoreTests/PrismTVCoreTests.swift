@@ -62,6 +62,7 @@ final class PrismTVCoreTests: XCTestCase {
             mediaFileId: UUID().uuidString,
             delivery: "s3_direct",
             streamUrl: "http://127.0.0.1:\(originPort)/obj.enc",
+            nativeStreamUrl: nil,
             nativeHlsUrl: nil,
             streamStartMs: nil,
             decryption: TVS3Decryption(
@@ -90,6 +91,25 @@ final class PrismTVCoreTests: XCTestCase {
         let (slice, resp) = try await URLSession.shared.data(for: req)
         XCTAssertEqual((resp as? HTTPURLResponse)?.statusCode, 206)
         XCTAssertEqual([UInt8](slice), Array(plaintext[4000...5099]))
+    }
+
+    func testWorkerFilesPreferTheLinkThatOutlivesTheToken() async throws {
+        func resolved(_ link: String?) async throws -> String {
+            let session = TVPlaybackSession(
+                sessionId: "play", mediaFileId: "file", delivery: "worker_stream",
+                streamUrl: "/api/v1/stream/file", nativeStreamUrl: link, nativeHlsUrl: nil,
+                streamStartMs: nil, decryption: nil, durationMs: 12_000, markers: []
+            )
+            return try await PrismTVPlaybackResolver.resolvePlayableURL(
+                session: session, baseURL: URL(string: "http://127.0.0.1:8420")!, accessToken: "tok",
+                loopback: LoopbackDecryptServer()
+            ).absoluteString
+        }
+        let link = try await resolved("/api/v1/stream/play/native/private_-9")
+        XCTAssertEqual(link, "http://127.0.0.1:8420/api/v1/stream/play/native/private_-9")
+        // A worker from before the link existed still needs the token.
+        let older = try await resolved(nil)
+        XCTAssertEqual(older, "http://127.0.0.1:8420/api/v1/stream/file?token=tok")
     }
 
     func testLiveWorkerSmokeWhenConfigured() async throws {

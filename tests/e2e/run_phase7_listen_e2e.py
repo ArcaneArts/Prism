@@ -83,8 +83,10 @@ def listen(ctx, prepared):
             if response.request.method == "DELETE":
                 stopped.append((path.rsplit("/", 1)[1], response.status))
             else:
-                signed = "authorization" in response.request.headers and not urlsplit(response.url).query
-                assets.append((path.rsplit("/", 1)[1], response.status, signed))
+                # The private link stands alone: no account token in a header or the address.
+                private = "/native/" in path and not urlsplit(response.url).query
+                assets.append((path.rsplit("/", 1)[1], response.status,
+                               private and "authorization" not in response.request.headers))
 
     page.on("response", record)
     go(page, "listen", "music")
@@ -106,7 +108,7 @@ def listen(ctx, prepared):
         assert sessions[1].json()["media_file_id"] == session["media_file_id"]
     frequency = hear(element, 440)
     assert all(any(name.endswith(ext) for name, _, _ in assets) for ext in (".m3u8", ".mp4", ".m4s"))
-    assert all(status == 200 and signed for _, status, signed in assets), assets
+    assert all(status == 200 and private for _, status, private in assets), assets
     print(f"[ok] {frequency} Hz after authenticated playlist, init and audio segments")
     toggle = page.get_by_test_id("mini-player-toggle")
     toggle.click()
@@ -135,19 +137,18 @@ def listen(ctx, prepared):
         else:
             route.continue_()
 
-    first_segment = "**/transcode/*/seg_00000.m4s*"
+    first_segment = "**/transcode/**/seg_00000.m4s*"
     page.route(first_segment, intercept_first_segment)
 
     def seek_holding_segment(key):
         nonlocal hold_segment
         hold_segment = True
-        with page.expect_response(SESSION) as start, page.expect_response("**/transcode/*/init.mp4*") as init:
+        with page.expect_response(SESSION) as start, page.expect_response("**/transcode/**/init.mp4*") as init:
             timeline.press(key)
         assert start.value.ok and init.value.ok and init.value.body()
         session_id = start.value.json()["session_id"]
         request = take_request(page, held)
-        assert urlsplit(init.value.url).path.endswith(f"/{session_id}/init.mp4")
-        assert urlsplit(request.request.url).path.endswith(f"/{session_id}/seg_00000.m4s")
+        assert f"/{session_id}/native/" in init.value.url and f"/{session_id}/native/" in request.request.url
         return session_id, request
 
     session_id, request = seek_holding_segment("ArrowLeft")

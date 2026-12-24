@@ -225,7 +225,7 @@ def check_recovery(api, page, video, track):
     video.evaluate("video => { video.currentTime = 5.25; }")
     check_position(video, 5.25)
     held = []
-    page.route("**/api/v1/transcode/*/seg_00001.m4s*", lambda route: held.append(route), times=1)
+    page.route("**/api/v1/transcode/**/seg_00001.m4s*", lambda route: held.append(route), times=1)
     with page.expect_response(endpoint) as opened:
         track.select_option("2")
     session = opened.value.json()
@@ -243,8 +243,8 @@ def check_recovery(api, page, video, track):
     assert badge.get_attribute("data-reason") == session["decision_reason"]
     assert page.get_by_test_id("watch-party-btn").count() == 0
     capture(page, page.get_by_test_id("video-player-modal"), "stopped")
-    page.route("**/api/v1/transcode/*/seg_00001.m4s*", lambda route: held.append(route), times=1)
-    playlist = "**/api/v1/transcode/*/index.m3u8*"
+    page.route("**/api/v1/transcode/**/seg_00001.m4s*", lambda route: held.append(route), times=1)
+    playlist = "**/api/v1/transcode/**/index.m3u8*"
     page.route(playlist, lambda route: growing_playlist(route, 4), times=1)
     with page.expect_response(endpoint) as replacement, page.expect_response(playlist) as initial, page.expect_request(
             lambda request: "/transcode/" in request.url and "/seg_" in request.url) as first:
@@ -280,7 +280,7 @@ def check_recovery(api, page, video, track):
     print(f"[ok] denied fragment stopped HLS, keyboard retry resumed {heard} Hz at {restarted['start_position_ms']} ms")
     video.evaluate("video => { video.pause(); video.currentTime = 7.33; }")
     check_position(video)
-    page.route("**/api/v1/stream/*", lambda route: route.fulfill(
+    page.route("**/api/v1/stream/**", lambda route: route.fulfill(
         status=200, content_type="video/webm", body=b"not a video"), times=1)
     track.select_option("1")
     retry.wait_for(timeout=8000)
@@ -376,7 +376,7 @@ def section_audio(ctx, item_id):
             return add.call(this, type, ...args);
         };
     }""")
-    playlist = "**/transcode/*/index.m3u8*"
+    playlist = "**/transcode/**/index.m3u8*"
     snapshots = iter([1, 4])
     page.route(playlist, lambda route: growing_playlist(route, next(snapshots)), times=2)
     track.focus()
@@ -390,7 +390,7 @@ def section_audio(ctx, item_id):
         assert first.value.text().count("#EXTINF:") == 1
         page.wait_for_function("typeof window.releaseSource === 'function'")
     assert refreshed.value.text().count("#EXTINF:") == 4
-    with page.expect_request("**/transcode/*/seg_*.m4s*") as opening:
+    with page.expect_request("**/transcode/**/seg_*.m4s*") as opening:
         page.evaluate("window.releaseSource()")
     segment = opening.value.url.split("?")[0].rsplit("/", 1)[-1]
     assert segment == "seg_00000.m4s", segment
@@ -478,8 +478,61 @@ def section_audio(ctx, item_id):
     browser_context.close()
 
 
+# Chromium has --mute-audio. WebKit has no equivalent and would play every test tone on the
+# host's speakers. Keep every element natively muted, always, while the page sees the state it
+# asked for. Never unmute one because Web Audio captured it: WebKit can play native HLS straight
+# to the device regardless. Web Audio still reads a muted element, and its own output ends in a
+# gain of zero.
+SILENT_WEBKIT = """(() => {
+    const media = HTMLMediaElement.prototype;
+    const muted = Object.getOwnPropertyDescriptor(media, 'muted');
+    const requested = new WeakMap(), sinks = new WeakMap();
+    const quiet = element => { if (!muted.get.call(element)) muted.set.call(element, true); };
+    Object.defineProperty(media, 'muted', {
+        configurable: true, enumerable: true,
+        get() { return Boolean(requested.get(this)); },
+        set(value) { requested.set(this, Boolean(value)); quiet(this); },
+    });
+    for (const name of ['play', 'load']) {
+        const original = media[name];
+        media[name] = function () { quiet(this); return original.apply(this, arguments); };
+    }
+    const src = Object.getOwnPropertyDescriptor(media, 'src');
+    Object.defineProperty(media, 'src', {...src, set(value) { quiet(this); src.set.call(this, value); }});
+    for (const name of ['loadstart', 'loadedmetadata', 'play', 'playing', 'volumechange'])
+        document.addEventListener(name, event => event.target instanceof HTMLMediaElement && quiet(event.target), true);
+    const connect = AudioNode.prototype.connect;
+    AudioNode.prototype.connect = function (target, ...rest) {
+        if (!(target instanceof AudioDestinationNode)) return connect.call(this, target, ...rest);
+        let sink = sinks.get(target);
+        if (!sink) {
+            sink = target.context.createGain();
+            sink.gain.value = 0;
+            connect.call(sink, target);
+            sinks.set(target, sink);
+        }
+        connect.call(this, sink, ...rest);
+        return target;
+    };
+    window.nativelyMuted = element => muted.get.call(element);
+})()"""
+
+
+def silence(browser):
+    for name in ("new_context", "new_page"):
+        create = getattr(browser, name)
+
+        def silent(*args, _create=create, **options):
+            opened = _create(*args, **options)
+            opened.add_init_script(SILENT_WEBKIT)
+            return opened
+
+        setattr(browser, name, silent)
+    return browser
+
+
 def run_media_test(make_fixture, prepare_items, exercise, *, pace_hls=False, webkit=False, s3_host=None, link_ttl=10,
-                   after_restart=None, transcode_dir=None):
+                   after_restart=None, transcode_dir=None, token_ttl=None):
     with tempfile.TemporaryDirectory(prefix="prism-p7-web-", dir=os.environ.get("PRISM_TEST_DATA_DIR")) as tmp:
         root = Path(tmp)
         media = root / "media"
@@ -518,7 +571,7 @@ os.execv(binary, [binary, *args])
             items = prepare_items(api)
             with sync_playwright() as playwright:
                 if webkit:
-                    browser = playwright.webkit.launch(headless=True)
+                    browser = silence(playwright.webkit.launch(headless=True))
                 else:
                     browser = playwright.chromium.launch(headless=True, args=["--disable-audio-output"])
                 ctx = {"base": base, "api": api, "browser": browser, "page_errors": [], "worker_log": root / "worker.log",
@@ -529,8 +582,11 @@ os.execv(binary, [binary, *args])
                     stop_worker(worker, log)
                     assert worker.returncode == 0, worker.returncode
                     restarted_log = root / "restarted.log"
+                    if token_ttl is not None:
+                        env["PRISM_ACCESS_TOKEN_TTL_SECS"] = str(token_ttl)
                     worker, log, base = start_worker(env, root / "worker", restarted_log)
-                    ctx.update(base=base, api=Api(base, api.token), worker_log=restarted_log, worker_pid=worker.pid)
+                    ctx.update(base=base, api=Api(base, api.token), worker_log=restarted_log, worker_pid=worker.pid,
+                               worker_env=env)
                     after_restart(ctx, result)
                 browser.close()
                 assert not ctx["page_errors"], ctx["page_errors"]

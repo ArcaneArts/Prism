@@ -49,8 +49,8 @@ def adaptive_limit(ctx, item_id):
             print(f"[fetch] {name} {response.status} at {fragments[-1][2] - fragments[0][2]:.2f} s")
 
     page.on("response", observe)
-    page.route("**/transcode/*/seg_main_00002.m4s", lambda route: held.append(route), times=1)
-    page.route("**/transcode/*/seg_*_00007.m4s", lambda route: held.append(route), times=1)
+    page.route("**/transcode/**/seg_main_00002.m4s", lambda route: held.append(route), times=1)
+    page.route("**/transcode/**/seg_*_00007.m4s", lambda route: held.append(route), times=1)
     page.get_by_test_id("detail-play-btn").click()
     video = page.get_by_test_id(VIDEO)
     video.wait_for()

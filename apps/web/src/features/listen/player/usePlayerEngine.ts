@@ -87,7 +87,8 @@ export function usePlayerEngine({ videoActive }: { videoActive: boolean }) {
     audioRef.current = node;
     setAudioEl(node);
   }, []);
-  const { accessToken, workerId } = useAuthStore();
+  const workerId = useAuthStore((s) => s.workerId);
+  const signedIn = useAuthStore((s) => Boolean(s.accessToken));
   const {
     queue,
     currentIndex,
@@ -123,7 +124,7 @@ export function usePlayerEngine({ videoActive }: { videoActive: boolean }) {
   // The entry whose source the element holds; until the next one's is in, the element stays paused.
   const loadedItemRef = useRef<string | null>(null);
   const [sessionFileId, setSessionFileId] = useState<string | null>(null);
-  const prefsQuery = usePlaybackPreferences(Boolean(accessToken));
+  const prefsQuery = usePlaybackPreferences(signedIn);
   const normalizationMode = (prefsQuery.data?.normalization ?? "track") as NormalizationMode;
   const gainDb = normalizationGainDb(loudness, normalizationMode);
   const activeChapter = useMemo(() => findActiveChapter(chapters, positionMs), [chapters, positionMs]);
@@ -168,7 +169,7 @@ export function usePlayerEngine({ videoActive }: { videoActive: boolean }) {
 
   useEffect(() => {
     const audio = audioRef.current;
-    if (!currentItem || !accessToken || !audio) return;
+    if (!currentItem || !signedIn || !audio) return;
     const owner = progressOwner();
     let playback: AbortController | undefined;
     let detail: MediaItemDetailDto | undefined;
@@ -263,7 +264,7 @@ export function usePlayerEngine({ videoActive }: { videoActive: boolean }) {
           setDeliveryLabel("Worker HLS");
           const hasVideo = detail.files.some((file) => file.id === sess.media_file_id && file.video_codec);
           await attachWorkerHls({
-            media: audio, session: sess, accessToken, positionMs: offsetMs, signal, reopen,
+            media: audio, session: sess, positionMs: offsetMs, signal, reopen,
             retryFormat: () => {
               if (retryCaps || owner !== progressOwner() || typeof window.MediaSource?.isTypeSupported !== "function") return false;
               const caps = hasVideo ? { ...LISTEN_CAPABILITIES, video_codecs: ["h264", "vp9"] } : LISTEN_CAPABILITIES;
@@ -278,7 +279,7 @@ export function usePlayerEngine({ videoActive }: { videoActive: boolean }) {
           if (signal.aborted) return;
         } else {
           const local = source.kind === "session"
-            ? prismClient.workerStreamUrl(sess, accessToken)
+            ? prismClient.playerStreamUrl(sess)
             : source.url;
           setDeliveryLabel(source.kind === "session" ? "Worker Stream" : sess.decryption ? "Direct Encrypted S3" : "Direct S3");
           const resolvedUrl = await sourceFor(currentItem.id, sess.media_file_id, local);
@@ -390,7 +391,7 @@ export function usePlayerEngine({ videoActive }: { videoActive: boolean }) {
     void loadAudio();
 
     return stopSource;
-  }, [currentItem, currentIndex, isSpokenWord, accessToken, workerId, sourceFor, releaseSource, setPlaying,
+  }, [currentItem, currentIndex, isSpokenWord, signedIn, workerId, sourceFor, releaseSource, setPlaying,
     openMediaPlayback, reportPlayer, setPositionMs, setDurationMs, setItemMetadata, videoInFront]);
 
   // ReplayGain / R128 normalization (Web Audio gain, or element volume on native loopback)

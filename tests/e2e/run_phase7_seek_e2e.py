@@ -55,7 +55,7 @@ def seek(ctx, item_id):
     sessions, stopped = observe_jobs(page)
     requests = []
     page.on("request", lambda request: requests.append(request) if request.url.endswith("/playback/session") else None)
-    with page.expect_response("**/transcode/*/index.m3u8*") as first, page.expect_response(endpoint) as initial:
+    with page.expect_response("**/transcode/**/index.m3u8*") as first, page.expect_response(endpoint) as initial:
         track.select_option("2")
     session = initial.value.json()
     playlist = first.value.text()

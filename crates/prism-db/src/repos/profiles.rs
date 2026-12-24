@@ -333,6 +333,15 @@ pub async fn set_session_family_profile(
     .fetch_all(&mut *transaction)
     .await
     .map_err(db_err("end previous profile casts"))?;
+    sqlx::query(
+        "DELETE FROM file_links fl USING sessions s
+         WHERE s.family_id = $1 AND fl.auth_session_id = s.id
+           AND fl.profile_id IS DISTINCT FROM s.active_profile_id",
+    )
+    .bind(family_id)
+    .execute(&mut *transaction)
+    .await
+    .map_err(db_err("end previous profile file links"))?;
     transaction
         .commit()
         .await

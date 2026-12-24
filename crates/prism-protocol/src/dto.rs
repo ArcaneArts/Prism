@@ -864,6 +864,10 @@ pub struct PlaybackSessionResponse {
     pub stream_url: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub content_type: Option<String>,
+    /// The original file at a private path, for players that hold one URL for longer than an
+    /// access token lasts. Each read rechecks the opening sign-in, profile and permissions.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub native_stream_url: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub native_hls_url: Option<String>,
     pub stream_start_ms: Option<i64>,

@@ -742,6 +742,10 @@ of the converted portion. If the link is missing, update the worker.
 
 ## 13. Playback links and resume on launch
 
+**Sign-in tokens.** An access token lasts 15 minutes and apps refresh it by themselves.
+`PRISM_ACCESS_TOKEN_TTL_SECS` shortens that (10 to 900 s). Films, music and open books
+continue across a refresh.
+
 **Link lifetime.** A file played straight from S3 gets a presigned link that lasts two hours.
 `PRISM_PLAYBACK_LINK_TTL_SECS` changes that (at least 10 s). Players can request a fresh
 link with `POST /api/v1/playback/session/{id}/renew` without opening a new playback
@@ -868,12 +872,15 @@ up to 1 MiB at a time, preserving the requested byte range. The worker
 checks access on each read. If access ends during a download, the transfer
 stops before the expected length. Discard an incomplete download.
 
-Watch, Listen and Read can open worker files through a linked relay. The
-app uses a private URL for one file so players can read it without account
-headers. Keep it out of logs. The link works only through the relay and
-lasts up to 12 hours. Signing out, changing profiles or restarting the
-worker ends it earlier. The worker checks current access on every read.
-Closing a player alone does not invalidate this file URL.
+Players open worker files at a private URL for one file, both directly and
+through a linked relay. They can read it without account headers and for
+longer than an access token lasts. Keep it out of logs. A link opened over
+the relay works only there, and one opened directly works only directly.
+It lasts up to 12 hours. Signing out or changing profiles ends it earlier.
+Restarting the worker ends a relay link. A direct one is stored as a digest
+and keeps working, so a film continues after a restart. The worker checks
+current access on every read. Closing a player alone does not invalidate
+this file URL.
 
 For desktop mpv subtitles, update the worker, relay and app together.
 The relay accepts a separate private link for the playing item's subtitle

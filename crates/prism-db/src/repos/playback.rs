@@ -12,6 +12,33 @@ pub enum PlaybackPurpose<'a> {
     Offline { device_id: &'a str },
 }
 
+/// What a private file link opens, and the sign-in and profile it was issued to.
+#[derive(FromRow)]
+pub struct FileLink {
+    pub auth_session_id: Uuid,
+    pub user_id: Uuid,
+    pub profile_id: Option<Uuid>,
+    pub library_id: Uuid,
+    pub item_id: Uuid,
+    pub media_file_id: Uuid,
+}
+
+pub async fn find_file_link(
+    pool: &PgPool,
+    session_id: Uuid,
+    token_hash: &[u8],
+) -> Result<Option<FileLink>> {
+    sqlx::query_as(
+        "SELECT auth_session_id, user_id, profile_id, library_id, item_id, media_file_id
+         FROM file_links WHERE session_id = $1 AND token_hash = $2 AND expires_at > NOW()",
+    )
+    .bind(session_id)
+    .bind(token_hash)
+    .fetch_optional(pool)
+    .await
+    .map_err(db_err("find file link"))
+}
+
 pub struct PlayerSource {
     pub player_id: Uuid,
     pub opening_session_id: Uuid,
@@ -95,6 +122,46 @@ pub struct PlaybackGrant {
     pub(super) media_file_id: Uuid,
     pub max_bitrate_bps: Option<i64>,
     pub file_bitrate_bps: Option<i64>,
+}
+
+impl PlaybackGrant {
+    /// Adds a private link to the granted file and drops the ones that have run out. The link
+    /// exists once the grant commits. Until then the grant blocks a profile switch, which
+    /// deletes the links of the profile it leaves.
+    pub async fn save_file_link(
+        &mut self,
+        playback_id: Uuid,
+        library_id: Uuid,
+        token_hash: &[u8],
+        lifetime: chrono::Duration,
+    ) -> Result<()> {
+        sqlx::query(
+            "WITH expired AS (DELETE FROM file_links WHERE expires_at <= NOW())
+             INSERT INTO file_links (session_id, token_hash, auth_session_id, user_id, profile_id,
+                                     library_id, item_id, media_file_id, expires_at)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
+        )
+        .bind(playback_id)
+        .bind(token_hash)
+        .bind(self.session_id)
+        .bind(self.scope.user_id)
+        .bind(self.scope.profile_id)
+        .bind(library_id)
+        .bind(self.item_id)
+        .bind(self.media_file_id)
+        .bind(Utc::now() + lifetime)
+        .execute(&mut *self.transaction)
+        .await
+        .map_err(db_err("save file link"))?;
+        Ok(())
+    }
+
+    pub async fn commit(self) -> Result<()> {
+        self.transaction
+            .commit()
+            .await
+            .map_err(db_err("commit playback grant"))
+    }
 }
 
 #[derive(FromRow)]

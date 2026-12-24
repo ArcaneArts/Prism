@@ -5,7 +5,6 @@ import { prismClient } from "./store";
 interface WorkerHlsOptions {
   media: HTMLMediaElement;
   session: PlaybackSessionResponse;
-  accessToken: string | null;
   positionMs: number;
   signal: AbortSignal;
   reopen: (positionMs: number) => void;
@@ -53,12 +52,12 @@ export function nativeHlsUrl(session: PlaybackSessionResponse) {
 }
 
 export async function attachWorkerHls({
-  media, session, accessToken, positionMs, signal, reopen, retryFormat, retryCappedVideo, fail, onNativeError,
+  media, session, positionMs, signal, reopen, retryFormat, retryCappedVideo, fail, onNativeError,
 }: WorkerHlsOptions) {
   const { default: HlsPlayer } = await import("hls.js");
   signal.throwIfAborted();
-  const relayed = prismClient.isUsingRelay;
-  const url = relayed ? nativeHlsUrl(session) : prismClient.absoluteUrl(session.stream_url);
+  // The private link outlives the access token, so a refresh never interrupts a conversion.
+  const url = nativeHlsUrl(session);
   const startMs = session.stream_start_ms ?? positionMs;
   const durationMs = session.duration_ms ?? 0;
   const targetMs = durationMs > 0 ? Math.min(positionMs, durationMs) : positionMs;
@@ -77,11 +76,10 @@ export async function attachWorkerHls({
     return true;
   };
   if (!HlsPlayer.isSupported()) {
-    const nativeUrl = nativeHlsUrl(session);
     media.addEventListener("error", () => {
       if (!media.error || media.error.code === MediaError.MEDIA_ERR_ABORTED) return;
       const request = new XMLHttpRequest();
-      request.open("GET", nativeUrl);
+      request.open("GET", url);
       const cancel = () => request.abort();
       const timeout = window.setTimeout(cancel, 3000);
       signal.addEventListener("abort", cancel, { once: true });
@@ -99,7 +97,7 @@ export async function attachWorkerHls({
     }, { once: true, signal });
     media.setAttribute("data-native-hls", "");
     signal.addEventListener("abort", () => media.removeAttribute("data-native-hls"), { once: true });
-    media.src = nativeUrl;
+    media.src = url;
     bindNativeHlsTimeline(media, { startMs, durationMs, targetMs, reopen, signal });
     return;
   }
@@ -112,9 +110,6 @@ export async function attachWorkerHls({
     // Worker playlists have no interstitials. Their scheduler can replace the
     // relative start with a live position when MediaSource attaches late.
     enableInterstitialPlayback: false,
-    xhrSetup: (xhr) => {
-      if (accessToken && !relayed) xhr.setRequestHeader("Authorization", `Bearer ${accessToken}`);
-    },
   });
   let generatedEndMs = Infinity;
   let fragmentRequested = false;

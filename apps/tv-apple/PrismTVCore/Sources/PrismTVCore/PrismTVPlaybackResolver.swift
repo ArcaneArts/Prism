@@ -37,6 +37,11 @@ public enum PrismTVPlaybackResolver {
             return baseURL.appendingPathComponent(path)
         }
 
+        // AVPlayer keeps one URL for the whole film, longer than an access token lasts.
+        if let path = session.nativeStreamUrl, !path.isEmpty {
+            return baseURL.appendingPathComponent(path)
+        }
+
         let raw: String
         if session.streamUrl.hasPrefix("http://") || session.streamUrl.hasPrefix("https://") {
             raw = session.streamUrl

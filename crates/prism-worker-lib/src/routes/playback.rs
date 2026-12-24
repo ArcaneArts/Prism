@@ -8,7 +8,7 @@ use prism_core::{DeliveryMode, DriverKind, PrismError, RelPath};
 use prism_crypto::PrismCryptFileKey;
 use prism_db::repos::{
     catalog as catalog_repo,
-    playback::{PlaybackGrant, PlaybackPurpose, lock_playback},
+    playback::{FileLink, PlaybackGrant, PlaybackPurpose, find_file_link, lock_playback},
     profiles::ProfileScope,
     storage as storage_repo, users as users_repo,
 };
@@ -303,6 +303,7 @@ pub async fn create_playback_session(
 
     let mut pending = None;
     let mut native_link_hash = None;
+    let mut file_link_hash = None;
     let mut response = match &decision {
         PlaybackDecision::DirectS3 { reason } => {
             let ResolvedDriver::S3(s3) = driver else {
@@ -318,6 +319,7 @@ pub async fn create_playback_session(
                 delivery: DeliveryMode::S3Direct,
                 stream_url: link.url,
                 content_type: Some(guess_mime_from_filename(&primary_file.filename).into()),
+                native_stream_url: None,
                 native_hls_url: None,
                 stream_start_ms: None,
                 expires_at: Some(link.expires_at),
@@ -328,28 +330,39 @@ pub async fn create_playback_session(
                 markers,
             }
         }
-        PlaybackDecision::WorkerDirectStream { reason } => PlaybackSessionResponse {
-            session_id,
-            media_file_id: primary_file.id,
-            series_tracks,
-            delivery: DeliveryMode::WorkerStream,
-            stream_url: if auth.via_relay {
-                let token = prism_crypto::generate_opaque_token();
-                native_link_hash = Some(prism_crypto::hash_token(&token));
-                format!("/api/v1/stream/{session_id}/native/{token}")
+        PlaybackDecision::WorkerDirectStream { reason } => {
+            let token = prism_crypto::generate_opaque_token();
+            let hash = Some(prism_crypto::hash_token(&token));
+            // The relay learns its links from the live list. Direct ones are stored, so a
+            // film continues after the worker restarts.
+            if auth.via_relay {
+                native_link_hash = hash;
             } else {
-                format!("/api/v1/stream/{}", primary_file.id)
-            },
-            content_type: Some(guess_mime_from_filename(&primary_file.filename).into()),
-            native_hls_url: None,
-            stream_start_ms: None,
-            expires_at: None,
-            decryption: None,
-            subtitles,
-            duration_ms,
-            decision_reason: reason.clone(),
-            markers,
-        },
+                file_link_hash = hash;
+            }
+            let native = format!("/api/v1/stream/{session_id}/native/{token}");
+            PlaybackSessionResponse {
+                session_id,
+                media_file_id: primary_file.id,
+                series_tracks,
+                delivery: DeliveryMode::WorkerStream,
+                stream_url: if auth.via_relay {
+                    native.clone()
+                } else {
+                    format!("/api/v1/stream/{}", primary_file.id)
+                },
+                content_type: Some(guess_mime_from_filename(&primary_file.filename).into()),
+                native_stream_url: Some(native),
+                native_hls_url: None,
+                stream_start_ms: None,
+                expires_at: None,
+                decryption: None,
+                subtitles,
+                duration_ms,
+                decision_reason: reason.clone(),
+                markers,
+            }
+        }
         PlaybackDecision::WorkerHls { plan, reason } => {
             let seek_duration_ms =
                 if primary_file.video_codec.is_none() && primary_file.role != "audiobook_part" {
@@ -397,6 +410,7 @@ pub async fn create_playback_session(
                 delivery: DeliveryMode::WorkerHls,
                 stream_url: format!("/api/v1/transcode/{session_id}/index.m3u8"),
                 content_type: None,
+                native_stream_url: None,
                 native_hls_url: Some(format!(
                     "/api/v1/transcode/{session_id}/native/{token}/index.m3u8"
                 )),
@@ -429,7 +443,7 @@ pub async fn create_playback_session(
             );
         }
     }
-    let _grant = match lock_playback(
+    let mut grant = match lock_playback(
         state.db.pool(),
         auth.session_id,
         scope,
@@ -459,6 +473,12 @@ pub async fn create_playback_session(
         response.decision_reason = state.live.move_conversion_to_relay(opened)?;
         return Ok(Json(response));
     }
+    if let Some(hash) = &file_link_hash {
+        let lifetime = Duration::hours(crate::dashboard::FORGET_AFTER_HOURS);
+        grant
+            .save_file_link(session_id, item.library_id, hash, lifetime)
+            .await?;
+    }
     if let Some(job) = pending {
         opened.transcode_status = Some(job.status.clone());
         let stream_start_ms = job.stream_start_ms;
@@ -472,6 +492,9 @@ pub async fn create_playback_session(
         }
     }
     state.live.opened(opened);
+    if file_link_hash.is_some() {
+        grant.commit().await?;
+    }
     Ok(Json(response))
 }
 
@@ -676,27 +699,40 @@ pub(crate) async fn serve_native_file(
         .extensions()
         .get::<crate::dashboard::ViaRelay>()
         .is_some();
-    let opened = state
-        .live
-        .native_session(session_id, &token)
-        .filter(|playback| via_relay && playback.via_relay && playback.delivery == "direct")
-        .ok_or_else(|| PrismError::Unauthorized("invalid or expired playback link".into()))?;
-    let file = catalog_repo::get_media_file_joined(state.db.pool(), opened.media_file_id)
+    let link = if via_relay {
+        state
+            .live
+            .native_session(session_id, &token)
+            .filter(|playback| playback.via_relay && playback.delivery == "direct")
+            .map(|playback| FileLink {
+                auth_session_id: playback.auth_session_id,
+                user_id: playback.user_id,
+                profile_id: playback.profile_id,
+                library_id: playback.library_id,
+                item_id: playback.item_id,
+                media_file_id: playback.media_file_id,
+            })
+    } else {
+        let hash = prism_crypto::hash_token(&token);
+        find_file_link(state.db.pool(), session_id, &hash).await?
+    }
+    .ok_or_else(|| PrismError::Unauthorized("invalid or expired playback link".into()))?;
+    let file = catalog_repo::get_media_file_joined(state.db.pool(), link.media_file_id)
         .await?
-        .filter(|file| file.item_id == opened.item_id)
+        .filter(|file| file.item_id == link.item_id)
         .ok_or_else(|| PrismError::NotFound("playback file unavailable".into()))?;
     let grant = lock_playback(
         state.db.pool(),
-        opened.auth_session_id,
-        ProfileScope::new(opened.user_id, opened.profile_id),
-        opened.library_id,
+        link.auth_session_id,
+        ProfileScope::new(link.user_id, link.profile_id),
+        link.library_id,
         &file,
         PlaybackPurpose::Stream,
     )
     .await?;
     drop(check_delivery(grant, &file, None)?);
     let mut response =
-        super::catalog::file_response(&state, &file, opened.user_id, opened.library_id, request)
+        super::catalog::file_response(&state, &file, link.user_id, link.library_id, request)
             .await?;
     response.headers_mut().insert(
         header::CACHE_CONTROL,

@@ -1596,9 +1596,9 @@ def make_setup_media(root: Path):
         path.write_bytes(b"not media\n")
 
 
-def start_worker(base_env, data_dir: Path, log_path: Path, *worker_args):
+def start_worker(base_env, data_dir: Path, log_path: Path, *worker_args, port=None):
     """A prism-worker on a free port with a data dir of its own; returns (process, log, base URL)."""
-    port = pick_free_port()
+    port = port or pick_free_port()
     env = {**base_env, "PRISM_BIND_ADDR": f"127.0.0.1:{port}"}
     log_fh = open(log_path, "wb")
     proc = subprocess.Popen([str(WORKER_BIN), "--data-dir", str(data_dir), *worker_args], env=env, stdout=log_fh, stderr=subprocess.STDOUT)

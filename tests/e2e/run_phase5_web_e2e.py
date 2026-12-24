@@ -1760,7 +1760,9 @@ def section_s3_fallback(ctx):
                 assert len(held) == 1 and failed == [held[0].request], "stalled bucket read wasn't aborted"
                 held[0].abort()
             if mode in ("cors", "stall"):
-                assert streams and all(entry == (206, f"/api/v1/stream/{file['id']}") for entry in streams), streams
+                # The player's private link. The bytes below show it is the right file.
+                assert streams and all(status == 206 and path.startswith("/api/v1/stream/") and "/native/" in path
+                                       for status, path in streams), [status for status, _ in streams]
                 sample = element.evaluate("""async media => {
                     const result = await fetch(media.src, {headers:{Range:'bytes=12345-12408'}});
                     return result.status === 206 ? Array.from(new Uint8Array(await result.arrayBuffer())) : [];

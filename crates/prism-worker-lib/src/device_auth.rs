@@ -34,7 +34,7 @@ use uuid::Uuid;
 use crate::auth::AuthUser;
 use crate::error::AppResult;
 use crate::routes::info_auth::{
-    ACCESS_TOKEN_TTL_SECS, REFRESH_TOKEN_TTL_DAYS, build_relay_linkage, user_row_to_dto,
+    REFRESH_TOKEN_TTL_DAYS, access_token_ttl_secs, build_relay_linkage, user_row_to_dto,
 };
 use crate::state::WorkerState;
 
@@ -275,7 +275,7 @@ pub async fn poll_token(
         created.session.id,
         user.is_admin,
         user.is_owner,
-        ACCESS_TOKEN_TTL_SECS,
+        access_token_ttl_secs(),
     )?;
     let relay_linkage = build_relay_linkage(
         &state,
@@ -289,7 +289,7 @@ pub async fn poll_token(
         auth: Some(AuthResponse {
             access_token,
             refresh_token: created.refresh_token,
-            expires_in_secs: ACCESS_TOKEN_TTL_SECS as u64,
+            expires_in_secs: access_token_ttl_secs() as u64,
             user: user_row_to_dto(&user),
             relay_linkage,
         }),

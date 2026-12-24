@@ -9,7 +9,7 @@ flow, **partial** means work or proof remains, **unbuilt** means the feature is 
 | Flow | Implementation and evidence | Remaining work and next test |
 |---|---|---|
 | HLS access | Verified for direct WebKit and linked relay conversions. Cycles 1 and 53 bound segments and stop to the opening account and profile. Cycle 144 verified relay access, refresh, reconnect and revocation with FFmpeg and WebKit. Phase 7 includes the full MinIO launch and renewal suite. Cycles 145 and 149 verified fallback in Watch, including a lost reply with one conversion slot. Cycle 155 verified one HLS retry on a linked Chromium restart. Cycle 202 verified paused recovery and adaptive quality changes during conversion in macOS WebKit. Cycle 212 verified subsecond adaptive clips in Chromium and WebKit. | Test physical receivers. |
-| Playback choice and quality | Partial: `prism-transcode` selects direct, remux, audio or video. Cycles 13–15 verified segment sync and limits, 31–33 audio selection and retry, 36–38 VP9/Opus recovery, 50–52 adaptive switches and seeks beyond generated video and audio. Cycles 54 and 56 verified native WebKit and mpv file time and progress. Cycles 59–61 and 67 verified subtitle timing, selection, fallback, short and uncached mpv seeks. Cycle 78 verified per-device stereo mixing on Watch and Listen. Cycles 80, 82 and 87 recovered missing picture or sound, over-limit copied video and direct VP9 decoder failures. Cycles 88–89 verified HDR10 and HLG conversion on full encodes and by device request. Cycle 113 verified retry on a growing playlist at a nonzero offset. Cycle 143 verified missing channel counts with and without a known layout. Cycle 157 verified series soundtrack preferences across Up Next, mpv and a second browser. Cycle 158 verified subtitle language and Off across Up Next, browser and mpv. Cycle 159 verified direct mpv playback with an alternate soundtrack and embedded captions. Cycle 160 verified embedded PGS image subtitles in a macOS window. Cycle 196 verified the Apple TV client's resume, skip and progress with macOS AVPlayer. | Test physical TV timing, codec/profile, native surround output, captions during conversion and physical HDR output. |
+| Playback choice and quality | Partial: `prism-transcode` selects direct, remux, audio or video. Cycles 13–15 verified segment sync and limits, 31–33 audio selection and retry, 36–38 VP9/Opus recovery, 50–52 adaptive switches and seeks beyond generated video and audio. Cycles 54 and 56 verified native WebKit and mpv file time and progress. Cycles 59–61 and 67 verified subtitle timing, selection, fallback, short and uncached mpv seeks. Cycle 78 verified per-device stereo mixing on Watch and Listen. Cycles 80, 82 and 87 recovered missing picture or sound, over-limit copied video and direct VP9 decoder failures. Cycles 88–89 verified HDR10 and HLG conversion on full encodes and by device request. Cycle 113 verified retry on a growing playlist at a nonzero offset. Cycle 143 verified missing channel counts with and without a known layout. Cycle 157 verified series soundtrack preferences across Up Next, mpv and a second browser. Cycle 158 verified subtitle language and Off across Up Next, browser and mpv. Cycle 159 verified direct mpv playback with an alternate soundtrack and embedded captions. Cycle 160 verified embedded PGS image subtitles in a macOS window. Cycle 196 verified the Apple TV client's resume, skip and progress with macOS AVPlayer. Cycle 222 kept films, conversions, music and mpv running past the access token's lifetime. | Test physical TV timing, codec/profile, native surround output, captions during conversion and physical HDR output. |
 | Encoder and session lifetime | Partial: Cycles 2, 20 and 68–74 covered startup, capacity, idle cleanup, damage, stalls and worker death. Cycles 75–77 verified VideoToolbox, explicit hardware choices, software recovery and dashboard reporting. Cycle 79 caught clean EOF inside declared MP4 media on disk and S3. Cycles 81–84 verified post-start failure reporting, capped segment cleanup, hls.js quality changes and Watch retry in Chromium and native WebKit HLS. Cycle 181 verified tool discovery, recovery and automatic VideoToolbox on local disk and MinIO. Cycle 213 verified startup and active conversion on a full disposable macOS volume. Cycle 215 verified capped adaptive VideoToolbox on disk and MinIO, with software recovery on oversized output. | Verify automatic selection and real NVENC, QSV, VAAPI and AMF output on Linux and Windows. Check signed packages, other input damage, rates on the remaining hardware, HDR and errors on mpv, TV and physical devices. |
 | Remote media | Partial: Cycle 4 verified bounded raw and encrypted S3 inputs for HLS and Cast. Cycle 19 verified Cast and sender expiry. Cycles 34 and 44 tested encrypted Watch and Listen ranges, renewal, cancellation, CORS fallback and revocation. Cycle 45 checked receiver key lifetime and large-file fallback in Chromium. Cycles 47–48 verified Next, pause, outage recovery and denial during raw S3 renewal. Cycles 62–63 verified mpv track selection and recovery, browser subtitles and early S3 refusals in Watch and Listen. Cycles 124, 127 and 135 verified encrypted and raw S3 renewal in both native car clients. Cycle 146 measured encrypted Listen through the relay with one renewal and zero proxied media bytes. Cycle 147 verified revoked relay renewal and fresh access in Watch and Listen. Cycle 150 verified large authenticated relay file reads and cancellation. Cycle 151 verified linked Watch, Listen, EPUB, PDF and CBZ file reads. Cycles 152–154 verified in-app artwork, card tint and browser and mpv subtitles after relay fallback. Cycle 155 verified relay playback after app reload and token rotation. Cycle 161 measured peak worker memory during competing raw and encrypted MinIO seeks. Cycles 162–163 verified recovery during silent encrypted and raw S3 opens. Cycle 194 verified bounded recovery of interrupted encrypted reads after opening. | Check OS media artwork and recovery on receivers. |
 | Configuration | Partial: Cycle 20 verified conversion slots and segment length. Cycles 70–73 covered scratch location, idle cleanup and replay eviction. Cycle 76 verified Admin encoder selection, upgrades, restart and reset during encoding. Cycle 85 verified a per-conversion output limit and retry. Cycle 161 measured aggregate scratch during scans and checked the two-slot limit. Cycle 193 verified TMDB key rotation during searches, removal, restart and redacted failures. | Test device, bandwidth, other providers, network, scan and offline settings under load. |
@@ -5058,3 +5058,39 @@ queue. Jobs already had to run again from the start after a crash.
 `worker_shutdown.py` holds FFprobe and then the preview FFmpeg open. The old
 build passed the 10 s limit. The worker now stopped in 179 and 37 ms, and a
 restart finished both with one film and the original file unchanged.
+
+## Cycle 222: keep playing when the sign-in token refreshes
+
+On `a0e3a36` a film played from the worker's disk went back to the position
+where it was opened every 15 minutes. At 6.03 s a refresh restarted it at 0.
+A conversion stopped and a new one began, and a song reloaded in the middle.
+Both players treated a new access token as a new source, and the media URL
+carried the old token, so later range requests would have failed anyway.
+Earlier long-play checks ran for up to 180 seconds and never met a refresh.
+
+Direct sessions now include `native_stream_url`, the private file link that
+relay clients already used. Watch, Listen, mpv and the Apple TV player hold
+it for the whole file, and hls.js reads conversions from their private link.
+A token change no longer reopens either player. `stream_url` is unchanged
+for older apps, and a new app falls back to it on an older worker.
+
+The first version kept the links in memory. A film that used to survive a
+quick worker restart then stopped with a lost connection. Migration `0027`
+stores a digest of each direct link. A profile switch deletes the link in
+its own transaction, and every read still checks the current permissions.
+
+- `run_phase7_long_play_e2e.py` restarts the worker with real 10 s tokens.
+  The old web client failed all four cases. Now a 70 s film, a conversion
+  and a song each played past two refreshes in Chromium and WebKit with
+  one session, no rewind and no stalled clock sample. The film then sought
+  to 64 s, the queue moved on, and libmpv ran from 9.4 to 34.7 s on one load.
+- An open film kept its session through a worker restart in both browsers
+  and sought to data it had not read yet.
+- A Rust test reads the link after a refresh and checks that another session
+  ID, a profile switch and back, a removed grant, sign-out and 12 hours each
+  end it. It does not work as an account token.
+
+**Quiet tests.** Playwright's WebKit has no mute option and played fixture
+tones on the host's speakers. The shared launcher now keeps every player
+natively muted. Web Audio can still measure an ordinary file. Native HLS
+bypasses Web Audio, so an element must never be unmuted to measure it.

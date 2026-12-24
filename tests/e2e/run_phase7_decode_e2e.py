@@ -69,7 +69,7 @@ def watch(ctx, item_id, *, native=False, legacy=False):
         const video = document.querySelector('[data-testid=prism-video-element]');
         return document.querySelector('[data-testid=video-player-modal] [role=alert]') ||
             (video && !video.paused && !video.seeking && video.readyState >= 2 &&
-             video.currentTime > (video.src.includes('/native/') ? .6 : 7.93));
+             video.currentTime > ('nativeHls' in video.dataset ? .6 : 7.93));
     }""", timeout=12_000)
     errors = page.evaluate("window.decodeErrors")
     assert sessions[0].json()["delivery"] == ("s3_direct" if ctx["s3_host"] else "worker_stream")
@@ -95,7 +95,7 @@ def watch(ctx, item_id, *, native=False, legacy=False):
         assert job["delivery"] == "worker_hls" and "decode" in job["decision_reason"]
         assert errors == [[3, 320]] and not alert.count(), errors
         video.evaluate("video => video.pause()")
-        if video.evaluate("video => video.src.includes('/native/')"):
+        if video.evaluate("video => 'nativeHls' in video.dataset"):
             assert video.evaluate("video => video.src") == ctx["base"] + job["native_hls_url"]
             offset = job["stream_start_ms"] / 1000
         else:

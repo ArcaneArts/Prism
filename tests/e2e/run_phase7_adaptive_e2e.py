@@ -105,7 +105,7 @@ def adaptive(ctx, item_id):
         route.continue_()
 
     page.on("response", observe)
-    page.route("**/transcode/*/*.m4s", download)
+    page.route("**/transcode/**/*.m4s", download)
     bandwidth(5_000)
     page.get_by_test_id("detail-play-btn").click()
     video = page.get_by_test_id(VIDEO)

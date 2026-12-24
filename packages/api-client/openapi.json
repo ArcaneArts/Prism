@@ -5153,6 +5153,13 @@
               "null"
             ]
           },
+          "native_stream_url": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The original file at a private path, for players that hold one URL for longer than an\naccess token lasts. Each read rechecks the opening sign-in, profile and permissions."
+          },
           "series_tracks": {
             "oneOf": [
               {

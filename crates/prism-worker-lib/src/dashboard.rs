@@ -268,7 +268,7 @@ pub struct Heartbeat {
 }
 
 /// Sessions are forgotten this long after they were opened or last renewed.
-const FORGET_AFTER_HOURS: i64 = 12;
+pub(crate) const FORGET_AFTER_HOURS: i64 = 12;
 
 #[derive(Clone, Copy)]
 pub(crate) struct ConversionReceipt {

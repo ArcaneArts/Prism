@@ -84,7 +84,7 @@ export function VideoPlayerModal({
   const [partyRoom, setPartyRoom] = useState<WatchPartyRoomDto | null>(party);
   const [partyBusy, setPartyBusy] = useState(false);
   const watchParty = useWatchParty(partyRoom, videoEl);
-  const { accessToken, workerId } = useAuthStore();
+  const workerId = useAuthStore((s) => s.workerId);
   const [session, setSession] = useState<PlaybackDetails | null>(null);
   // The header says Paused rather than Playing while the browser's player is paused.
   const [paused, setPaused] = useState(startPaused);
@@ -375,12 +375,12 @@ export function VideoPlayerModal({
           } else if (res.delivery === "worker_hls") {
             url = nativeHlsUrl(res);
           } else {
-            url = prismClient.workerStreamUrl(res, accessToken);
+            url = prismClient.playerStreamUrl(res);
           }
           if (cancelled) return;
           setStatusMsg("Starting mpv...");
           const sidecars = () => res.subtitles.flatMap((sub) => {
-            const source = prismClient.workerSubtitleUrl(res.session_id, sub, accessToken);
+            const source = prismClient.workerSubtitleUrl(res.session_id, sub, useAuthStore.getState().accessToken);
             if (!source) {
               toast(`Could not open ${sub.label} subtitles. Reopen the video to try again.`, "error");
               return [];
@@ -553,7 +553,7 @@ export function VideoPlayerModal({
           video.currentTime = effectiveStartMs / 1000;
           setStatusMsg("Playing");
         } else if (res.delivery === "worker_stream") {
-          const url = prismClient.workerStreamUrl(res, accessToken);
+          const url = prismClient.playerStreamUrl(res);
           video.crossOrigin = "anonymous";
           video.src = url;
           video.currentTime = effectiveStartMs / 1000;
@@ -561,7 +561,7 @@ export function VideoPlayerModal({
         } else if (res.delivery === "worker_hls") {
           knownDurationMs = res.duration_ms ?? null;
           await attachWorkerHls({
-            media: video, session: res, accessToken, positionMs: effectiveStartMs,
+            media: video, session: res, positionMs: effectiveStartMs,
             signal: playback.signal, reopen, retryFormat, retryCappedVideo, fail, onNativeError: onMediaError,
           });
           if (cancelled) return;
@@ -631,7 +631,7 @@ export function VideoPlayerModal({
       }
     };
     // mpvBridge is fixed for the life of the page, so wantMpv covers it.
-  }, [itemId, accessToken, workerId, selection, wantMpv, error, releaseAirPlaySource, openMediaPlayback, reportPlayer]);
+  }, [itemId, workerId, selection, wantMpv, error, releaseAirPlaySource, openMediaPlayback, reportPlayer]);
 
   // mpv draws under the webview: clear the page behind the player while it plays.
   useEffect(() => {
