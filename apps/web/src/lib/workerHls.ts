@@ -136,9 +136,9 @@ export async function attachWorkerHls({
       if (media.error && media.error.code !== MediaError.MEDIA_ERR_ABORTED) diagnose(onNativeError);
     }, { once: true, signal });
     // A lost segment raises no error. The player plays out its buffer and freezes. All it reports
-    // is `stalled`, which a slow connection also causes, and a request then can keep it from
-    // choosing a smaller picture. So ask only once the buffer is nearly gone. Never ask while
-    // paused: reopening would start a conversion nobody is watching.
+    // is `stalled`, which a slow connection and a finished download also cause. So ask only when
+    // the buffer is nearly gone short of the end. Never ask while paused: reopening would start a
+    // conversion nobody is watching.
     let watch: number | undefined;
     const stopWatching = () => {
       window.clearInterval(watch);
@@ -146,7 +146,9 @@ export async function attachWorkerHls({
     };
     media.addEventListener("stalled", () => {
       watch ??= window.setInterval(() => {
-        if (!media.paused && secondsAhead(media) < LOW_BUFFER_S) diagnose(() => {});
+        const ahead = secondsAhead(media);
+        const complete = durationMs > 0 && mediaPositionMs(media) + ahead * 1000 > durationMs - EARLY_END_MS;
+        if (!media.paused && ahead < LOW_BUFFER_S && !complete) diagnose(() => {});
       }, STALL_CHECK_MS);
     }, { signal });
     media.addEventListener("progress", stopWatching, { signal });

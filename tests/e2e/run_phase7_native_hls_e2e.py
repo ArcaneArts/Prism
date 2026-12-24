@@ -108,6 +108,7 @@ def observe_segments(receiver, bandwidth=None):
 # Leave enough playback after the drop for WebKit to refill its forward
 # buffer, switch back up and actually present frames at the higher resolution.
 ADAPTIVE_SECONDS = 180
+SLOW_KBPS = 600
 
 
 def adaptive_movie(folder):
@@ -127,9 +128,11 @@ def adaptive(ctx, film, *, growing=False):
         index = number(name)
         if index < 7:
             return 13_500
+        # VideoToolbox writes the high quality at about 600 kbps and the low one
+        # at 220. Above that rate WebKit may rightly stay on the high quality.
         # Sustain recovery long enough to measure it. At LAN speed WebKit
         # can finish fetching the low rendition before its next estimate.
-        return 900 if index < 17 else 5_100
+        return SLOW_KBPS if index < 17 else 5_100
 
     with observe_segments(receiver, bandwidth) as (proxy, segments):
         def shape(route):
@@ -182,7 +185,7 @@ def adaptive(ctx, film, *, growing=False):
         video.wait_for()
         page.wait_for_function("v => v.ended || v.error", arg=video.element_handle(), timeout=(ADAPTIVE_SECONDS + 45) * 1000)
         error, end, samples = video.evaluate("v => [v.error?.code, v.currentTime, samples]")
-        print(f"[native] 13500 → 900 → 5100 kbps, {samples}, ended at {end:.3f} s")
+        print(f"[native] 13500 → {SLOW_KBPS} → 5100 kbps, {samples}, ended at {end:.3f} s")
         assert not error and abs(end - ADAPTIVE_SECONDS) < 0.2 and not samples["stalls"] and not samples["seeks"]
         frames = samples["frames"]
         assert [width for _, width in frames] == [960, 480, 960], (frames, segments)
@@ -192,7 +195,7 @@ def adaptive(ctx, film, *, growing=False):
         assert samples["growing"] == [growing] * 3
         assert frames[0][0] < 0.5 and 14 <= frames[1][0] < 34 <= frames[2][0] < 100
         assert number(segments[0]) == 0, segments
-        assert any(name.startswith("seg_low_") and bandwidth(name) == 900 for name in segments)
+        assert any(name.startswith("seg_low_") and bandwidth(name) == SLOW_KBPS for name in segments)
         assert any(name.startswith("seg_main_") and number(name) >= 17 for name in segments)
         page.set_viewport_size({"width": 820, "height": 844})
         close = page.get_by_test_id("close-player-btn").bounding_box()

@@ -5161,9 +5161,11 @@ question, and a paused player never opens a conversion by itself.
   long pause in Chromium, WebKit with hls.js and native WebKit. After a worker
   restart the original film kept its session and conversions reopened, with no
   false end. libmpv continued at 15.938 s and stayed stopped after an admin stop.
-- The first version also asked on every stall. At 900 kbps native WebKit then
-  stayed at 960 px in three of five runs. The previous client stepped down at
-  30 s in all five. Asking only on a low buffer avoids the extra request.
+- The adaptive test began to fail in some runs and looked like an effect of
+  this change. In ten alternating runs the previous client stayed at 960 px in
+  four of five and the new one in one of five. Since Cycle 215 VideoToolbox
+  writes the high quality at about 600 kbps, so 900 kbps no longer forces a
+  switch. The test now limits the connection to 600 kbps.
 - mpv pauses itself at that false end, and most runs of the first version
   reopened the film paused because of it. The player now ignores that pause until it has an answer.
 - Transcode tests cover expiry and stop. Player tests cover an early end that
