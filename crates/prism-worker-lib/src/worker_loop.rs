@@ -127,11 +127,11 @@ async fn run_lane(
                         run.await
                     }
                 };
-                let interruptible = matches!(lane, JobLane::Cloud | JobLane::Online)
-                    || job.job_type == "analyze_loudness";
+                // A job must survive a crash, so it can also stop here and run again from the
+                // start. Dropping it ends its FFmpeg instead of waiting for a film's previews.
                 let result = tokio::select! {
                     biased;
-                    _ = wait_for_shutdown(&mut shutdown_rx), if interruptible => None,
+                    _ = wait_for_shutdown(&mut shutdown_rx) => None,
                     outcome = execute => Some(outcome),
                 };
                 finish_job(&state, &job, result).await;

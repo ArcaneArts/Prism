@@ -9,6 +9,7 @@ else
   echo '[platform] The disposable HFS+ volume test uses macOS disk images.'
 fi
 python3 -Bu tests/e2e/worker_initdb.py
+python3 -Bu tests/e2e/worker_shutdown.py
 start_postgres
 docker exec "$PG_ID" createdb -U prism port_conflict
 python3 -Bu tests/e2e/worker_port.py "$PG_PORT"
