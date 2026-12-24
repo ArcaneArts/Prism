@@ -166,11 +166,12 @@ export function swapMediaSource(el: HTMLMediaElement, url: string, signal: Abort
   else el.pause();
 }
 
-/** The fetch a reader reads a session's signed S3 link with, renewing the link as it goes stale. */
+/** The fetch a reader reads a session's file with. Renews a signed S3 link or the worker's token as it goes stale. */
 export function readerFetch(
-  sess: { session_id: string; stream_url: string; expires_at?: string | null },
+  sess: Pick<PlaybackSessionResponse, "delivery" | "session_id" | "media_file_id" | "stream_url" | "expires_at">,
   onDenied?: (message: string) => void,
 ): typeof fetch {
+  if (sess.delivery !== "s3_direct") return (_url, init) => prismClient.fetchWorkerFile(sess, init);
   return renewingFetch(sess.stream_url, sess.expires_at, async () => {
     try {
       return await prismClient.renewPlaybackSession(sess.session_id);

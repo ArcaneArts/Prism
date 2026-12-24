@@ -353,6 +353,38 @@ describe("PrismClient after the session is revoked", () => {
     expect(refreshes).toBe(1);
   });
 
+  it("keeps reading a worker file after its token expires, until the reader or profile leaves", async () => {
+    let token = "stale";
+    const file = { stream_url: "/api/v1/stream/file", media_file_id: "file", session_id: "read" };
+    const fetchMock = vi.fn<typeof fetch>(async (url) =>
+      String(url).endsWith("token=fresh") ? new Response("page") : unauthorized());
+    vi.stubGlobal("fetch", fetchMock);
+    const onUnauthorized = vi.fn(async () => {
+      token = "fresh";
+      return token;
+    });
+    const client = new PrismClient({ baseUrl: "http://worker", getAccessToken: () => token, onUnauthorized });
+    const reader = new AbortController();
+    const init = { signal: reader.signal, headers: { Range: "bytes=0-3" } };
+
+    const pages = await Promise.all([client.fetchWorkerFile(file, init), client.fetchWorkerFile(file, init)]);
+    expect(await Promise.all(pages.map((page) => page.text()))).toEqual(["page", "page"]);
+    expect(onUnauthorized).toHaveBeenCalledTimes(1);
+    expect(fetchMock.mock.calls.every(([, sent]) => sent === init)).toBe(true);
+
+    fetchMock.mockClear();
+    token = "stale";
+    onUnauthorized.mockImplementation(async () => {
+      client.invalidateProfile();
+      return "fresh";
+    });
+    await expect(client.fetchWorkerFile(file, init)).rejects.toMatchObject({ name: "AbortError" });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    reader.abort();
+    await expect(client.fetchWorkerFile(file, init)).rejects.toMatchObject({ name: "AbortError" });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
   it("does not refresh when login itself is rejected", async () => {
     const fetchMock = vi.fn().mockImplementation(async () => unauthorized());
     vi.stubGlobal("fetch", fetchMock);

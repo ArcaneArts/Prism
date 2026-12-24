@@ -22,7 +22,7 @@ const KEEP_AROUND = 8;
  * Restores and saves the page through reading progress and counts pages toward reading goals.
  */
 export function useComic(book: MediaItemSummaryDto) {
-  const { accessToken, workerId } = useAuthStore();
+  const workerId = useAuthStore((s) => s.workerId);
   const [manifest, setManifest] = useState<ComicManifestResponse | null>(null);
   const [delivery, setDelivery] = useState("");
   const [rangeStats, setRangeStats] = useState("");
@@ -30,23 +30,22 @@ export function useComic(book: MediaItemSummaryDto) {
   const [page, setPage] = useState(0);
   const [urls, setUrls] = useState<Record<number, string>>({});
   const [wide, setWide] = useState<Record<number, boolean>>({});
-  const zip = useRef<ZipComic | null>(null);
+  const readPage = useRef<((index: number) => Promise<Blob>) | null>(null);
   const counter = useRef<{ fetchCount: number } | null>(null);
   const objectUrls = useRef(new Map<number, string>());
   const inflight = useRef(new Set<number>());
-  const tokenRef = useRef(accessToken);
-  tokenRef.current = accessToken;
   const session = useReadingSession(book.id);
   const visited = useRef(new Set<number>());
   const savedPage = useRef(Math.max(0, (book.progress?.ebook_locator?.page_number ?? 1) - 1));
 
   useEffect(() => {
-    let cancelled = false;
+    const controller = new AbortController();
+    const { signal } = controller;
     const owned = objectUrls.current;
     void (async () => {
       try {
         const m = await prismClient.getComicManifest(book.id);
-        if (cancelled) return;
+        if (signal.aborted) return;
         if (m.delivery === "client_ranged") {
           const sess = await prismClient.createPlaybackSession({
             item_id: book.id,
@@ -56,72 +55,69 @@ export function useComic(book: MediaItemSummaryDto) {
             subtitle_stream_index: null,
             capabilities: { video_codecs: [], audio_codecs: [], containers: ["cbz"], supports_s3_direct_decrypt: true, max_bitrate_bps: null },
           });
-          if (cancelled) return;
+          if (signal.aborted) return;
           let src: RangeSource;
           if (sess.delivery === "s3_direct" && sess.decryption) {
             setDelivery("Direct Encrypted S3 (Ranged Zip)");
             const platform = window.__PRISM_PLATFORM__;
             if (platform?.resolveEncryptedStreamUrl) {
-              src = await httpRangeSource(await platform.resolveEncryptedStreamUrl(sess.stream_url, sess.decryption, "application/zip"));
+              const localUrl = await platform.resolveEncryptedStreamUrl(sess.stream_url, sess.decryption, "application/zip");
+              src = await httpRangeSource(localUrl, {}, undefined, signal);
             } else {
               const reader = new EncryptedS3RangeReader(sess.stream_url, sess.decryption, readerFetch(sess));
               counter.current = reader;
               src = encryptedRangeSource(reader);
             }
-          } else if (sess.delivery === "s3_direct") {
-            setDelivery("Direct S3 (Ranged Zip)");
-            src = await httpRangeSource(sess.stream_url, {}, readerFetch(sess));
           } else {
-            setDelivery("Worker Stream (Ranged Zip)");
-            src = await httpRangeSource(prismClient.workerStreamUrl(sess, tokenRef.current));
+            setDelivery(sess.delivery === "s3_direct" ? "Direct S3 (Ranged Zip)" : "Worker Stream (Ranged Zip)");
+            src = await httpRangeSource(sess.stream_url, {}, readerFetch(sess), signal);
           }
-          const opened = await ZipComic.open(
-            src,
+          const zip = await ZipComic.open(
+            { length: src.length, readRange: (begin, end) => src.readRange(begin, end, signal) },
             m.pages.map((p) => p.name),
           );
-          if (cancelled) return;
-          zip.current = opened;
+          if (signal.aborted) return;
+          readPage.current = (index) => zip.page(index);
         } else {
           setDelivery("Worker Pages");
+          readPage.current = (index) => prismClient.getComicPage(m, index, signal);
         }
         const saved = m.progress_page ?? savedPage.current;
         setPage(Math.min(Math.max(0, saved), Math.max(0, m.pages.length - 1)));
         setWide(Object.fromEntries(m.pages.filter((p) => p.double_page).map((p) => [p.index, true])));
         setManifest(m);
       } catch (err) {
+        if (signal.aborted) return;
         console.error("Comic reader load error:", err);
-        if (!cancelled) setError(err instanceof Error ? err.message : "Couldn't open this comic");
+        setError(err instanceof Error ? err.message : "Couldn't open this comic");
       }
     })();
     return () => {
-      cancelled = true;
+      controller.abort();
       for (const u of owned.values()) URL.revokeObjectURL(u);
       owned.clear();
-      zip.current = null;
+      readPage.current = null;
     };
   }, [book.id, workerId]);
 
   /** Starts loading a page's image if it isn't loaded or loading. */
   const load = useCallback(
     (index: number) => {
-      const m = manifest;
-      if (!m || index < 0 || index >= m.pages.length || inflight.current.has(index)) return;
-      if (m.delivery !== "client_ranged") {
-        const url = `${prismClient.absoluteUrl(m.page_url_template.replace("{index}", String(index)))}?token=${encodeURIComponent(tokenRef.current ?? "")}`;
-        setUrls((u) => (u[index] ? u : { ...u, [index]: url }));
-        return;
-      }
-      if (objectUrls.current.has(index) || !zip.current) return;
+      const read = readPage.current;
+      if (!manifest || !read || index < 0 || index >= manifest.pages.length) return;
+      if (objectUrls.current.has(index) || inflight.current.has(index)) return;
       inflight.current.add(index);
-      zip.current
-        .page(index)
+      read(index)
         .then((blob) => {
+          if (readPage.current !== read) return;
           const url = URL.createObjectURL(blob);
           objectUrls.current.set(index, url);
           setUrls((u) => ({ ...u, [index]: url }));
           if (counter.current) setRangeStats(`${counter.current.fetchCount} S3 range req(s)`);
         })
-        .catch((err: unknown) => setError(err instanceof Error ? err.message : `Couldn't read page ${index + 1}`))
+        .catch((err: unknown) => {
+          if (readPage.current === read) setError(err instanceof Error ? err.message : `Couldn't read page ${index + 1}`);
+        })
         .finally(() => inflight.current.delete(index));
     },
     [manifest],

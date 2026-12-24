@@ -1,36 +1,29 @@
 import { useEffect, useRef, useState } from "react";
-import type { MediaItemSummaryDto } from "@prism/api-client";
-import { cfiSpineStep, decryptAllWebCrypto, parseEpubArchive, type ParsedEpubBook } from "@prism/player";
+import type { MediaItemSummaryDto, PlaybackSessionResponse } from "@prism/api-client";
+import { cfiSpineStep, decryptAllWebCrypto, fetchCiphertext, parseEpubArchive, type ParsedEpubBook } from "@prism/player";
+import { readerFetch } from "../../../../lib/linkRenewal";
 import { prismClient, useAuthStore } from "../../../../lib/store";
 import { useReadingSession } from "../../../../lib/useReadingSession";
 
 /** Fetch the EPUB bytes the way the playback session says: worker stream, direct S3, or encrypted direct S3. */
-async function fetchEpubBytes(
-  sess: Awaited<ReturnType<typeof prismClient.createPlaybackSession>>,
-  accessToken: string | null,
-): Promise<Uint8Array> {
-  if (sess.delivery !== "s3_direct") {
-    const url = prismClient.workerStreamUrl(sess, accessToken);
-    const r = await fetch(url);
+async function fetchEpubBytes(sess: PlaybackSessionResponse, signal: AbortSignal): Promise<Uint8Array> {
+  const read = async (request: Promise<Response>) => {
+    const r = await request;
     if (!r.ok) throw new Error(`EPUB fetch failed (${r.status})`);
     return new Uint8Array(await r.arrayBuffer());
-  }
-  if (!sess.decryption) {
-    const r = await fetch(sess.stream_url);
-    if (!r.ok) throw new Error(`Direct S3 EPUB fetch failed (${r.status})`);
-    return new Uint8Array(await r.arrayBuffer());
-  }
+  };
+  const fetchFile = readerFetch(sess);
+  if (sess.delivery !== "s3_direct" || !sess.decryption) return read(fetchFile(sess.stream_url, { signal }));
   const platform = window.__PRISM_PLATFORM__;
   if (platform?.resolveEncryptedStreamUrl) {
     const localUrl = await platform.resolveEncryptedStreamUrl(sess.stream_url, sess.decryption, "application/epub+zip");
-    const r = await fetch(localUrl);
-    if (!r.ok) throw new Error(`Encrypted EPUB decryptor fetch failed (${r.status})`);
-    return new Uint8Array(await r.arrayBuffer());
+    return read(fetch(localUrl, { signal }));
   }
   // Browser: fetch the ciphertext straight from S3 and decrypt it here (0 worker media bytes).
-  const r = await fetch(sess.stream_url);
-  if (!r.ok) throw new Error(`Direct S3 EPUB fetch failed (${r.status})`);
-  return decryptAllWebCrypto(sess.decryption, new Uint8Array(await r.arrayBuffer()));
+  const ciphertext = await fetchCiphertext({
+    fetch: fetchFile, url: sess.stream_url, length: sess.decryption.ciphertext_size_bytes, signal,
+  });
+  return decryptAllWebCrypto(sess.decryption, ciphertext);
 }
 
 /**
@@ -38,7 +31,7 @@ async function fetchEpubBytes(
  * progress on every chapter change, and counts finished chapters as pages read for goals.
  */
 export function useEpubBook(book: MediaItemSummaryDto) {
-  const { accessToken, workerId } = useAuthStore();
+  const workerId = useAuthStore((s) => s.workerId);
   const [parsed, setParsed] = useState<ParsedEpubBook | null>(null);
   const [chapterIdx, setChapterIdx] = useState<number>(Math.max(0, (book.progress?.ebook_locator?.page_number ?? 1) - 1));
   const [delivery, setDelivery] = useState("");
@@ -49,7 +42,8 @@ export function useEpubBook(book: MediaItemSummaryDto) {
   // BookReader keys this component by book. Later syncs must not move the open reader.
   const initial = useRef(book.progress?.ebook_locator);
   useEffect(() => {
-    let cancelled = false;
+    const controller = new AbortController();
+    const { signal } = controller;
     setError(null);
     setParsed(null);
     void (async () => {
@@ -62,10 +56,10 @@ export function useEpubBook(book: MediaItemSummaryDto) {
           subtitle_stream_index: null,
           capabilities: { video_codecs: [], audio_codecs: [], containers: ["epub"], supports_s3_direct_decrypt: true, max_bitrate_bps: null },
         });
-        if (cancelled) return;
+        if (signal.aborted) return;
         setDelivery(sess.delivery === "s3_direct" ? (sess.decryption ? "Direct Encrypted S3" : "Direct S3") : "Worker Stream");
-        const bytes = await fetchEpubBytes(sess, accessToken);
-        if (cancelled) return;
+        const bytes = await fetchEpubBytes(sess, signal);
+        if (signal.aborted) return;
         const unpacked = parseEpubArchive(bytes);
         setParsed(unpacked);
         const savedCfi = initial.current?.cfi;
@@ -83,13 +77,11 @@ export function useEpubBook(book: MediaItemSummaryDto) {
         }
         setChapterIdx(startIdx);
       } catch (err) {
-        if (!cancelled) setError(err instanceof Error ? err.message : "Failed to load EPUB");
+        if (!signal.aborted) setError(err instanceof Error ? err.message : "Failed to load EPUB");
       }
     })();
-    return () => {
-      cancelled = true;
-    };
-  }, [book.id, accessToken, workerId]);
+    return () => controller.abort();
+  }, [book.id, workerId]);
 
   // Count each finished page once. Jumping over several chapters doesn't read them.
   useEffect(() => {

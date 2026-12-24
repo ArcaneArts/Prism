@@ -359,6 +359,19 @@ export class PrismClient {
     return `${this.activeBaseUrl}${path}?token=${encodeURIComponent(accessToken ?? "")}`;
   }
 
+  /** Reads a session's file from the worker. Outlives the access token the session opened with. */
+  fetchWorkerFile(
+    session: Pick<PlaybackSessionResponse, "stream_url" | "session_id" | "media_file_id">,
+    init: RequestInit = {},
+  ): Promise<Response> {
+    const scope = this.profileSignal;
+    return this.withFreshToken((token) => {
+      scope.throwIfAborted();
+      init.signal?.throwIfAborted();
+      return fetch(this.workerStreamUrl(session, token ?? null), init);
+    });
+  }
+
   workerSubtitleUrl(
     sessionId: string,
     subtitle: Pick<SubtitleTrackDto, "id" | "url">,
@@ -506,9 +519,15 @@ export class PrismClient {
       init.signal?.throwIfAborted();
       return result;
     };
+    return retryOnAuth ? this.withFreshToken(send) : send(this.config.getAccessToken?.());
+  }
+
+  /** Repeats a request once after a 401, sharing one token refresh with any others in flight. */
+  private async withFreshToken(send: (token: string | null | undefined) => Promise<Response>): Promise<Response> {
+    const scope = this.profileSignal;
     const token = this.config.getAccessToken?.();
     const response = await send(token);
-    if (response.status !== 401 || !retryOnAuth || !this.config.onUnauthorized) return response;
+    if (response.status !== 401 || !this.config.onUnauthorized) return response;
     scope.throwIfAborted();
     const current = this.config.getAccessToken?.();
     const refreshed = current !== token ? current : await this.reauthenticate();
@@ -1184,6 +1203,10 @@ export class PrismClient {
   /** A comic's pages, reading direction, how to fetch pages and the saved page. */
   getComicManifest(itemId: string): Promise<ComicManifestResponse> {
     return this.request("GET", `/api/v1/items/${itemId}/comic`);
+  }
+  /** One page the worker extracted from an archive the client can't read by range. */
+  getComicPage(manifest: Pick<ComicManifestResponse, "page_url_template">, index: number, signal: AbortSignal): Promise<Blob> {
+    return this.requestBlob(manifest.page_url_template.replace("{index}", String(index)), signal);
   }
   getMetricsSettings(): Promise<MetricsSettingsDto> {
     return this.request("GET", "/api/v1/admin/settings/metrics");

@@ -82,7 +82,7 @@ describe("direct link lifetime", () => {
 
   it.each([401, 403, 404, 429, 503])("distinguishes denied range renewal from temporary HTTP %i errors", async (status) => {
     const onDenied = vi.fn();
-    const session = { ...link(), stream_url: "song" };
+    const session = { ...link(), stream_url: "song", media_file_id: "file", delivery: "s3_direct" as const };
     const read = readerFetch(session, onDenied);
     const refusal = new PrismApiError(status, "renew_failed", "Couldn't open this track");
     renew.mockRejectedValue(refusal);

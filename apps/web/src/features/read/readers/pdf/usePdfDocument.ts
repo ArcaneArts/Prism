@@ -11,7 +11,7 @@ import { readerFetch } from "../../../../lib/linkRenewal";
  * by range and decrypted in the browser), tracks the page and counts newly seen pages toward reading goals.
  */
 export function usePdfDocument(book: MediaItemSummaryDto, twoPageSpread: boolean) {
-  const { accessToken, workerId } = useAuthStore();
+  const workerId = useAuthStore((s) => s.workerId);
   const [doc, setDoc] = useState<pdfjsLib.PDFDocumentProxy | null>(null);
   const [pageNumber, setPageNumber] = useState<number>(Math.max(1, book.progress?.ebook_locator?.page_number ?? 1));
   const [numPages, setNumPages] = useState(0);
@@ -67,17 +67,13 @@ export function usePdfDocument(book: MediaItemSummaryDto, twoPageSpread: boolean
             });
             task = openRangedPdf(encryptedRangeSource(rangeReader), signal, rangeFailed);
           }
-        } else if (sess.delivery === "s3_direct") {
-          setDelivery("Direct S3");
+        } else {
+          setDelivery(sess.delivery === "s3_direct" ? "Direct S3" : "Worker Stream");
           const timer = window.setTimeout(rangeFailed, STORAGE_IDLE_MS);
           const source = await httpRangeSource(sess.stream_url, {}, readerFetch(sess), signal)
             .finally(() => window.clearTimeout(timer));
           if (signal.aborted) return;
           task = openRangedPdf(source, signal, rangeFailed);
-        } else {
-          setDelivery("Worker Stream");
-          const url = prismClient.workerStreamUrl(sess, accessToken);
-          task = pdfjsLib.getDocument({ url, rangeChunkSize: 65536, disableAutoFetch: true });
         }
 
         activeTask = task;
@@ -99,7 +95,7 @@ export function usePdfDocument(book: MediaItemSummaryDto, twoPageSpread: boolean
       controller.abort();
       if (activeTask) void activeTask.destroy().catch(() => undefined);
     };
-  }, [book.id, accessToken, workerId, error]);
+  }, [book.id, workerId, error]);
 
   // Reading-session accounting: each newly visited page counts once; the last page completes.
   useEffect(() => {
