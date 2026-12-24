@@ -63,11 +63,14 @@ def long_play(ctx, items):
         "device_name": "Apple TV", "platform": "tv",
     })
     assert auth["expires_in_secs"] == 10, auth["expires_in_secs"]
+    api("PUT", "/api/v1/admin/settings/transcode", {
+        "max_concurrent_transcodes": 2, "hls_segment_duration_secs": 2, "idle_timeout_minutes": 1,
+    })
     subprocess.run([
         "swift", "test", "--package-path", str(ROOT / "apps/tv-apple/PrismTVCore"),
         "--filter", "TVLongPlayLiveTests",
     ], env={**os.environ, "PRISM_LIVE_WORKER_URL": api.base, "PRISM_LIVE_TV_AUTH": json.dumps(auth),
-            "PRISM_LIVE_TV_MOVIES": ",".join(items)}, check=True, timeout=240)
+            "PRISM_LIVE_TV_MOVIES": ",".join(items), "PRISM_LIVE_TV_IDLE_MINUTES": "1"}, check=True, timeout=360)
 
 
 if __name__ == "__main__":

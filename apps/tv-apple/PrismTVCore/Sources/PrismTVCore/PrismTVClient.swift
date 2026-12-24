@@ -103,6 +103,14 @@ public final class PrismTVClient: @unchecked Sendable {
         return copy
     }
 
+    /// Whether the worker still has a conversion, by its private playlist. Nil when it can't be reached.
+    func conversionStatus(_ path: String) async -> Int? {
+        guard let url = URL(string: "\(baseURL.absoluteString)\(path)") else { return nil }
+        let request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 5)
+        let response = try? await session.data(for: request).1
+        return (response as? HTTPURLResponse)?.statusCode
+    }
+
     func stopConversion(_ sessionId: String) async throws {
         _ = try await sendRaw(method: "DELETE", path: "/api/v1/transcode/\(sessionId)", rawBody: nil, authenticated: true)
     }

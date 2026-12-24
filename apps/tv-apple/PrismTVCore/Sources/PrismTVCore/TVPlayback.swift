@@ -17,7 +17,11 @@ public final class TVPlayback: ObservableObject {
     private(set) var session: TVPlaybackSession?
     private var loopbackURL: URL?
     private var status: NSKeyValueObservation?
-    private var failure: NSObjectProtocol?
+    private var observers: [NSObjectProtocol] = []
+    private var transport: NSKeyValueObservation?
+    private var pausedSince: Date?
+    private var lastPositionMs: Int64 = 0
+    private var resuming = false
     private var clock: Any?
     private var lastSavedMs: Int64?
     private var closed = false
@@ -90,10 +94,22 @@ public final class TVPlayback: ObservableObject {
                     }
                 }
             }
-            failure = NotificationCenter.default.addObserver(
-                forName: .AVPlayerItemFailedToPlayToEndTime, object: item, queue: .main
-            ) { [weak self] _ in
-                MainActor.assumeIsolated { self?.fail() }
+            observers = [
+                NotificationCenter.default.addObserver(
+                    forName: .AVPlayerItemFailedToPlayToEndTime, object: item, queue: .main
+                ) { [weak self] _ in
+                    MainActor.assumeIsolated { self?.fail() }
+                },
+                // A missing segment only stalls the player. It never reports an error.
+                NotificationCenter.default.addObserver(
+                    forName: .AVPlayerItemPlaybackStalled, object: item, queue: .main
+                ) { [weak self] _ in
+                    MainActor.assumeIsolated { _ = Task { await self?.resumeIfCleared() } }
+                },
+            ]
+            // After a long pause AVPlayer plays what it has buffered before it misses the rest.
+            transport = player.observe(\.timeControlStatus, options: [.new]) { [weak self] _, _ in
+                Task { @MainActor in self?.transportChanged() }
             }
             player.replaceCurrentItem(with: item)
         } catch {
@@ -141,6 +157,7 @@ public final class TVPlayback: ObservableObject {
         guard ready, !skipping, let session, let positionMs else { return }
         let marker = PrismTVPlaybackResolver.activeSkipMarker(markers: session.markers, positionMs: positionMs)
         if marker != activeSkip { activeSkip = marker }
+        lastPositionMs = positionMs
         if let lastSavedMs, abs(lastSavedMs - positionMs) < 5_000 { return }
         lastSavedMs = positionMs
         let now = Date()
@@ -150,8 +167,38 @@ public final class TVPlayback: ObservableObject {
     }
 
     private func fail() {
-        errorMessage = "The video couldn't be played. Close the player and try again."
-        stop()
+        Task {
+            if await resumeIfCleared() { return }
+            guard !closed, !resuming else { return }
+            errorMessage = "The video couldn't be played. Close the player and try again."
+            stop()
+        }
+    }
+
+    private func transportChanged() {
+        if player.timeControlStatus == .paused {
+            pausedSince = pausedSince ?? Date()
+        } else if let since = pausedSince {
+            pausedSince = nil
+            // The worker keeps an unread conversion for at least a minute.
+            if Date().timeIntervalSince(since) > 50 { Task { await resumeIfCleared() } }
+        }
+    }
+
+    /// Continues in a new conversion if the worker cleared this one during a long pause (410) or
+    /// no longer knows it after a restart (401). One that somebody stopped (404) stays stopped.
+    @discardableResult
+    private func resumeIfCleared() async -> Bool {
+        guard !closed, !resuming, let current = session, current.delivery == "worker_hls",
+              let path = current.nativeHlsUrl else { return false }
+        resuming = true
+        defer { resuming = false }
+        let status = await client.conversionStatus(path)
+        guard status == 410 || status == 401, !closed, session?.sessionId == current.sessionId else { return false }
+        let position = lastPositionMs
+        await release(saveProgress: false).value
+        await open(at: position, mediaFileId: current.mediaFileId, autoplay: true)
+        return true
     }
 
     @discardableResult
@@ -162,8 +209,10 @@ public final class TVPlayback: ObservableObject {
 
     private func release(saveProgress: Bool) -> Task<Void, Never> {
         status = nil
-        if let failure { NotificationCenter.default.removeObserver(failure) }
-        failure = nil
+        observers.forEach(NotificationCenter.default.removeObserver)
+        observers = []
+        transport = nil
+        pausedSince = nil
         if let clock { player.removeTimeObserver(clock) }
         clock = nil
         player.pause()

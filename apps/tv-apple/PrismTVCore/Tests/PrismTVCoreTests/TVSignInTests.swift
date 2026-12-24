@@ -118,6 +118,40 @@ final class TVLongPlayLiveTests: XCTestCase {
             print("TV \(delivery) reached \(last) ms with \(saved.count - refreshes) token refreshes and one session")
         }
 
+        // Pause a conversion until the worker clears it, as during dinner. Play continues it.
+        if let minutes = env["PRISM_LIVE_TV_IDLE_MINUTES"].flatMap(Double.init) {
+            let movie = movies.components(separatedBy: ",")[1]
+            let playback = TVPlayback(client: client, loopback: loopback, itemId: movie)
+            playback.player.isMuted = true
+            await playback.start(at: 0)
+            let first = try XCTUnwrap(playback.session)
+            XCTAssertEqual(first.delivery, "worker_hls")
+            while (playback.positionMs ?? 0) < 4_000 { try await Task.sleep(for: .milliseconds(50)) }
+            playback.player.pause()
+            let at = try XCTUnwrap(playback.positionMs)
+            try await Task.sleep(for: .seconds(minutes * 60 + 25))
+            XCTAssertEqual(playback.session?.sessionId, first.sessionId, "a paused player reopened by itself")
+            let cleared = await client.conversionStatus(try XCTUnwrap(first.nativeHlsUrl))
+            XCTAssertEqual(cleared, 410)
+            playback.player.play()
+            let deadline = ContinuousClock.now + .seconds(20)
+            while playback.session?.sessionId == first.sessionId || !playback.ready || (playback.positionMs ?? 0) < at + 1_500 {
+                if let error = playback.errorMessage { return XCTFail(error) }
+                guard ContinuousClock.now < deadline else { return XCTFail("stuck at \(playback.positionMs ?? -1) ms") }
+                try await Task.sleep(for: .milliseconds(50))
+            }
+            let next = try XCTUnwrap(playback.session)
+            XCTAssertEqual(next.mediaFileId, first.mediaFileId)
+            XCTAssertLessThan(try XCTUnwrap(playback.positionMs), at + 6_000)
+            print("TV continued at \(at) ms after its conversion was cleared")
+
+            // Stopped from the dashboard: say so instead of starting again.
+            try await client.stopConversion(next.sessionId)
+            let stopped = await client.conversionStatus(try XCTUnwrap(next.nativeHlsUrl))
+            XCTAssertEqual(stopped, 404)
+            await playback.stop().value
+        }
+
         // Home loads two lists at once. Let the token lapse first: they must share one refresh.
         try await Task.sleep(for: .seconds(11))
         let before = saved.count
