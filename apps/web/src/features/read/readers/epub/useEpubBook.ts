@@ -44,7 +44,8 @@ export function useEpubBook(book: MediaItemSummaryDto) {
   const [chapterIdx, setChapterIdx] = useState<number>(Math.max(0, (book.progress?.ebook_locator?.page_number ?? 1) - 1));
   const [delivery, setDelivery] = useState("");
   const [error, setError] = useState<string | null>(null);
-  const session = useReadingSession(book.id);
+  const { addPages, markCompleted } = useReadingSession(book.id);
+  const counted = useRef(new Set<number>());
   const prevChapterRef = useRef<number | null>(null);
   // Capture the saved CFI once when the book opens: saving progress later updates `book.progress`
   // via query invalidation and must NOT re-fetch/re-parse the EPUB or reset the reader's position.
@@ -87,7 +88,7 @@ export function useEpubBook(book: MediaItemSummaryDto) {
           // If the opening spine document is completely empty (no text and no rendered image),
           // advance to the first readable chapter so the reader never opens on a blank page.
           const firstReadable = unpacked.chapters.findIndex(
-            (c) => c.plainText.length > 0 || /<(?:img|image)\b[^>]+data:/i.test(c.html),
+            (c) => c.page || c.plainText.length > 0 || /<(?:img|image)\b[^>]+data:/i.test(c.html),
           );
           if (firstReadable >= 0) startIdx = firstReadable;
         }
@@ -101,22 +102,24 @@ export function useEpubBook(book: MediaItemSummaryDto) {
     };
   }, [book.id, accessToken, workerId]);
 
-  // Reading-session accounting: finishing a chapter counts its estimated pages (~1800 chars/page).
+  // Count each finished page once. Jumping over several chapters doesn't read them.
   useEffect(() => {
-    if (!parsed || parsed.chapters.length === 0) return;
+    if (!parsed) return;
     const prev = prevChapterRef.current;
     prevChapterRef.current = chapterIdx;
-    const pagesOf = (i: number) => Math.max(1, Math.round((parsed.chapters[i]?.plainText.length ?? 0) / 1800));
-    if (prev !== null && chapterIdx > prev) {
-      let pages = 0;
-      for (let i = prev; i < chapterIdx; i++) pages += pagesOf(i);
-      session.addPages(pages);
+    if (prev === null || chapterIdx <= prev) return;
+    const count = (index: number) => {
+      const chapter = parsed.chapters[index];
+      if (!chapter || counted.current.has(index)) return;
+      counted.current.add(index);
+      addPages(chapter.page ? 1 : Math.max(1, Math.round(chapter.plainText.length / 1800)));
+    };
+    count(prev);
+    if (chapterIdx + 1 === parsed.chapters.length) {
+      count(chapterIdx);
+      markCompleted();
     }
-    if (prev !== null && chapterIdx + 1 >= parsed.chapters.length) {
-      session.addPages(pagesOf(chapterIdx));
-      session.markCompleted();
-    }
-  }, [chapterIdx, parsed, session]);
+  }, [chapterIdx, parsed, addPages, markCompleted]);
 
   // Persist CFI & percentage progress whenever the chapter changes.
   useEffect(() => {

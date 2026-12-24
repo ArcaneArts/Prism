@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useState } from "react";
 import type { AnnotationDto } from "@prism/api-client";
 import { cfiSpineStep, resolveCfiRange, type CfiNode, type EpubChapter } from "@prism/player";
 import { HIGHLIGHT_CSS } from "../../../../lib/useAnnotations";
@@ -34,15 +34,14 @@ export function ChapterArticle({
   className: string;
   onNavigateHref?: (href: string) => void;
 }) {
-  const ref = useRef<HTMLElement | null>(null);
+  const [root, setRoot] = useState<HTMLElement | null>(null);
   const spineStep = cfiSpineStep(chapter.cfi);
-  const [boxes, setBoxes] = useState<HighlightBox[]>([]);
   const [brokenImages, setBrokenImages] = useState(0);
   const html = useMemo(() => ({ __html: chapter.html }), [chapter.html]);
 
   useEffect(() => {
     setBrokenImages(0);
-    const el = ref.current;
+    const el = root;
     if (!el) return;
     const onImgError = (e: Event) => {
       if (e.target instanceof HTMLImageElement) {
@@ -51,38 +50,7 @@ export function ChapterArticle({
     };
     el.addEventListener("error", onImgError, true);
     return () => el.removeEventListener("error", onImgError, true);
-  }, [html]);
-
-  useLayoutEffect(() => {
-    const el = ref.current;
-    if (!el) return;
-    const compute = () => {
-      const base = el.getBoundingClientRect();
-      const out: HighlightBox[] = [];
-      for (const a of annotations) {
-        if (a.locator.type !== "epub_cfi" || a.kind === "bookmark") continue;
-        if (cfiSpineStep(a.locator.cfi_range) !== spineStep) continue;
-        const r = resolveCfiRange(el as unknown as CfiNode, a.locator.cfi_range);
-        if (!r) continue;
-        const range = document.createRange();
-        try {
-          range.setStart(r.startNode as unknown as Node, r.startOffset);
-          range.setEnd(r.endNode as unknown as Node, r.endOffset);
-        } catch {
-          continue;
-        }
-        const rects = Array.from(range.getClientRects())
-          .filter((x) => x.width > 0.5 && x.height > 0.5)
-          .map((x) => ({ l: x.left - base.left, t: x.top - base.top, w: x.width, h: x.height }));
-        out.push({ id: a.id, color: a.color ?? "yellow", hasNote: Boolean(a.note_markdown), rects });
-      }
-      setBoxes(out);
-    };
-    compute();
-    const ro = new ResizeObserver(compute);
-    ro.observe(el);
-    return () => ro.disconnect();
-  }, [annotations, spineStep, html, layoutKey]);
+  }, [html, root]);
 
   const missingCount = (chapter.missingAssets?.length ?? 0) + brokenImages;
 
@@ -99,34 +67,9 @@ export function ChapterArticle({
             : `${brokenImages} embedded image${brokenImages === 1 ? "" : "s"} in this chapter could not be decoded.`}
         </div>
       )}
-      <div className="pointer-events-none absolute inset-0" aria-hidden>
-        {boxes.map((b) => (
-          <div
-            key={b.id}
-            data-testid={`epub-highlight-${b.id}`}
-            data-color={b.color}
-            data-has-note={b.hasNote ? "true" : "false"}
-            data-rects={b.rects.length}
-          >
-            {b.rects.map((r, i) => (
-              <div
-                key={i}
-                className="absolute rounded-[3px]"
-                style={{
-                  left: r.l,
-                  top: r.t,
-                  width: r.w,
-                  height: r.h,
-                  background: HIGHLIGHT_CSS[b.color] ?? HIGHLIGHT_CSS.yellow,
-                  borderBottom: b.hasNote ? "2px dotted rgba(167, 139, 250, 0.9)" : undefined,
-                }}
-              />
-            ))}
-          </div>
-        ))}
-      </div>
+      <ChapterHighlights root={root} annotations={annotations} spineStep={spineStep} layoutKey={layoutKey} />
       <article
-        ref={ref}
+        ref={setRoot}
         className={`relative select-text ${EPUB_CONTENT_CLASSES} ${className}`}
         data-spine-step={spineStep ?? undefined}
         data-chapter-title={chapter.title}
@@ -141,6 +84,81 @@ export function ChapterArticle({
         }}
         dangerouslySetInnerHTML={html}
       />
+    </div>
+  );
+}
+
+export function ChapterHighlights({ root, annotations, spineStep, layoutKey }: {
+  root: HTMLElement | null;
+  annotations: AnnotationDto[];
+  spineStep: number | null;
+  layoutKey: string;
+}) {
+  const [boxes, setBoxes] = useState<HighlightBox[]>([]);
+  useLayoutEffect(() => {
+    const el = root;
+    if (!el) return;
+    const compute = () => {
+      const base = el === el.ownerDocument.body ? { left: 0, top: 0 } : el.getBoundingClientRect();
+      const out: HighlightBox[] = [];
+      for (const a of annotations) {
+        if (a.locator.type !== "epub_cfi" || a.kind === "bookmark") continue;
+        if (cfiSpineStep(a.locator.cfi_range) !== spineStep) continue;
+        const r = resolveCfiRange(el as unknown as CfiNode, a.locator.cfi_range);
+        if (!r) continue;
+        const range = el.ownerDocument.createRange();
+        try {
+          range.setStart(r.startNode as unknown as Node, r.startOffset);
+          range.setEnd(r.endNode as unknown as Node, r.endOffset);
+        } catch {
+          continue;
+        }
+        const rects = Array.from(range.getClientRects())
+          .filter((x) => x.width > 0.5 && x.height > 0.5)
+          .map((x) => ({ l: x.left - base.left, t: x.top - base.top, w: x.width, h: x.height }));
+        out.push({ id: a.id, color: a.color ?? "yellow", hasNote: Boolean(a.note_markdown), rects });
+      }
+      setBoxes(out);
+    };
+    compute();
+    const ro = new ResizeObserver(compute);
+    ro.observe(el);
+    const fonts = el.ownerDocument.fonts;
+    fonts.addEventListener("loadingdone", compute);
+    el.addEventListener("load", compute, true);
+    return () => {
+      ro.disconnect();
+      fonts.removeEventListener("loadingdone", compute);
+      el.removeEventListener("load", compute, true);
+    };
+  }, [root, annotations, spineStep, layoutKey]);
+
+  return (
+    <div className="pointer-events-none absolute inset-0" aria-hidden>
+      {boxes.map((b) => (
+        <div
+          key={b.id}
+          data-testid={`epub-highlight-${b.id}`}
+          data-color={b.color}
+          data-has-note={b.hasNote ? "true" : "false"}
+          data-rects={b.rects.length}
+        >
+          {b.rects.map((r, i) => (
+            <div
+              key={i}
+              className="absolute rounded-[3px]"
+              style={{
+                left: r.l,
+                top: r.t,
+                width: r.w,
+                height: r.h,
+                background: HIGHLIGHT_CSS[b.color] ?? HIGHLIGHT_CSS.yellow,
+                borderBottom: b.hasNote ? "2px dotted rgba(167, 139, 250, 0.9)" : undefined,
+              }}
+            />
+          ))}
+        </div>
+      ))}
     </div>
   );
 }

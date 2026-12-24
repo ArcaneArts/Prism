@@ -1,4 +1,4 @@
-import { useCallback, useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import { cfiRangeFromSelection, type CfiNode } from "@prism/player";
 
 export interface EpubSelection {
@@ -17,14 +17,16 @@ export interface EpubSelection {
 export function useEpubSelection() {
   const [selection, setSelection] = useState<EpubSelection | null>(null);
 
-  const capture = useCallback(() => {
-    const sel = window.getSelection();
+  const selected = useRef<Selection | null>(null);
+  const captureIn = useCallback((frame?: HTMLIFrameElement) => {
+    const sel = (frame ? frame.contentWindow : window)?.getSelection();
+    selected.current = sel ?? null;
     if (!sel || sel.isCollapsed || sel.rangeCount === 0) {
       setSelection(null);
       return;
     }
     const range = sel.getRangeAt(0);
-    const articleOf = (n: Node) =>
+    const articleOf = (n: Node) => frame ? frame.contentDocument?.body :
       (n.nodeType === Node.ELEMENT_NODE ? (n as Element) : n.parentElement)?.closest<HTMLElement>("article[data-spine-step]") ?? null;
     const article = articleOf(range.startContainer);
     const text = range.toString().trim();
@@ -40,16 +42,23 @@ export function useEpubSelection() {
         endOffset: range.endOffset,
       });
       const rect = range.getBoundingClientRect();
-      setSelection({ cfi, text, chapterTitle: article.dataset.chapterTitle ?? "", x: rect.left + rect.width / 2, y: rect.top });
+      const bounds = frame?.getBoundingClientRect();
+      const scale = frame && bounds ? bounds.width / frame.offsetWidth : 1;
+      setSelection({
+        cfi, text, chapterTitle: article.dataset.chapterTitle ?? "",
+        x: (bounds?.left ?? 0) + (rect.left + rect.width / 2) * scale,
+        y: (bounds?.top ?? 0) + rect.top * scale,
+      });
     } catch {
       setSelection(null);
     }
   }, []);
 
   const clear = useCallback(() => {
-    window.getSelection()?.removeAllRanges();
+    selected.current?.removeAllRanges();
+    selected.current = null;
     setSelection(null);
   }, []);
 
-  return { selection, capture, clear, dismiss: () => setSelection(null) };
+  return { selection, capture: () => captureIn(), captureFrame: captureIn, clear, dismiss: () => setSelection(null) };
 }

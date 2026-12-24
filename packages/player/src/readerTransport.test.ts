@@ -148,6 +148,45 @@ describe("EncryptedS3RangeReader & EPUB archive parser", () => {
     ]);
   });
 
+  it("uses spine overrides, viewport dimensions and stylesheet-relative assets only for fixed pages", () => {
+    const page = strToU8(`<html><head><meta content="height=720, width=1080" name="viewport"/>
+      <link rel="stylesheet" href="../css/chart.css"/><style>p { top: 30px }</style></head>
+      <body class="chart"><p>Port</p></body></html>`);
+    const book = parseEpubArchive(zipSync({
+      "content.opf": strToU8(`<package><metadata><meta property="rendition:layout">pre-paginated</meta></metadata>
+        <manifest><item id="a" href="text/a.xhtml"/><item id="b" href="b.xhtml"/></manifest>
+        <spine><itemref idref="a"/><itemref idref="a" properties="spread-left rendition:layout-reflowable"/>
+        <itemref idref="b"/></spine></package>`),
+      "text/a.xhtml": page,
+      "b.xhtml": strToU8('<html><head><meta name="viewport" content="width=0,height=800"/></head><body>Text</body></html>'),
+      "css/chart.css": strToU8("body { background:url(../sea.png) }"),
+      "sea.png": new Uint8Array([1, 2, 3]),
+    }));
+    expect(book.chapters[0]?.page).toEqual({
+      width: 1080, height: 720, body: { class: "chart" },
+      styles: ['body { background:url("data:image/png;base64,AQID") }', "p { top: 30px }"],
+    });
+    expect(book.chapters.map(ch => ch.plainText)).toEqual(["Port", "Port", "Text"]);
+    expect(book.chapters[1]?.page).toBeUndefined();
+    expect(book.chapters[2]?.page).toBeUndefined();
+  });
+
+  it("supports legacy EPUB 2 resolution and individual SVG pages in a reflowable book", () => {
+    const book = (meta: string) => parseEpubArchive(zipSync({
+      "content.opf": strToU8(`<package><metadata>${meta}</metadata>
+        <manifest><item id="a" href="a.xhtml"/><item id="b" href="b.svg" media-type="image/svg+xml"/></manifest>
+        <spine><itemref idref="a"/><itemref idref="b" properties="rendition:layout-pre-paginated"/></spine></package>`),
+      "a.xhtml": strToU8("<body>Opening</body>"),
+      "b.svg": strToU8('<svg viewBox="0 0 500 800"><text>Page two</text></svg>'),
+    }));
+    expect(book('<meta name="fixed-layout" content="true"/><meta name="original-resolution" content="600x900"/>')
+      .chapters[0]?.page).toMatchObject({ width: 600, height: 900 });
+    const mixed = book("");
+    expect(mixed.chapters[0]?.page).toBeUndefined();
+    expect(mixed.chapters[1]?.page).toMatchObject({ width: 500, height: 800 });
+    expect(mixed.chapters[1]?.plainText).toBe("Page two");
+  });
+
   it("throws informative errors for corrupt, missing-OPF, and DRM-encrypted EPUBs", () => {
     expect(() => parseEpubArchive(new Uint8Array([1, 2, 3, 4]))).toThrow(/valid ZIP\/EPUB/i);
 

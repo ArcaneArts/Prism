@@ -1,13 +1,14 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useEffectEvent, useRef, useState } from "react";
 import { Bookmark, List as ListIcon, NotebookPen, Search, Type } from "lucide-react";
 import type { AnnotationDto, MediaItemSummaryDto } from "@prism/api-client";
-import { cfiSpineStep, type EpubTocEntry } from "@prism/player";
+import { cfiSpineStep, type EpubChapter, type EpubTocEntry } from "@prism/player";
 import { Button, IconButton, Sheet, cn } from "@prism/ui";
 import { useAnnotations, type HighlightColor } from "../../../../lib/useAnnotations";
 import { AnnotationsPanel } from "../AnnotationsPanel";
 import { NOTES_PANEL, ReaderBar, ReaderFooter } from "../ReaderChrome";
 import { SelectionToolbar } from "../SelectionToolbar";
 import { ChapterArticle } from "./ChapterArticle";
+import { FixedPage } from "./FixedPage";
 import {
   AppearanceBar,
   FONT_CLASSES,
@@ -36,7 +37,7 @@ function findFragmentElement(root: HTMLElement, fragment: string): HTMLElement |
 export function EpubReader({ book, onClose }: { book: MediaItemSummaryDto; onClose: () => void }) {
   const { parsed, chapterIdx, setChapterIdx, delivery, error, chapter } = useEpubBook(book);
   const annotations = useAnnotations(book.id);
-  const { selection, capture, clear, dismiss } = useEpubSelection();
+  const { selection, capture, captureFrame, clear, dismiss } = useEpubSelection();
   const [panel, setPanel] = useState<Panel>(null);
   const [showAppearance, setShowAppearance] = useState(false);
   const [showAnnotations, setShowAnnotations] = useState(false);
@@ -46,8 +47,10 @@ export function EpubReader({ book, onClose }: { book: MediaItemSummaryDto; onClo
   // Track which single TOC row is active (vital when many TOC entries point to `#fragment` anchors
   // inside one spine document) and any pending fragment scroll target.
   const [activeTocIdx, setActiveTocIdx] = useState<number>(0);
-  const [scrollTarget, setScrollTarget] = useState<{ chapterIdx: number; fragment: string | null; nonce: number } | null>(null);
+  const [scrollTarget, setScrollTarget] = useState<{ chapterIdx: number; fragment: string | null } | null>(null);
   const viewportRef = useRef<HTMLDivElement | null>(null);
+  const [area, setArea] = useState({ width: 0, height: 0 });
+  const scrolling = look.layout === "scroll";
   const [edgeState, setEdgeState] = useState({ top: false, bottom: false });
 
   const updateEdgeState = useCallback(() => {
@@ -68,37 +71,35 @@ export function EpubReader({ book, onClose }: { book: MediaItemSummaryDto; onClo
     });
   }, [parsed, chapterIdx]);
 
-  // Execute pending scroll (to a `#fragment` anchor or back to the top of a newly selected chapter).
   useEffect(() => {
-    const el = viewportRef.current;
-    if (!el || !parsed) return;
-    const frame = window.requestAnimationFrame(() => {
-      if (scrollTarget && scrollTarget.fragment) {
-        const target = findFragmentElement(el, scrollTarget.fragment);
-        if (target) {
-          const elRect = el.getBoundingClientRect();
-          const tRect = target.getBoundingClientRect();
-          // Leave room for the floating top bar plus its progressive blur fade so the heading is sharp.
-          el.scrollTo({ top: Math.max(0, el.scrollTop + (tRect.top - elRect.top) - 104), behavior: "auto" });
-          updateEdgeState();
-          return;
-        }
-      }
-      if (look.layout === "scroll" && scrollTarget) {
-        const spineNode = el.querySelector<HTMLElement>(`[data-spine-step="${(scrollTarget.chapterIdx + 1) * 2}"]`);
-        if (spineNode) {
-          const elRect = el.getBoundingClientRect();
-          const sRect = spineNode.getBoundingClientRect();
-          el.scrollTo({ top: Math.max(0, el.scrollTop + (sRect.top - elRect.top) - 104), behavior: "auto" });
-          updateEdgeState();
-          return;
-        }
-      }
-      el.scrollTo({ top: 0, behavior: "auto" });
-      updateEdgeState();
+    const observer = new ResizeObserver(([entry]) => {
+      if (!entry) return;
+      const { width, height } = entry.contentRect;
+      setArea({ width, height });
     });
+    observer.observe(viewportRef.current!);
+    return () => observer.disconnect();
+  }, []);
+
+  // A navigation command moves the viewport. Passing a chapter while scrolling only
+  // updates the current location, without pulling the reader back to the heading.
+  const scrollToChapter = useEffectEvent(() => {
+    const el = viewportRef.current;
+    if (!el) return;
+    const spine = el.querySelector<HTMLElement>(`[data-spine-step="${(chapterIdx + 1) * 2}"]`);
+    const fragment = scrollTarget?.chapterIdx === chapterIdx ? scrollTarget.fragment : null;
+    const anchor = spine && fragment ? findFragmentElement(spine, fragment) : null;
+    const target = anchor ?? (scrolling ? spine : null);
+    const top = target ? el.scrollTop + target.getBoundingClientRect().top - el.getBoundingClientRect().top - 104 : 0;
+    el.scrollTo({ top: Math.max(0, top), behavior: "auto" });
+    updateEdgeState();
+  });
+
+  useEffect(() => {
+    if (!parsed) return;
+    const frame = window.requestAnimationFrame(scrollToChapter);
     return () => window.cancelAnimationFrame(frame);
-  }, [chapterIdx, scrollTarget, look.layout, parsed, updateEdgeState]);
+  }, [scrollTarget, scrolling, parsed]);
 
   // Measure overflow for the progressive edge blur whenever layout, chapter, or viewport size changes.
   useEffect(() => {
@@ -108,7 +109,7 @@ export function EpubReader({ book, onClose }: { book: MediaItemSummaryDto; onClo
     const ro = new ResizeObserver(updateEdgeState);
     ro.observe(el);
     return () => ro.disconnect();
-  }, [chapterIdx, parsed, look, panel, showAnnotations, updateEdgeState]);
+  }, [chapterIdx, parsed, look, panel, showAnnotations, area, updateEdgeState]);
 
   const handleViewportScroll = () => {
     if (selection) dismiss();
@@ -117,6 +118,18 @@ export function EpubReader({ book, onClose }: { book: MediaItemSummaryDto; onClo
     // heading has most recently crossed the top of the viewport.
     const el = viewportRef.current;
     if (!el || !parsed) return;
+    if (scrolling) {
+      const line = el.getBoundingClientRect().top + 120;
+      const items = el.querySelectorAll<HTMLElement>("[data-spine-step]");
+      const atEnd = el.scrollTop > 0 && el.scrollTop + el.clientHeight >= el.scrollHeight - 1;
+      const visible = atEnd ? items[items.length - 1] :
+        Array.from(items).find(item => item.getBoundingClientRect().bottom > line);
+      const index = Number(visible?.dataset.spineStep) / 2 - 1;
+      if (parsed.chapters[index] && index !== chapterIdx) {
+        setChapterIdx(index);
+        return;
+      }
+    }
     const entriesInChapter = parsed.toc
       .map((entry, idx) => ({ entry, idx }))
       .filter(({ entry }) => entry.chapterIndex === chapterIdx && entry.fragment);
@@ -139,9 +152,10 @@ export function EpubReader({ book, onClose }: { book: MediaItemSummaryDto; onClo
   const togglePanel = (p: Exclude<Panel, null>) => setPanel((cur) => (cur === p ? null : p));
 
   const goToChapter = (idx: number, fragment: string | null = null, tocIndex?: number) => {
+    clear();
     setChapterIdx(idx);
     if (tocIndex !== undefined) setActiveTocIdx(tocIndex);
-    setScrollTarget({ chapterIdx: idx, fragment, nonce: Date.now() });
+    setScrollTarget({ chapterIdx: idx, fragment });
     // Close the drawer on phones where it overlays the text; keep it open on wide screens.
     if (typeof window !== "undefined" && window.innerWidth < 640) {
       setPanel(null);
@@ -152,15 +166,18 @@ export function EpubReader({ book, onClose }: { book: MediaItemSummaryDto; onClo
     goToChapter(entry.chapterIndex, entry.fragment ?? null, tocIndex);
   };
 
-  const navigateInternalHref = (href: string) => {
+  const navigateInternalHref = (href: string, source: number) => {
     if (!parsed) return;
     const [rawPath, rawFrag] = href.split("#");
-    const fragment = rawFrag ? decodeURIComponent(rawFrag) : null;
+    const decode = (part: string) => {
+      try { return decodeURIComponent(part); } catch { return part; }
+    };
+    const fragment = rawFrag ? decode(rawFrag) : null;
     if (!rawPath) {
-      goToChapter(chapterIdx, fragment);
+      goToChapter(source, fragment);
       return;
     }
-    const clean = decodeURIComponent(rawPath).replace(/^(\.\.\/)+/, "").replace(/^\.\//, "");
+    const clean = decode(rawPath).replace(/^(\.\.\/)+/, "").replace(/^\.\//, "");
     const targetIdx = parsed.chapters.findIndex(
       (c) => c.href === clean || c.href.endsWith(`/${clean}`) || c.href.toLowerCase().endsWith(clean.toLowerCase()),
     );
@@ -211,13 +228,34 @@ export function EpubReader({ book, onClose }: { book: MediaItemSummaryDto; onClo
     if (!parsed || a.locator.type !== "epub_cfi") return;
     const target = cfiSpineStep(a.locator.cfi_range);
     const idx = parsed.chapters.findIndex((c) => cfiSpineStep(c.cfi) === target);
-    if (idx >= 0) setChapterIdx(idx);
+    if (idx >= 0) goToChapter(idx);
     window.setTimeout(() => {
       document.querySelector(`[data-testid="epub-highlight-${a.id}"] > div`)?.scrollIntoView({ block: "center", behavior: "smooth" });
     }, 80);
   };
 
   const layoutKey = `${look.size}-${look.font}-${look.layout}`;
+  const renderChapter = (ch: EpubChapter) => {
+    const navigate = (href: string) => navigateInternalHref(href, ch.index);
+    if (ch.page) {
+      const scale = Math.min(area.width / ch.page.width, scrolling ? Infinity : area.height / ch.page.height);
+      return (
+        <FixedPage key={ch.index} chapter={ch} page={ch.page} scale={scale} annotations={annotations.annotations}
+          onNavigateHref={navigate} onCapture={captureFrame} />
+      );
+    }
+    return (
+      <div key={ch.index} className="mx-auto max-w-2xl leading-relaxed" style={{ fontSize: look.size }}>
+        <ChapterArticle
+          chapter={ch}
+          annotations={annotations.annotations}
+          layoutKey={layoutKey}
+          className={scrolling ? "max-w-none" : "space-y-4 leading-relaxed"}
+          onNavigateHref={navigate}
+        />
+      </div>
+    );
+  };
   const count = annotations.annotations.length;
   const surfaceClass = THEME_CLASSES[look.theme];
   const barTint = THEME_BAR_TINT[look.theme];
@@ -288,7 +326,8 @@ export function EpubReader({ book, onClose }: { book: MediaItemSummaryDto; onClo
 
         <div
           ref={viewportRef}
-          className={cn("flex-1 overflow-y-auto px-6 pb-24 pt-24 md:px-10", FONT_CLASSES[look.font])}
+          className={cn("min-w-0 flex-1 overflow-y-auto px-6 pb-24 pt-24 md:px-10", FONT_CLASSES[look.font],
+            !scrolling && chapter?.page && "flex items-center justify-center")}
           data-testid="epub-content-viewport"
           onMouseUp={capture}
           onKeyUp={capture}
@@ -306,31 +345,9 @@ export function EpubReader({ book, onClose }: { book: MediaItemSummaryDto; onClo
             </div>
           ) : !parsed ? (
             <div className="pt-16 text-center text-sm opacity-60">Loading…</div>
-          ) : look.layout === "scroll" ? (
-            <div className="mx-auto max-w-2xl space-y-10 leading-relaxed" style={{ fontSize: `${look.size}px` }}>
-              {parsed.chapters.map((ch) => (
-                <ChapterArticle
-                  key={ch.index}
-                  chapter={ch}
-                  annotations={annotations.annotations}
-                  layoutKey={layoutKey}
-                  className="max-w-none"
-                  onNavigateHref={navigateInternalHref}
-                />
-              ))}
-            </div>
-          ) : chapter ? (
-            <div className="mx-auto max-w-2xl" style={{ fontSize: `${look.size}px` }}>
-              <ChapterArticle
-                key={chapter.index}
-                chapter={chapter}
-                annotations={annotations.annotations}
-                layoutKey={layoutKey}
-                className="space-y-4 leading-relaxed"
-                onNavigateHref={navigateInternalHref}
-              />
-            </div>
-          ) : null}
+          ) : scrolling ? (
+            <div className="space-y-10">{parsed.chapters.map(renderChapter)}</div>
+          ) : chapter ? renderChapter(chapter) : null}
         </div>
 
         {showAnnotations && (

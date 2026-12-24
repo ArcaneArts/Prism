@@ -1,4 +1,5 @@
 import { unzipSync, strFromU8 } from "fflate";
+import { epubLayout, fixedPage, type EpubPage } from "./epubLayout";
 import type { S3DecryptionParamsDto } from "@prism/api-client";
 import {
   PRISM_CRYPT_HEADER_LEN,
@@ -210,6 +211,7 @@ export interface EpubChapter {
   html: string;
   plainText: string;
   cfi: string;
+  page?: EpubPage;
   /** Relative asset URLs inside this chapter that were missing from the EPUB archive. */
   missingAssets?: string[];
 }
@@ -510,12 +512,17 @@ export function parseEpubArchive(epubBytes: Uint8Array): ParsedEpubBook {
   }
 
   // Parse spine order
-  const spineIds: string[] = [];
+  const layout = epubLayout(opfXml, readText("META-INF/com.apple.ibooks.display-options.xml") ?? "");
+  const spine: { idref: string; fixed: boolean }[] = [];
   const itemrefRegex = /<(?:[\w-]+:)?itemref\b([^>]+)\/?\s*>/gi;
   let refMatch: RegExpExecArray | null;
   while ((refMatch = itemrefRegex.exec(opfXml)) !== null) {
     const idref = refMatch[1]?.match(/\bidref\s*=\s*["']([^"']+)["']/i)?.[1];
-    if (idref) spineIds.push(idref);
+    if (!idref) continue;
+    const properties = refMatch[1]?.match(/\bproperties\s*=\s*["']([^"']+)["']/i)?.[1]?.split(/\s+/);
+    const fixed = properties?.includes("rendition:layout-pre-paginated") ||
+      (layout.fixed && !properties?.includes("rendition:layout-reflowable"));
+    spine.push({ idref, fixed });
   }
 
   const dataUriCache = new Map<string, string>();
@@ -600,13 +607,14 @@ export function parseEpubArchive(epubBytes: Uint8Array): ParsedEpubBook {
     hrefToChapterIndex.set(norm.toLowerCase(), idx);
   };
 
-  for (const idref of spineIds) {
+  for (const { idref, fixed } of spine) {
     const entry = manifest.get(idref);
     if (!entry) continue;
     const fullPath = joinArchivePath(opfDir, entry.href);
     const idx = chapters.length;
 
-    if (entry.mediaType.toLowerCase().startsWith("image/")) {
+    const svgPage = fixed && entry.mediaType.toLowerCase() === "image/svg+xml";
+    if (!svgPage && entry.mediaType.toLowerCase().startsWith("image/")) {
       const dataUri = resolveAssetDataUri(opfDir, entry.href);
       if (!dataUri) continue;
       registerChapterPath(entry.href, idx);
@@ -630,18 +638,37 @@ export function parseEpubArchive(epubBytes: Uint8Array): ParsedEpubBook {
       extractFirstTagText(xhtml, "title");
     const chTitle = heading && heading.length > 0 ? heading : `Chapter ${idx + 1}`;
     const rawBody = extractBodyHtml(xhtml);
-    const { html, missing } = inlineChapterAssets(rawBody, dirnameOf(fullPath));
-    const plainText = stripTagsToText(html);
+    const dir = dirnameOf(fullPath);
+    const { html, missing } = inlineChapterAssets(rawBody, dir);
+    const inline = (text: string, base = dir) => {
+      const result = inlineChapterAssets(text, base);
+      missing.push(...result.missing);
+      return result.html;
+    };
+    const page = fixed ? fixedPage(xhtml, layout.resolution, (href) => {
+      if (isExternalOrInlineUrl(href)) return null;
+      const path = joinArchivePath(dir, href);
+      const css = readText(path);
+      if (css === null) {
+        missing.push(href);
+        return null;
+      }
+      return inline(css, dirnameOf(path));
+    }, inline) : undefined;
+    // Preserve the image-only rendering for SVG files with no page dimensions.
+    const svgImage = svgPage && !page ? resolveAssetDataUri(opfDir, entry.href) : null;
+    const plainText = svgImage ? "" : stripTagsToText(html);
     registerChapterPath(entry.href, idx);
     registerChapterPath(fullPath, idx);
     chapters.push({
       index: idx,
       href: fullPath,
       title: chTitle,
-      html,
+      html: svgImage ? `<figure><img src="${svgImage}" alt="Page ${idx + 1}" /></figure>` : html,
       plainText,
       cfi: `epubcfi(/6/${(idx + 1) * 2}!/4/2/1:0)`,
-      ...(missing.length > 0 ? { missingAssets: missing } : {}),
+      ...(page ? { page } : {}),
+      ...(missing.length > 0 ? { missingAssets: [...new Set(missing)] } : {}),
     });
   }
 

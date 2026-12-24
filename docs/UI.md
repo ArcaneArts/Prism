@@ -301,7 +301,13 @@ Listen's audio bookmarks reuse Read's `AnnotationsPanel`, the one cross-feature 
   over scrolled text at both edges. Archive-relative images (`<img>`, SVG `<image>`, CSS `url(...)`)
   are inlined from the EPUB zip, EPUB 2 `toc.ncx` and `#fragment` anchors highlight and scroll to a
   single active section, and corrupt or DRM-encrypted archives show an explicit format error.
-  On phones, Contents and Search open over a scrim; a tap on it closes them.
+  On phones, Contents and Search open over a scrim. A tap on it closes them.
+- For fixed-layout EPUB pages, Paginated fits the whole page and Scroll fits
+  its width. The page keeps its own colors, type, artwork and text positions.
+  Fonts and text size in Appearance apply to reflowable chapters, including
+  those in a mixed book. Each fixed page uses a separate document with
+  scripts and network loads blocked. Highlights scale with the page.
+  A page without usable dimensions falls back to the regular reader.
 - Read's library has a Comics filter (shown once there's a comic). Comic covers are the first
   page, with the format badge (CBZ, CBR, CB7) like other books.
 - The reader uses the shared `ReaderBar` and `ReaderFooter`: zoom, fit, two pages (wide screens
