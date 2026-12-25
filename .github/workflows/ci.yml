@@ -1,0 +1,149 @@
+name: CI
+
+on:
+  push:
+    branches: [main, "ci/**"]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Branch, tag or commit to check, if not the one this runs from
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ inputs.ref || github.head_ref || github.sha }}
+  cancel-in-progress: true
+
+env:
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_TERM_COLOR: never
+  RUST_VERSION: 1.93.0
+  NODE_VERSION: 24
+
+jobs:
+  web:
+    name: TypeScript
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm typecheck
+      # The desktop app is tested on macOS below.
+      - run: pnpm -r --filter '!@prism/desktop' run test
+      - run: pnpm -r --filter '!@prism/desktop' run build
+
+  lint:
+    name: Clippy and API types
+    runs-on: ubuntu-26.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+      - run: rustup toolchain install "$RUST_VERSION" --profile minimal --component clippy && rustup default "$RUST_VERSION"
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: linux-check
+      - run: pnpm install --frozen-lockfile
+      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - run: pnpm check:api
+
+  rust:
+    name: Rust tests ${{ matrix.part }}/4
+    runs-on: ubuntu-26.04
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4]
+    env:
+      PRISM_TEST_EXTERNAL_PG_URL: postgres://prism:prismpass@127.0.0.1:55432/prism
+      PRISM_TEST_MINIO_ENDPOINT: http://127.0.0.1:59000
+      PRISM_TEST_MINIO_BUCKET: prism-ci
+      PRISM_TEST_MINIO_ACCESS_KEY: prismminio
+      PRISM_TEST_MINIO_SECRET_KEY: prismminiosecret
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - name: Install FFmpeg and PostgreSQL
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq ffmpeg postgresql
+          bin="$(ls -d /usr/lib/postgresql/*/bin | sort -V | tail -1)"
+          echo "PRISM_PG_BIN_DIR=$bin" >> "$GITHUB_ENV"
+          ffmpeg -version | head -1
+          "$bin/postgres" --version
+      - name: Start MinIO and an external PostgreSQL
+        run: |
+          docker run -d -p 127.0.0.1:59000:9000 -e MINIO_ROOT_USER=prismminio -e MINIO_ROOT_PASSWORD=prismminiosecret \
+            cgr.dev/chainguard/minio:latest server /tmp/minio-data
+          docker run -d -p 127.0.0.1:55432:5432 -e POSTGRES_USER=prism -e POSTGRES_PASSWORD=prismpass -e POSTGRES_DB=prism postgres:16-alpine
+      - run: rustup toolchain install "$RUST_VERSION" --profile minimal && rustup default "$RUST_VERSION"
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: linux-test
+          save-if: ${{ matrix.part == 1 }}
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: nextest
+      - run: cargo nextest run --locked --workspace --no-fail-fast --partition count:${{ matrix.part }}/4
+
+  mac:
+    name: macOS worker and apps
+    runs-on: macos-26
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+      - run: rustup toolchain install "$RUST_VERSION" --profile minimal --component clippy && rustup default "$RUST_VERSION"
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            .
+            apps/desktop/src-tauri
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @prism/web build
+      - name: Build the worker with the web app inside, the relay and the command line tool
+        run: |
+          cargo build --locked -p prism-worker -p prism-worker-lib --bin prism-worker --features rust-embed/debug-embed
+          cargo build --locked -p prism-relay --bin prism-relay
+          cargo build --locked -p prism-cli --bin prism
+      - uses: actions/upload-artifact@v7
+        with:
+          name: prism-macos-arm64
+          path: |
+            target/debug/prism-worker
+            target/debug/prism-relay
+            target/debug/prism
+          retention-days: 5
+      - run: cargo clippy --locked --manifest-path apps/desktop/src-tauri/Cargo.toml --all-targets -- -D warnings
+      - run: pnpm --filter @prism/desktop run test
+      - run: swift test --package-path apps/tv-apple/PrismTVCore
