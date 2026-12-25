@@ -31,7 +31,8 @@ env:
 jobs:
   build:
     name: Build
-    runs-on: ubuntu-26.04
+    # The newest one that Playwright 1.51 has browsers for.
+    runs-on: ubuntu-24.04
     timeout-minutes: 45
     outputs:
       suites: ${{ steps.suites.outputs.suites }}
@@ -75,7 +76,8 @@ jobs:
   suite:
     name: ${{ matrix.suite }}
     needs: build
-    runs-on: ubuntu-26.04
+    # The newest one that Playwright 1.51 has browsers for.
+    runs-on: ubuntu-24.04
     timeout-minutes: 60
     strategy:
       fail-fast: false
@@ -98,8 +100,12 @@ jobs:
         run: |
           chmod +x target/debug/*
           sudo apt-get update -q
-          sudo apt-get install -yq ffmpeg postgresql
+          sudo apt-get install -yq postgresql
           echo "PRISM_PG_BIN_DIR=$(ls -d /usr/lib/postgresql/*/bin | sort -V | tail -1)" >> "$GITHUB_ENV"
+          # Ubuntu 24.04 still has FFmpeg 6.
+          curl -fsSL --retry 5 https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-n8.1-latest-linux64-gpl-8.1.tar.xz \
+            | sudo tar -xJ -C /usr/local/bin --strip-components=2 --wildcards '*/bin/ffmpeg' '*/bin/ffprobe'
+          ffmpeg -version | head -1
           pip install -q playwright==1.51.0 boto3 cryptography pillow
           playwright install --with-deps chromium webkit
       - name: Run ${{ matrix.suite }}
