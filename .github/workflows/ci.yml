@@ -103,9 +103,12 @@ jobs:
       - name: Install FFmpeg and PostgreSQL
         run: |
           sudo apt-get update -q
-          sudo apt-get install -yq ffmpeg postgresql
+          sudo apt-get install -yq postgresql
           bin="$(ls -d /usr/lib/postgresql/*/bin | sort -V | tail -1)"
           echo "PRISM_PG_BIN_DIR=$bin" >> "$GITHUB_ENV"
+          # FFmpeg 8.0 in Ubuntu 26.04 leaves the codecs out of an adaptive playlist, which a test checks.
+          curl -fsSL --retry 5 https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-n8.1-latest-linux64-gpl-8.1.tar.xz \
+            | sudo tar -xJ -C /usr/local/bin --strip-components=2 --wildcards '*/bin/ffmpeg' '*/bin/ffprobe'
           ffmpeg -version | head -1
           "$bin/postgres" --version
       - name: Start MinIO and an external PostgreSQL
