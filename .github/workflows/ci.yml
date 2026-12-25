@@ -46,6 +46,11 @@ jobs:
       # The desktop app is tested on macOS below.
       - run: pnpm -r --filter '!@prism/desktop' run test
       - run: pnpm -r --filter '!@prism/desktop' run build
+      - uses: actions/upload-artifact@v7
+        with:
+          name: web-dist
+          path: apps/web/dist
+          retention-days: 3
 
   lint:
     name: Clippy and API types
@@ -71,6 +76,8 @@ jobs:
 
   rust:
     name: Rust tests ${{ matrix.part }}/4
+    needs: web
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-26.04
     timeout-minutes: 75
     strategy:
@@ -88,6 +95,11 @@ jobs:
         with:
           ref: ${{ inputs.ref }}
           persist-credentials: false
+      # The worker serves the web app from here in tests.
+      - uses: actions/download-artifact@v8
+        with:
+          name: web-dist
+          path: apps/web/dist
       - name: Install FFmpeg and PostgreSQL
         run: |
           sudo apt-get update -q

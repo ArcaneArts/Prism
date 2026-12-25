@@ -1,0 +1,7 @@
+# These tests upgrade one shared external database, so they take turns.
+[test-groups]
+external-postgres = { max-threads = 1 }
+
+[[profile.default.overrides]]
+filter = 'package(prism-db) and kind(test)'
+test-group = 'external-postgres'
