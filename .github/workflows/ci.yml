@@ -1,4 +1,6 @@
 name: CI
+# Lets a caller find the run it started. Empty keeps the usual title.
+run-name: ${{ inputs.ref && format('CI {0} {1}', inputs.ref, inputs.suites) || '' }}
 
 on:
   push:
