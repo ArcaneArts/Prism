@@ -4,7 +4,7 @@ run-name: ${{ inputs.ref && format('CI {0} {1}', inputs.ref, inputs.suites) || '
 
 on:
   push:
-    branches: [main, "ci/**"]
+    branches: [main]
   pull_request:
   workflow_dispatch:
     inputs:
@@ -16,7 +16,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ inputs.ref || github.head_ref || github.sha }}
+  group: ci-${{ inputs.ref || github.ref }}
   cancel-in-progress: true
 
 env:

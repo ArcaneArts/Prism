@@ -3,8 +3,6 @@ name: End to end
 run-name: ${{ inputs.ref && format('End to end {0} {1}', inputs.ref, inputs.suites) || '' }}
 
 on:
-  push:
-    branches: ["ci/**"]
   workflow_dispatch:
     inputs:
       ref:
@@ -18,7 +16,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: e2e-${{ inputs.ref || github.sha }}-${{ inputs.suites }}
+  group: e2e-${{ inputs.ref || github.ref }}-${{ inputs.suites }}
   cancel-in-progress: true
 
 env:
