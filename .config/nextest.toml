@@ -1,7 +1,8 @@
-# These tests upgrade one shared external database, so they take turns.
+# nextest runs every test in its own process at the same time. These use one external database, where
+# migrations take a lock on the whole database, so two at once can deadlock.
 [test-groups]
 external-postgres = { max-threads = 1 }
 
 [[profile.default.overrides]]
-filter = 'package(prism-db) and kind(test)'
+filter = 'package(prism-db) and (binary(db_integration) or binary(/_migration_test$/))'
 test-group = 'external-postgres'

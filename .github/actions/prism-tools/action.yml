@@ -1,0 +1,30 @@
+name: Prism test tools
+description: FFmpeg 8.1, PostgreSQL and MinIO without Docker or sudo, for a hosted or a persistent self-hosted runner
+runs:
+  using: composite
+  steps:
+    - uses: mamba-org/setup-micromamba@v3
+      with:
+        environment-name: prism-tools
+        create-args: -c conda-forge postgresql=17 minio-server
+        init-shell: none
+        cache-environment: true
+        post-cleanup: all
+    - shell: bash
+      run: |
+        # The suites start the worker without any PRISM_ variable, so it finds PostgreSQL on the PATH. Only
+        # link what is needed: the environment also has its own curl, openssl and Python libraries.
+        mkdir -p "$RUNNER_TEMP/tools"
+        env="$MAMBA_ROOT_PREFIX/envs/prism-tools/bin"
+        for tool in initdb pg_ctl postgres psql createdb pg_isready pg_dump pg_restore pg_config minio; do
+          [ ! -e "$env/$tool" ] || printf '#!/bin/sh\nexec "%s" "$@"\n' "$env/$tool" > "$RUNNER_TEMP/tools/$tool"
+        done
+        chmod +x "$RUNNER_TEMP"/tools/*
+        curl -fsSL --retry 5 https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-n8.1-latest-linux64-gpl-8.1.tar.xz \
+          | tar -xJ -C "$RUNNER_TEMP/tools" --strip-components=2 --wildcards '*/bin/ffmpeg' '*/bin/ffprobe'
+        echo "$RUNNER_TEMP/tools" >> "$GITHUB_PATH"
+        {
+          echo "PRISM_PG_BIN_DIR=$env"
+          echo "PRISM_TEST_MINIO_SERVER=$env/minio"
+        } >> "$GITHUB_ENV"
+        "$RUNNER_TEMP/tools/ffmpeg" -version | head -1; "$env/postgres" --version; "$env/minio" --version | head -1

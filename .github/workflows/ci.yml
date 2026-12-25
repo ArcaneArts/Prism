@@ -11,6 +11,11 @@ on:
       ref:
         description: Branch, tag or commit to check, if not the one this runs from
         default: ""
+      runner:
+        description: Where the Linux jobs run
+        type: choice
+        options: [default, dans-builder, github]
+        default: default
 
 permissions:
   contents: read
@@ -23,67 +28,16 @@ env:
   CARGO_INCREMENTAL: 0
   CARGO_PROFILE_DEV_DEBUG: 0
   CARGO_TERM_COLOR: never
-  RUST_VERSION: 1.93.0
   NODE_VERSION: 24
 
+# Set the repository variable USE_DANS_BUILDER to true to run the Linux jobs on our own machine. It has
+# neither Docker nor sudo and keeps its files between jobs. The organization has to open its runner group to
+# public repositories first. Pull requests can come from anyone, so they never run there.
 jobs:
-  web:
-    name: TypeScript
-    runs-on: ubuntu-26.04
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          ref: ${{ inputs.ref }}
-          persist-credentials: false
-      - uses: pnpm/action-setup@v6
-      - uses: actions/setup-node@v7
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-          cache: pnpm
-      - run: pnpm install --frozen-lockfile
-      - run: pnpm typecheck
-      # The desktop app is tested on macOS below.
-      - run: pnpm -r --filter '!@prism/desktop' run test
-      - run: pnpm -r --filter '!@prism/desktop' run build
-      - uses: actions/upload-artifact@v7
-        with:
-          name: web-dist
-          path: apps/web/dist
-          retention-days: 3
-
-  lint:
-    name: Clippy and API types
-    runs-on: ubuntu-26.04
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          ref: ${{ inputs.ref }}
-          persist-credentials: false
-      - uses: pnpm/action-setup@v6
-      - uses: actions/setup-node@v7
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-          cache: pnpm
-      - run: rustup toolchain install "$RUST_VERSION" --profile minimal --component clippy && rustup default "$RUST_VERSION"
-      - uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: linux-check
-      - run: pnpm install --frozen-lockfile
-      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
-      - run: pnpm check:api
-
-  rust:
-    name: Rust tests ${{ matrix.part }}/4
-    needs: web
-    if: ${{ !cancelled() }}
-    runs-on: ubuntu-26.04
-    timeout-minutes: 75
-    strategy:
-      fail-fast: false
-      matrix:
-        part: [1, 2, 3, 4]
+  linux:
+    name: TypeScript, Clippy and Rust tests
+    runs-on: ${{ github.event_name != 'pull_request' && (inputs.runner == 'dans-builder' || (inputs.runner || 'default') == 'default' && vars.USE_DANS_BUILDER == 'true') && fromJSON('["self-hosted", "linux", "x64", "dans-builder"]') || 'ubuntu-24.04' }}
+    timeout-minutes: 90
     env:
       PRISM_TEST_EXTERNAL_PG_URL: postgres://prism:prismpass@127.0.0.1:55432/prism
       PRISM_TEST_MINIO_ENDPOINT: http://127.0.0.1:59000
@@ -95,36 +49,49 @@ jobs:
         with:
           ref: ${{ inputs.ref }}
           persist-credentials: false
-      # The worker serves the web app from here in tests.
-      - uses: actions/download-artifact@v8
+      - uses: pnpm/action-setup@v6
         with:
-          name: web-dist
-          path: apps/web/dist
-      - name: Install FFmpeg and PostgreSQL
-        run: |
-          sudo apt-get update -q
-          sudo apt-get install -yq postgresql
-          bin="$(ls -d /usr/lib/postgresql/*/bin | sort -V | tail -1)"
-          echo "PRISM_PG_BIN_DIR=$bin" >> "$GITHUB_ENV"
-          # FFmpeg 8.0 in Ubuntu 26.04 leaves the codecs out of an adaptive playlist, which a test checks.
-          curl -fsSL --retry 5 https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-n8.1-latest-linux64-gpl-8.1.tar.xz \
-            | sudo tar -xJ -C /usr/local/bin --strip-components=2 --wildcards '*/bin/ffmpeg' '*/bin/ffprobe'
-          ffmpeg -version | head -1
-          "$bin/postgres" --version
-      - name: Start MinIO and an external PostgreSQL
-        run: |
-          docker run -d -p 127.0.0.1:59000:9000 -e MINIO_ROOT_USER=prismminio -e MINIO_ROOT_PASSWORD=prismminiosecret \
-            cgr.dev/chainguard/minio:latest server /tmp/minio-data
-          docker run -d -p 127.0.0.1:55432:5432 -e POSTGRES_USER=prism -e POSTGRES_PASSWORD=prismpass -e POSTGRES_DB=prism postgres:16-alpine
-      - run: rustup toolchain install "$RUST_VERSION" --profile minimal && rustup default "$RUST_VERSION"
+          dest: ${{ runner.temp }}/pnpm
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - uses: dtolnay/rust-toolchain@1.93.0
+        with:
+          components: clippy
       - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: linux-test
-          save-if: ${{ matrix.part == 1 }}
+          shared-key: linux
+      - uses: ./.github/actions/prism-tools
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm typecheck
+      # The desktop app is tested on macOS below.
+      - run: pnpm -r --filter '!@prism/desktop' run test
+      - run: pnpm -r --filter '!@prism/desktop' run build
+      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - run: pnpm check:api
+      - name: Start MinIO and an external PostgreSQL
+        run: |
+          MINIO_ROOT_USER=prismminio MINIO_ROOT_PASSWORD=prismminiosecret nohup "$PRISM_TEST_MINIO_SERVER" \
+            server "$RUNNER_TEMP/minio" --address 127.0.0.1:59000 --console-address 127.0.0.1:59001 > /dev/null 2>&1 &
+          printf prismpass > "$RUNNER_TEMP/password"
+          "$PRISM_PG_BIN_DIR/initdb" -D "$RUNNER_TEMP/postgres" -U prism --auth=scram-sha-256 --pwfile="$RUNNER_TEMP/password" --encoding=UTF8 --locale=C > /dev/null
+          rm "$RUNNER_TEMP/password"
+          "$PRISM_PG_BIN_DIR/pg_ctl" -D "$RUNNER_TEMP/postgres" -w -l "$RUNNER_TEMP/postgres.log" \
+            -o "-h 127.0.0.1 -p 55432 -k ''" start
+          PGPASSWORD=prismpass "$PRISM_PG_BIN_DIR/createdb" -h 127.0.0.1 -p 55432 -U prism prism
       - uses: taiki-e/install-action@v2
         with:
           tool: nextest
-      - run: cargo nextest run --locked --workspace --no-fail-fast --partition count:${{ matrix.part }}/4
+      - run: cargo nextest run --locked --workspace --no-fail-fast
+      - name: Stop the external PostgreSQL
+        if: always()
+        run: '"$PRISM_PG_BIN_DIR/pg_ctl" -D "$RUNNER_TEMP/postgres" -m immediate stop || true'
+      - name: Leave nothing behind
+        if: always()
+        run: |
+          pkill -f "$RUNNER_TEMP/(tools|postgres|minio|browsers|venv)" || true
+          rm -rf /tmp/prism-accept.* /tmp/prism-suite-logs-* "$RUNNER_TEMP"/tools "$RUNNER_TEMP"/browsers "$RUNNER_TEMP"/venv "$RUNNER_TEMP"/postgres "$RUNNER_TEMP"/minio
+          git clean -ffdxq
 
   mac:
     name: macOS worker and apps
@@ -140,7 +107,9 @@ jobs:
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: pnpm
-      - run: rustup toolchain install "$RUST_VERSION" --profile minimal --component clippy && rustup default "$RUST_VERSION"
+      - uses: dtolnay/rust-toolchain@1.93.0
+        with:
+          components: clippy
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: |
@@ -162,5 +131,9 @@ jobs:
             target/debug/prism
           retention-days: 5
       - run: cargo clippy --locked --manifest-path apps/desktop/src-tauri/Cargo.toml --all-targets -- -D warnings
+      - name: Install libmpv, FFmpeg and PostgreSQL for the desktop tests
+        run: |
+          brew install -q mpv postgresql@18
+          echo "PRISM_PG_BIN_DIR=$(brew --prefix postgresql@18)/bin" >> "$GITHUB_ENV"
       - run: pnpm --filter @prism/desktop run test
       - run: swift test --package-path apps/tv-apple/PrismTVCore

@@ -11,6 +11,11 @@ on:
       suites:
         description: Phase 7 suites to run, for example "seek long_play". All of them when empty.
         default: ""
+      runner:
+        description: Where the Linux jobs run
+        type: choice
+        options: [default, dans-builder, github]
+        default: default
 
 permissions:
   contents: read
@@ -23,91 +28,61 @@ env:
   CARGO_INCREMENTAL: 0
   CARGO_PROFILE_DEV_DEBUG: 0
   CARGO_TERM_COLOR: never
-  RUST_VERSION: 1.93.0
   NODE_VERSION: 24
 
+# Set the repository variable USE_DANS_BUILDER to true to run the Linux jobs on our own machine. It has
+# neither Docker nor sudo and keeps its files between jobs. The organization has to open its runner group to
+# public repositories first. Pull requests can come from anyone, so they never run there.
 jobs:
-  build:
-    name: Build
-    # The newest one that Playwright 1.51 has browsers for.
-    runs-on: ubuntu-24.04
-    timeout-minutes: 45
-    outputs:
-      suites: ${{ steps.suites.outputs.suites }}
+  suites:
+    name: Browser suites ${{ matrix.shard }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # Our own machine runs them all at once.
+        shard: ${{ fromJSON(github.event_name != 'pull_request' && (inputs.runner == 'dans-builder' || (inputs.runner || 'default') == 'default' && vars.USE_DANS_BUILDER == 'true') && '[1]' || '[1, 2, 3, 4, 5, 6, 7, 8]') }}
+    runs-on: ${{ github.event_name != 'pull_request' && (inputs.runner == 'dans-builder' || (inputs.runner || 'default') == 'default' && vars.USE_DANS_BUILDER == 'true') && fromJSON('["self-hosted", "linux", "x64", "dans-builder"]') || 'ubuntu-24.04' }}
+    timeout-minutes: 240
     steps:
       - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.ref }}
           persist-credentials: false
-      - id: suites
-        name: List the suites
-        env:
-          ONLY: ${{ inputs.suites }}
-        run: |
-          # These drive Apple's players, or tools that only macOS has.
-          all="$(cd tests/e2e && ls run_phase7_*_e2e.py | sed 's/^run_phase7_//; s/_e2e.py$//' | grep -vxE 'apple_tv|car|encoder')"
-          printf '%s\n' ${ONLY:-$all} | jq -Rcn '[inputs]' | sed 's/^/suites=/' | tee -a "$GITHUB_OUTPUT"
       - uses: pnpm/action-setup@v6
+        with:
+          dest: ${{ runner.temp }}/pnpm
       - uses: actions/setup-node@v7
         with:
           node-version: ${{ env.NODE_VERSION }}
-          cache: pnpm
-      - run: rustup toolchain install "$RUST_VERSION" --profile minimal && rustup default "$RUST_VERSION"
+      - uses: dtolnay/rust-toolchain@1.93.0
       - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: linux-e2e
+          shared-key: linux
+          save-if: ${{ matrix.shard == 1 }}
+      - uses: ./.github/actions/prism-tools
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Install the browsers
+        run: |
+          python -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install -q playwright==1.51.0 boto3 cryptography pillow
+          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
+          echo "PLAYWRIGHT_BROWSERS_PATH=$RUNNER_TEMP/browsers" >> "$GITHUB_ENV"
+          export PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/browsers"
+          "$RUNNER_TEMP/venv/bin/playwright" install ${{ runner.environment == 'github-hosted' && '--with-deps' || '' }} chromium webkit
       - run: pnpm install --frozen-lockfile
       - run: pnpm --filter @prism/web build
       - run: |
           cargo build --locked -p prism-worker -p prism-worker-lib --bin prism-worker --features rust-embed/debug-embed
           cargo build --locked -p prism-relay --bin prism-relay
           cargo build --locked -p prism-cli --bin prism
-      - uses: actions/upload-artifact@v7
-        with:
-          name: prism-linux-x64
-          path: |
-            target/debug/prism-worker
-            target/debug/prism-relay
-            target/debug/prism
-          retention-days: 3
-
-  suite:
-    name: ${{ matrix.suite }}
-    needs: build
-    # The newest one that Playwright 1.51 has browsers for.
-    runs-on: ubuntu-24.04
-    timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      max-parallel: 20
-      matrix:
-        suite: ${{ fromJSON(needs.build.outputs.suites) }}
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          ref: ${{ inputs.ref }}
-          persist-credentials: false
-      - uses: actions/download-artifact@v8
-        with:
-          name: prism-linux-x64
-          path: target/debug
-      - uses: actions/setup-python@v6
-        with:
-          python-version: "3.12"
-      - name: Install FFmpeg, PostgreSQL and the browsers
+      - env:
+          SUITES: ${{ inputs.suites }}
+        run: python -Bu tests/e2e/run_suites.py --shard "${{ matrix.shard }}/${{ strategy.job-total }}" $SUITES
+      - name: Leave nothing behind
+        if: always()
         run: |
-          chmod +x target/debug/*
-          sudo apt-get update -q
-          sudo apt-get install -yq postgresql
-          echo "PRISM_PG_BIN_DIR=$(ls -d /usr/lib/postgresql/*/bin | sort -V | tail -1)" >> "$GITHUB_ENV"
-          # Ubuntu 24.04 still has FFmpeg 6.
-          curl -fsSL --retry 5 https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-n8.1-latest-linux64-gpl-8.1.tar.xz \
-            | sudo tar -xJ -C /usr/local/bin --strip-components=2 --wildcards '*/bin/ffmpeg' '*/bin/ffprobe'
-          ffmpeg -version | head -1
-          pip install -q playwright==1.51.0 boto3 cryptography pillow
-          playwright install --with-deps chromium webkit
-      - name: Run ${{ matrix.suite }}
-        run: |
-          source tests/e2e/acceptance_fixtures.sh
-          python3 -Bu "tests/e2e/run_phase7_${{ matrix.suite }}_e2e.py"
-          finish_acceptance
+          pkill -f "$RUNNER_TEMP/(tools|postgres|minio|browsers|venv)" || true
+          rm -rf /tmp/prism-accept.* /tmp/prism-suite-logs-* "$RUNNER_TEMP"/tools "$RUNNER_TEMP"/browsers "$RUNNER_TEMP"/venv "$RUNNER_TEMP"/postgres "$RUNNER_TEMP"/minio
+          git clean -ffdxq
