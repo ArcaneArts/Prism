@@ -1,5 +1,6 @@
 """Open books keep their place when the session's token rotates, recover from lost reads and stop when closed."""
 
+import json
 import random
 import sys
 from urllib.parse import quote
@@ -437,6 +438,30 @@ def local(ctx, items):
         epub_faults(page, LOGBOOK, stream)
         damaged_epub(page, LOGBOOK, stream)
         leave_session(ctx, page, other, LOGBOOK, stream)
+    finally:
+        browser.close()
+    installed_app(ctx, items)
+
+
+def installed_app(ctx, _items):
+    """The installed apps come from another origin than the worker, which hides most response headers from them."""
+    app = ctx["base"].replace("127.0.0.1", "localhost")
+    browser, page, _ = sign_in({**ctx, "base": app}, "installed-app",
+                               init_script=f"window.__PRISM_DEFAULT_API_URL__ = {json.dumps(ctx['base'])};")
+    try:
+        assert page.evaluate("location.origin") == app
+        card(page, SURVEY).click()
+        layer = page.get_by_test_id("pdf-text-layer")
+        for number in (1, 2):
+            expect(layer).to_contain_text(f"{SURVEY} - Page {number}", timeout=20_000)
+            page.get_by_test_id("pdf-next-btn").click()
+        page.get_by_test_id("close-pdf-btn").click()
+        card(page, CBZ).click()
+        shown(page, 0)
+        page.get_by_test_id("close-comic-btn").click()
+        card(page, LOGBOOK).click()
+        expect(page.get_by_test_id("epub-chapter-indicator")).to_contain_text("1 of 3", timeout=20_000)
+        print("[ok] A PDF, a comic and an EPUB opened from another origin, like in the installed apps")
     finally:
         browser.close()
 

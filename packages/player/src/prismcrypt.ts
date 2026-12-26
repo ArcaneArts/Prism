@@ -335,7 +335,7 @@ export const STORAGE_IDLE_MS = 10_000;
  * EOF. Only cancels this read, so the player can still request an authorized fallback.
  * With `untilFirst`, the silence before the first progress has no limit.
  */
-async function withIdleLimit<T>(
+export async function withIdleLimit<T>(
   signal: AbortSignal | undefined,
   read: (signal: AbortSignal, progress: () => void) => Promise<T>,
   untilFirst = false,

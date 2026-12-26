@@ -126,6 +126,10 @@ async fn worker_rbac_passive_scan_immediate_pending_and_range_stream() {
         .unwrap();
     assert_eq!(forbidden.status(), reqwest::StatusCode::FORBIDDEN);
 
+    // Files stay Pending until a job identifies them. Hold the jobs until that has been checked.
+    let paused = handle.state.jobs_paused.clone();
+    paused.store(true, std::sync::atomic::Ordering::Relaxed);
+
     // 4. Create one local source and attach it to TWO libraries (shared source!)
     let source: SourceDto = http
         .post(format!("{base}/api/v1/admin/sources"))
@@ -255,6 +259,7 @@ async fn worker_rbac_passive_scan_immediate_pending_and_range_stream() {
         .await
         .unwrap();
     assert_eq!(pending.len(), 2);
+    paused.store(false, std::sync::atomic::Ordering::Relaxed);
     let movie_pending = pending
         .iter()
         .find(|p| p.filename == "Night.of.the.Living.Dead.1968.mp4")
@@ -285,10 +290,16 @@ async fn worker_rbac_passive_scan_immediate_pending_and_range_stream() {
         .get(format!("{base}/api/v1/stream/{file_id}"))
         .bearer_auth(&member_auth.access_token)
         .header("Range", "bytes=6-22")
+        .header("Origin", "tauri://localhost")
         .send()
         .await
         .unwrap();
     assert_eq!(stream_resp.status(), reqwest::StatusCode::PARTIAL_CONTENT);
+    // The installed apps read the size of a PDF or comic from this.
+    let exposed = stream_resp.headers()["access-control-expose-headers"]
+        .to_str()
+        .unwrap();
+    assert!(exposed.contains("content-range"), "{exposed}");
     let partial_bytes = stream_resp.bytes().await.unwrap();
     assert_eq!(&partial_bytes[..], &movie_bytes[6..23]);
 

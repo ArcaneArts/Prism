@@ -52,6 +52,8 @@ pub fn build_router(state: WorkerState) -> Router {
         .allow_methods(Any)
         .allow_headers(Any)
         .expose_headers([
+            axum::http::header::CONTENT_RANGE,
+            axum::http::header::ACCEPT_RANGES,
             axum::http::header::ETAG,
             axum::http::HeaderName::from_static("upload-offset"),
         ]);

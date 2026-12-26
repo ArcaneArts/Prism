@@ -5341,3 +5341,13 @@ season and episode, and TV mode has the same countdown as the web player.
 - The Up next query fell from 177 to 12 ms on 21,200 items.
 - The countdown still picks the next episode in order, even if its file is
   missing.
+
+## Cycle 238: read large PDFs in the installed apps
+
+The desktop and phone apps load the interface from another origin than the
+worker's. They could not read `Content-Range`, so a PDF or comic too large to
+load at once had no known length and did not open. The worker now exposes that
+header. With an older worker the reader asks for the length another way.
+
+- `reader_session` opened an EPUB, a PDF and a comic from another origin in
+  Chromium and WebKit, with and without the header.

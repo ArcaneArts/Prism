@@ -131,6 +131,21 @@ describe("comic archives", () => {
     await expect(src.readRange(1, 4)).rejects.toThrow("ended early");
   });
 
+  it.each(["hidden", "ignored"])("learns the size when Range is %s", async (range) => {
+    const requested: (string | null)[] = [];
+    const src = await httpRangeSource("http://worker/book.pdf", {}, async (_, init) => {
+      const asked = new Headers(init?.headers).get("Range");
+      requested.push(asked);
+      if (!asked || range === "ignored") return new Response(zip, { headers: { "Content-Length": String(zip.length) } });
+      const [from, to] = asked.slice(6).split("-").map(Number) as [number, number];
+      const part = zip.slice(from, to + 1);
+      return new Response(part, { status: 206, headers: { "Content-Length": String(part.length) } });
+    });
+    expect(src.length).toBe(zip.length);
+    expect(requested).toEqual(range === "hidden" ? ["bytes=0-0", null] : ["bytes=0-0"]);
+    expect(await src.readRange(3, 9)).toEqual(zip.slice(3, 9));
+  });
+
   it("learns the size from Content-Range for worker streams", async () => {
     const fetchImpl: typeof fetch = async (_u, init) => {
       const h = new Headers(init?.headers);
