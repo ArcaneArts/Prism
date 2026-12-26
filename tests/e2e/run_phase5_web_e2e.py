@@ -245,7 +245,10 @@ SENDER_MOCK_SCRIPT = r"""
           emit(state.ctxListeners, 'sessionStateChanged', { sessionState: 'SESSION_ENDED' });
         },
         getMediaSession() {
-          return { editTracksInfo(req, ok) { state.activeTracks = req.activeTrackIds; ok(); } };
+          return {
+            editTracksInfo(req, ok) { state.activeTracks = req.activeTrackIds; ok(); },
+            addUpdateListener() {}, removeUpdateListener() {},
+          };
         },
         addMessageListener(ns, fn) { (state.messageListeners[ns] = state.messageListeners[ns] || []).push(fn); },
         removeMessageListener(ns, fn) { state.messageListeners[ns] = (state.messageListeners[ns] || []).filter((x) => x !== fn); },
