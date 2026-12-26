@@ -5269,3 +5269,18 @@ ffprobe, the intro detector's FFmpeg and the encoder check outlived a worker
 that was stopped while they ran. They now end with it. On Linux the worker
 stopped 63 ms into a probe and 65 ms into previews. The old code left ffprobe
 running in the same test.
+
+## Cycle 233: open books from slow disks and cloud folders
+
+The worker read a whole file into memory before it answered. A slow disk or a
+cloud download then ran into the reader's 10 s limit. Replies now start at once
+and stream in 256 KiB pieces from disk and 1 MiB pieces from S3, also for
+casting, and reading stops when the client leaves.
+
+- `file_streaming_test` holds a book's reader back. The old code answered 500.
+- Six open 50 MB downloads had grown the worker by 309 MB on GitHub's Linux
+  runner. With streaming they grew it by 4 to 10 MB on a Mac.
+- The EPUB, PDF and comic readers wait for a file that is still in the cloud
+  and show "Downloading from the cloud…". Detecting a real iCloud placeholder
+  was not tested. Through the relay, a cloud download longer than 30 s still
+  fails the first time.

@@ -5,7 +5,7 @@ import { cfiSpineStep, type EpubChapter, type EpubTocEntry } from "@prism/player
 import { Button, IconButton, Sheet, cn } from "@prism/ui";
 import { useAnnotations, type HighlightColor } from "../../../../lib/useAnnotations";
 import { AnnotationsPanel } from "../AnnotationsPanel";
-import { NOTES_PANEL, ReaderBar, ReaderError, ReaderFooter } from "../ReaderChrome";
+import { NOTES_PANEL, ReaderBar, ReaderError, ReaderFooter, loadingText } from "../ReaderChrome";
 import { SelectionToolbar } from "../SelectionToolbar";
 import { ChapterArticle } from "./ChapterArticle";
 import { FixedPage } from "./FixedPage";
@@ -26,7 +26,7 @@ type Panel = "toc" | "search" | null;
 
 /** EPUB reader: continuous surface, progressive edge blur on both bars, fragment-aware TOC, and CFI highlights. */
 export function EpubReader({ book, onClose }: { book: MediaItemSummaryDto; onClose: () => void }) {
-  const { parsed, chapterIdx, setChapterIdx, delivery, error, retry, chapter } = useEpubBook(book);
+  const { parsed, chapterIdx, setChapterIdx, delivery, cloudDownload, error, retry, chapter } = useEpubBook(book);
   const annotations = useAnnotations(book.id);
   const { selection, capture, captureFrame, clear, dismiss } = useEpubSelection();
   const [panel, setPanel] = useState<Panel>(null);
@@ -298,7 +298,7 @@ export function EpubReader({ book, onClose }: { book: MediaItemSummaryDto; onClo
           {error ? (
             <ReaderError message={error.message} onRetry={error.retry ? retry : undefined} className="mt-8" />
           ) : !parsed ? (
-            <div className="pt-16 text-center text-sm opacity-60">Loading…</div>
+            <div className="pt-16 text-center text-sm opacity-60">{loadingText(cloudDownload)}</div>
           ) : scrolling ? (
             <div className="space-y-10">{parsed.chapters.map(renderChapter)}</div>
           ) : chapter ? renderChapter(chapter) : null}

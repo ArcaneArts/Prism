@@ -319,6 +319,7 @@ pub async fn create_playback_session(
                 delivery: DeliveryMode::S3Direct,
                 stream_url: link.url,
                 content_type: Some(guess_mime_from_filename(&primary_file.filename).into()),
+                cloud_download: false,
                 native_stream_url: None,
                 native_hls_url: None,
                 stream_start_ms: None,
@@ -341,6 +342,12 @@ pub async fn create_playback_session(
                 file_link_hash = hash;
             }
             let native = format!("/api/v1/stream/{session_id}/native/{token}");
+            let cloud_download = match &driver {
+                ResolvedDriver::Local(local) => RelPath::parse(&primary_file.storage_key)
+                    .and_then(|path| local.resolve_existing(&path))
+                    .is_ok_and(|path| crate::cloud_files::is_cloud_only(&path)),
+                ResolvedDriver::S3(_) => false,
+            };
             PlaybackSessionResponse {
                 session_id,
                 media_file_id: primary_file.id,
@@ -352,6 +359,7 @@ pub async fn create_playback_session(
                     format!("/api/v1/stream/{}", primary_file.id)
                 },
                 content_type: Some(guess_mime_from_filename(&primary_file.filename).into()),
+                cloud_download,
                 native_stream_url: Some(native),
                 native_hls_url: None,
                 stream_start_ms: None,
@@ -410,6 +418,7 @@ pub async fn create_playback_session(
                 delivery: DeliveryMode::WorkerHls,
                 stream_url: format!("/api/v1/transcode/{session_id}/index.m3u8"),
                 content_type: None,
+                cloud_download: false,
                 native_stream_url: None,
                 native_hls_url: Some(format!(
                     "/api/v1/transcode/{session_id}/native/{token}/index.m3u8"

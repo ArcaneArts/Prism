@@ -11,6 +11,7 @@ pub mod device_auth;
 pub mod env_keys;
 pub mod error;
 pub mod events;
+mod file_body;
 pub mod fingerprinting;
 pub mod identifier;
 pub mod ingest;

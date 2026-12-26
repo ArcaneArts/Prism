@@ -184,6 +184,36 @@ describe("reads of unknown length", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
+  it.each(["arrives", "goes silent", "is left"])("waits out a cloud download until the file %s", async (end) => {
+    const reader = new AbortController();
+    let stream: ReadableStreamDefaultController<Uint8Array>;
+    const read = fetchBytes({
+      url: "book", signal: reader.signal, cloudDownload: true,
+      fetch: async (_, init) => {
+        // Through a relay even the headers wait for the download.
+        await new Promise((resolve) => { setTimeout(resolve, 25_000); });
+        return new Response(new ReadableStream<Uint8Array>({
+          start(controller) {
+            stream = controller;
+            init?.signal?.addEventListener("abort", () => controller.error(new TypeError("closed")));
+          },
+        }));
+      },
+    });
+    const result = end === "arrives" ? expect(read).resolves.toMatchObject({ data: Uint8Array.of(1) })
+      : end === "goes silent" ? expect(read).rejects.toThrow("stopped responding")
+        : expect(read).rejects.toMatchObject({ name: "AbortError" });
+    await vi.advanceTimersByTimeAsync(300_000);
+    if (end === "is left") reader.abort();
+    else {
+      stream!.enqueue(Uint8Array.of(1));
+      if (end === "arrives") stream!.close();
+      else await vi.advanceTimersByTimeAsync(10_000);
+    }
+    await result;
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it("joins chunks, ignores an error page and leaves with the reader", async () => {
     const body = () => new ReadableStream<Uint8Array>({
       start(controller) { controller.enqueue(Uint8Array.of(1, 2)); controller.enqueue(Uint8Array.of(3)); controller.close(); },

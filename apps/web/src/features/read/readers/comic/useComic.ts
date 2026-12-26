@@ -25,6 +25,7 @@ export function useComic(book: MediaItemSummaryDto) {
   const workerId = useAuthStore((s) => s.workerId);
   const [manifest, setManifest] = useState<ComicManifestResponse | null>(null);
   const [delivery, setDelivery] = useState("");
+  const [cloudDownload, setCloudDownload] = useState(false);
   const [rangeStats, setRangeStats] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
@@ -74,7 +75,8 @@ export function useComic(book: MediaItemSummaryDto) {
             }
           } else {
             setDelivery(sess.delivery === "s3_direct" ? "Direct S3 (Ranged Zip)" : "Worker Stream (Ranged Zip)");
-            src = await httpRangeSource(sess.stream_url, {}, readerFetch(sess), signal);
+            setCloudDownload(sess.cloud_download ?? false);
+            src = await httpRangeSource(sess.stream_url, {}, readerFetch(sess), signal, sess.cloud_download);
           }
           const zip = await ZipComic.open(
             { length: src.length, readRange: (begin, end) => src.readRange(begin, end, signal) },
@@ -186,5 +188,5 @@ export function useComic(book: MediaItemSummaryDto) {
   const isWide = useMemo(() => (i: number) => Boolean(wide[i]), [wide]);
 
   const retry = () => setAttempt((n) => n + 1);
-  return { manifest, delivery, rangeStats, error, retry, failed, page, setPage, urls, load, evict, markWide, isWide, count, notePagesShown };
+  return { manifest, delivery, cloudDownload, rangeStats, error, retry, failed, page, setPage, urls, load, evict, markWide, isWide, count, notePagesShown };
 }

@@ -1494,6 +1494,11 @@ export interface components {
             normalization: string;
         };
         PlaybackSessionResponse: {
+            /**
+             * @description The file is only in the cloud (iCloud Drive and similar). Its first read brings nothing
+             *     until the worker's system has downloaded it, which can take minutes.
+             */
+            cloud_download?: boolean;
             content_type?: string | null;
             decision_reason: string;
             decryption?: null | components["schemas"]["S3DecryptionParamsDto"];

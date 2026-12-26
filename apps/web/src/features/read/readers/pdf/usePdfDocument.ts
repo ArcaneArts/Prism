@@ -16,6 +16,7 @@ export function usePdfDocument(book: MediaItemSummaryDto, twoPageSpread: boolean
   const [pageNumber, setPageNumber] = useState<number>(Math.max(1, book.progress?.ebook_locator?.page_number ?? 1));
   const [numPages, setNumPages] = useState(0);
   const [delivery, setDelivery] = useState("");
+  const [cloudDownload, setCloudDownload] = useState(false);
   const [rangeStats, setRangeStats] = useState("");
   const [error, setError] = useState<string | null>(null);
   const session = useReadingSession(book.id);
@@ -69,7 +70,8 @@ export function usePdfDocument(book: MediaItemSummaryDto, twoPageSpread: boolean
           }
         } else {
           setDelivery(sess.delivery === "s3_direct" ? "Direct S3" : "Worker Stream");
-          const source = await httpRangeSource(sess.stream_url, {}, readerFetch(sess), signal);
+          setCloudDownload(sess.cloud_download ?? false);
+          const source = await httpRangeSource(sess.stream_url, {}, readerFetch(sess), signal, sess.cloud_download);
           if (signal.aborted) return;
           task = openRangedPdf(source, signal, rangeFailed);
         }
@@ -109,7 +111,7 @@ export function usePdfDocument(book: MediaItemSummaryDto, twoPageSpread: boolean
   }, [pageNumber, numPages, twoPageSpread, session]);
 
   return {
-    doc, pageNumber, setPageNumber, numPages: error ? 0 : numPages, delivery, rangeStats,
+    doc, pageNumber, setPageNumber, numPages: error ? 0 : numPages, delivery, cloudDownload, rangeStats,
     error, pageFailed, retry: () => setError(null),
   };
 }

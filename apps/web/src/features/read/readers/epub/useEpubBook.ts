@@ -11,7 +11,7 @@ import { useReadingSession } from "../../../../lib/useReadingSession";
 async function fetchEpubBytes(sess: PlaybackSessionResponse, signal: AbortSignal): Promise<Uint8Array> {
   const fetchFile = readerFetch(sess);
   if (sess.delivery !== "s3_direct" || !sess.decryption) {
-    return (await fetchBytes({ fetch: fetchFile, url: sess.stream_url, signal })).data;
+    return (await fetchBytes({ fetch: fetchFile, url: sess.stream_url, signal, cloudDownload: sess.cloud_download })).data;
   }
   const platform = window.__PRISM_PLATFORM__;
   if (platform?.resolveEncryptedStreamUrl) {
@@ -34,6 +34,7 @@ export function useEpubBook(book: MediaItemSummaryDto) {
   const [parsed, setParsed] = useState<ParsedEpubBook | null>(null);
   const [chapterIdx, setChapterIdx] = useState<number>(Math.max(0, (book.progress?.ebook_locator?.page_number ?? 1) - 1));
   const [delivery, setDelivery] = useState("");
+  const [cloudDownload, setCloudDownload] = useState(false);
   const [error, setError] = useState<{ message: string; retry: boolean } | null>(null);
   const [attempt, setAttempt] = useState(0);
   const { addPages, markCompleted } = useReadingSession(book.id);
@@ -59,6 +60,7 @@ export function useEpubBook(book: MediaItemSummaryDto) {
         });
         if (signal.aborted) return;
         setDelivery(sess.delivery === "s3_direct" ? (sess.decryption ? "Direct Encrypted S3" : "Direct S3") : "Worker Stream");
+        setCloudDownload(sess.cloud_download ?? false);
         bytes = await fetchEpubBytes(sess, signal);
         if (signal.aborted) return;
         const unpacked = parseEpubArchive(bytes);
@@ -106,5 +108,5 @@ export function useEpubBook(book: MediaItemSummaryDto) {
     }
   }, [chapterIdx, parsed, addPages, markCompleted]);
 
-  return { parsed, chapterIdx, setChapterIdx, delivery, error, retry: () => setAttempt((n) => n + 1), chapter: parsed?.chapters[chapterIdx] ?? null };
+  return { parsed, chapterIdx, setChapterIdx, delivery, cloudDownload, error, retry: () => setAttempt((n) => n + 1), chapter: parsed?.chapters[chapterIdx] ?? null };
 }

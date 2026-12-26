@@ -37,14 +37,20 @@ export function encryptedRangeSource(reader: EncryptedS3RangeReader): RangeSourc
   return { length: reader.plaintextLength, readRange: (b, e, signal) => reader.readRange(b, e, signal) };
 }
 
-/** A file whose size is unknown until the first ranged read answers with `Content-Range`. */
+/**
+ * A file whose size is unknown until the first ranged read answers with `Content-Range`. That
+ * read also waits for a `cloudDownload`, so later ones find the file on the worker's disk.
+ */
 export async function httpRangeSource(
   url: string,
   headers: Record<string, string> = {},
   fetchImpl: typeof fetch = (i, init) => globalThis.fetch(i, init),
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  cloudDownload?: boolean,
 ): Promise<HttpRangeSource> {
-  const { response } = await fetchBytes({ fetch: fetchImpl, url, signal, headers: { ...headers, Range: "bytes=0-0" } });
+  const { response } = await fetchBytes({
+    fetch: fetchImpl, url, signal, cloudDownload, headers: { ...headers, Range: "bytes=0-0" },
+  });
   const total = Number(response.headers.get("Content-Range")?.split("/")[1] ?? response.headers.get("Content-Length"));
   if (!Number.isFinite(total) || total <= 0) throw new Error("The server didn't report the file's size");
   return new HttpRangeSource(url, total, headers, fetchImpl);

@@ -333,17 +333,19 @@ export const STORAGE_IDLE_MS = 10_000;
 /**
  * Runs one storage read. Bounds silence before headers and between chunks, including the final
  * EOF. Only cancels this read, so the player can still request an authorized fallback.
+ * With `untilFirst`, the silence before the first progress has no limit.
  */
 async function withIdleLimit<T>(
   signal: AbortSignal | undefined,
   read: (signal: AbortSignal, progress: () => void) => Promise<T>,
+  untilFirst = false,
 ): Promise<T> {
   signal?.throwIfAborted();
   const request = new AbortController();
   const cancel = () => request.abort(signal?.reason);
   signal?.addEventListener("abort", cancel, { once: true });
   const stalled = () => request.abort(new InterruptedConnection("Storage stopped responding."));
-  let timer = setTimeout(stalled, STORAGE_IDLE_MS);
+  let timer = untilFirst ? undefined : setTimeout(stalled, STORAGE_IDLE_MS);
   const progress = () => {
     clearTimeout(timer);
     timer = setTimeout(stalled, STORAGE_IDLE_MS);
@@ -409,14 +411,18 @@ export async function fetchCiphertext(options: {
   });
 }
 
-/** Reads a whole response of any length under the same limit on silence. */
+/**
+ * Reads a whole response of any length under the same limit on silence. A `cloudDownload` sends
+ * nothing until the worker has the file, so its limit starts with the first bytes.
+ */
 export async function fetchBytes(options: {
   fetch: typeof fetch;
   url: string;
   headers?: Record<string, string>;
   signal?: AbortSignal;
+  cloudDownload?: boolean;
 }): Promise<{ response: Response; data: Uint8Array<ArrayBuffer> }> {
-  const { fetch, url, headers } = options;
+  const { fetch, url, headers, cloudDownload } = options;
   return withIdleLimit(options.signal, async (signal, progress) => {
     const response = await fetch(url, { headers, signal });
     signal.throwIfAborted();
@@ -424,7 +430,7 @@ export async function fetchBytes(options: {
       await response.body?.cancel();
       throw new Error(`File read failed (${response.status})`);
     }
-    progress();
+    if (!cloudDownload) progress();
     const chunks: Uint8Array[] = [];
     let size = 0;
     const reader = response.body?.getReader();
@@ -443,7 +449,7 @@ export async function fetchBytes(options: {
       offset += chunk.length;
     }
     return { response, data };
-  });
+  }, cloudDownload);
 }
 
 export function reportDecryptionError(error: unknown): never {

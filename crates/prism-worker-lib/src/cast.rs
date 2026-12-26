@@ -554,10 +554,10 @@ pub async fn stream(
     }
 
     let driver = state.resolve_source_driver(&source).await?;
-    let data = crate::analysis::read_file_range(&state, &file, &driver, start..end).await?;
+    let body = crate::file_body::open(&state, &file, driver, start..end).await?;
 
     let mut res = builder
-        .body(Body::from(data))
+        .body(body)
         .map_err(|e| PrismError::Internal(format!("cast response build failed: {e}")))?;
     res.extensions_mut().insert(crate::dashboard::TrafficTag {
         user_id: Some(link.user_id),

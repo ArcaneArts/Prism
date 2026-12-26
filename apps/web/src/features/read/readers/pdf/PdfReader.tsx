@@ -5,7 +5,7 @@ import { Button, IconButton, Sheet, cn } from "@prism/ui";
 import { useMediaQuery } from "../../../../lib/navigation";
 import { useAnnotations, type HighlightColor } from "../../../../lib/useAnnotations";
 import { AnnotationsPanel } from "../AnnotationsPanel";
-import { NOTES_PANEL, ReaderBar, ReaderError, ReaderFooter } from "../ReaderChrome";
+import { NOTES_PANEL, ReaderBar, ReaderError, ReaderFooter, loadingText } from "../ReaderChrome";
 import { SelectionToolbar } from "../SelectionToolbar";
 import { PdfContents } from "./PdfContents";
 import { PdfPageView } from "./PdfPageView";
@@ -29,7 +29,7 @@ export function PdfReader({ book, onClose }: { book: MediaItemSummaryDto; onClos
   const [invert, setInvert] = useState(false);
   const [showAnnotations, setShowAnnotations] = useState(false);
   const [editId, setEditId] = useState<string | null>(null);
-  const { doc, pageNumber, setPageNumber, numPages, delivery, rangeStats, error, pageFailed, retry } = usePdfDocument(book, spread);
+  const { doc, pageNumber, setPageNumber, numPages, delivery, cloudDownload, rangeStats, error, pageFailed, retry } = usePdfDocument(book, spread);
   // A storage retry should open the page, not reissue a failed preview batch.
   useEffect(() => { if (!doc) setContents(false); }, [doc]);
   const count = spread && pageNumber < numPages ? 2 : 1;
@@ -124,7 +124,7 @@ export function PdfReader({ book, onClose }: { book: MediaItemSummaryDto; onClos
           {error ? (
             <ReaderError message={error} onRetry={retry} className="mt-8 text-foreground" />
           ) : !doc ? (
-            <div className="mx-auto pt-16 text-sm text-muted-foreground">Loading…</div>
+            <div className="mx-auto pt-16 text-sm text-muted-foreground">{loadingText(cloudDownload)}</div>
           ) : (
             <div ref={pages} className={cn("mx-auto flex items-start", invert && "invert hue-rotate-180")}
               style={{ gap: PAGE_GAP }} data-testid="pdf-canvas-container">

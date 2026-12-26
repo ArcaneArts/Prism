@@ -27,13 +27,31 @@ use crate::state::{ResolvedDriver, WorkerState};
 const WINDOW: u64 = 512 * 1024;
 const CONNECTIONS: usize = 4;
 
-enum RemoteFile {
+/// A file on S3 that the worker reads, and decrypts, in ranges.
+pub(crate) enum RemoteFile {
     Raw(S3Driver, RelPath),
     Encrypted(Box<EncryptedS3Reader>),
 }
 
 impl RemoteFile {
-    async fn read(&self, range: Range<u64>) -> Result<Bytes> {
+    /// The file and its size as a player sees it.
+    pub(crate) async fn open(
+        state: &WorkerState,
+        file: &MediaFileJoinedRow,
+        driver: S3Driver,
+    ) -> Result<(Self, u64)> {
+        let path = RelPath::parse(&file.storage_key)?;
+        if !file.is_encrypted_s3 {
+            return Ok((Self::Raw(driver, path), file.size_bytes.max(0) as u64));
+        }
+        let key = load_file_key(state, file.source_object_id).await?;
+        let ciphertext_size = file.ciphertext_size_bytes.unwrap_or(file.size_bytes).max(0) as u64;
+        let size = plaintext_size_for_ciphertext(ciphertext_size, key.chunk_size)?;
+        let reader = EncryptedS3Driver::new(driver).reader(path, key, ciphertext_size);
+        Ok((Self::Encrypted(Box::new(reader)), size))
+    }
+
+    pub(crate) async fn read(&self, range: Range<u64>) -> Result<Bytes> {
         let length = range.end - range.start;
         let bytes = match self {
             Self::Raw(driver, path) => driver.read_range(path, range).await?,
@@ -73,23 +91,16 @@ async fn open(
     file: &MediaFileJoinedRow,
     driver: ResolvedDriver,
 ) -> Result<TranscodeInput> {
-    let path = RelPath::parse(&file.storage_key)?;
-    let driver = match driver {
+    match driver {
         ResolvedDriver::Local(local) => {
-            return Ok(TranscodeInput::Local(local.resolve_existing(&path)?));
+            let path = RelPath::parse(&file.storage_key)?;
+            Ok(TranscodeInput::Local(local.resolve_existing(&path)?))
         }
-        ResolvedDriver::S3(driver) => driver,
-    };
-    let (remote, size) = if file.is_encrypted_s3 {
-        let key = load_file_key(state, file.source_object_id).await?;
-        let ciphertext_size = file.ciphertext_size_bytes.unwrap_or(file.size_bytes).max(0) as u64;
-        let size = plaintext_size_for_ciphertext(ciphertext_size, key.chunk_size)?;
-        let reader = EncryptedS3Driver::new(driver).reader(path, key, ciphertext_size);
-        (RemoteFile::Encrypted(Box::new(reader)), size)
-    } else {
-        (RemoteFile::Raw(driver, path), file.size_bytes.max(0) as u64)
-    };
-    loopback(remote, size).await
+        ResolvedDriver::S3(driver) => {
+            let (remote, size) = RemoteFile::open(state, file, driver).await?;
+            loopback(remote, size).await
+        }
+    }
 }
 
 fn listener_error(error: std::io::Error) -> PrismError {

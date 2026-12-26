@@ -85,6 +85,33 @@ impl LocalFsDriver {
         Ok(canonical)
     }
 
+    /// Opens a file at the start of `range`, after checking that it holds the whole range.
+    pub async fn open_range(
+        &self,
+        rel_path: &RelPath,
+        range: &Range<u64>,
+    ) -> Result<tokio::fs::File> {
+        let full = self.resolve_existing(rel_path)?;
+        let mut file = tokio::fs::File::open(&full)
+            .await
+            .map_err(|e| PrismError::Storage(format!("open failed for {rel_path}: {e}")))?;
+        let meta = file
+            .metadata()
+            .await
+            .map_err(|e| PrismError::Storage(format!("metadata failed: {e}")))?;
+        let file_len = meta.len();
+        if range.start > range.end || range.end > file_len {
+            return Err(PrismError::BadRequest(format!(
+                "range {:?} out of bounds for file size {file_len}",
+                range
+            )));
+        }
+        file.seek(SeekFrom::Start(range.start))
+            .await
+            .map_err(|e| PrismError::Storage(format!("seek failed: {e}")))?;
+        Ok(file)
+    }
+
     /// Resolves a destination path that may not exist yet, verifying every existing ancestor
     /// stays inside `canonical_root`.
     fn resolve_target_for_write(&self, rel_path: &RelPath) -> Result<PathBuf> {
@@ -315,29 +342,8 @@ impl StorageDriver for LocalFsDriver {
     }
 
     async fn read_range(&self, rel_path: &RelPath, range: Range<u64>) -> Result<Bytes> {
-        let full = self.resolve_existing(rel_path)?;
-        let mut file = tokio::fs::File::open(&full)
-            .await
-            .map_err(|e| PrismError::Storage(format!("open failed for {rel_path}: {e}")))?;
-        let meta = file
-            .metadata()
-            .await
-            .map_err(|e| PrismError::Storage(format!("metadata failed: {e}")))?;
-        let file_len = meta.len();
-        if range.start > range.end || range.end > file_len {
-            return Err(PrismError::BadRequest(format!(
-                "range {:?} out of bounds for file size {file_len}",
-                range
-            )));
-        }
-        let to_read = (range.end - range.start) as usize;
-        if to_read == 0 {
-            return Ok(Bytes::new());
-        }
-        file.seek(SeekFrom::Start(range.start))
-            .await
-            .map_err(|e| PrismError::Storage(format!("seek failed: {e}")))?;
-        let mut buf = vec![0u8; to_read];
+        let mut file = self.open_range(rel_path, &range).await?;
+        let mut buf = vec![0u8; (range.end - range.start) as usize];
         file.read_exact(&mut buf)
             .await
             .map_err(|e| PrismError::Storage(format!("read_exact failed: {e}")))?;

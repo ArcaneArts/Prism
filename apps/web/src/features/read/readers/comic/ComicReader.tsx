@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { ArrowLeftRight, Columns2, StretchHorizontal, StretchVertical, ZoomIn, ZoomOut } from "lucide-react";
 import type { MediaItemSummaryDto } from "@prism/api-client";
 import { IconButton, Sheet, cn } from "@prism/ui";
-import { ReaderBar, ReaderError, ReaderFooter } from "../ReaderChrome";
+import { ReaderBar, ReaderError, ReaderFooter, loadingText } from "../ReaderChrome";
 import { comicViews, useComic } from "./useComic";
 
 type Fit = "width" | "height";
@@ -148,7 +148,7 @@ export function ComicReader({ book, onClose }: { book: MediaItemSummaryDto; onCl
         {comic.error ? (
           <ReaderError message={comic.error} onRetry={comic.retry} className="my-auto text-foreground" />
         ) : !manifest ? (
-          <div className="m-auto text-sm text-muted-foreground">Loading…</div>
+          <div className="m-auto text-sm text-muted-foreground">{loadingText(comic.cloudDownload)}</div>
         ) : count === 0 ? (
           <div className="m-auto text-sm text-muted-foreground">This comic has no pages.</div>
         ) : (

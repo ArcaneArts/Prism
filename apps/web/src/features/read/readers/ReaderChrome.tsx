@@ -5,6 +5,9 @@ import { Badge, BarBlur, Button, IconButton, cn } from "@prism/ui";
 /** The notes panel: beside the page on wide screens, over it on phones (the page would be ~70px wide). */
 export const NOTES_PANEL = "absolute inset-y-0 right-0 z-10 w-full shadow-2xl sm:static sm:w-80 sm:shadow-none";
 
+/** What a reader shows until its file is open. */
+export const loadingText = (cloudDownload: boolean) => (cloudDownload ? "Downloading from the cloud…" : "Loading…");
+
 /**
  * A reader's top bar: back at the far left, an optional leading control, the title and how the
  * file is delivered, then the reader's own tools. Solid, since the page below is the content and has its own

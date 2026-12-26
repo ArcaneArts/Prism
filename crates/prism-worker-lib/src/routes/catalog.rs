@@ -1182,12 +1182,7 @@ pub(super) async fn file_response(
             }
             None => start..end,
         };
-        let expected = range.end - range.start;
-        let bytes = crate::analysis::read_file_range(state, file, &driver, range).await?;
-        if bytes.len() as u64 != expected {
-            return Err(PrismError::Internal("Incomplete media read.".into()).into());
-        }
-        Body::from(bytes)
+        crate::file_body::open(state, file, driver, range).await?
     };
 
     let mut builder = Response::builder()

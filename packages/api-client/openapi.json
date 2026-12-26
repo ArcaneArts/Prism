@@ -5100,6 +5100,10 @@
           "decision_reason"
         ],
         "properties": {
+          "cloud_download": {
+            "type": "boolean",
+            "description": "The file is only in the cloud (iCloud Drive and similar). Its first read brings nothing\nuntil the worker's system has downloaded it, which can take minutes."
+          },
           "content_type": {
             "type": [
               "string",
