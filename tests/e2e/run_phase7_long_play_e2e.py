@@ -457,9 +457,14 @@ def listen(ctx):
         # wakes it. It comes after the check above, so it can't hide an interruption.
         element.evaluate("a => { a.currentTime -= 1; }")
         hz = hear(element, SONGS[0][1])
-        session.clean(1)
-        # The queue moves on with a link opened by the current token.
-        page.wait_for_function("a => a.duration < 13 && a.currentTime > 1", arg=element.element_handle(), timeout=20_000)
+        # The next song may be open already. It plays in the page's other player.
+        songs = [opened.request.post_data_json["item_id"] for opened in session.opened]
+        assert len(songs) == len(set(songs)) <= 2, session.opened_at
+        session.clean(len(songs))
+        page.wait_for_function("""id => {
+            const player = document.querySelector(`[data-testid="${id}"]`);
+            return player.duration < 13 && player.currentTime > 1;
+        }""", arg=AUDIO, timeout=20_000)
         hear(element, SONGS[1][1])
         session.clean(2)
         print(f"[ok] {SONGS[0][0]} played at {hz} Hz to {at:.1f}s across {len(session.tokens) - 1} token refreshes "

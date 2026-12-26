@@ -5522,3 +5522,18 @@ run TypeScript, Clippy, the Rust tests and the browser suites on our own Linux
 machine, and the desktop, worker and Swift tests on macOS. `run_suites.py` runs
 the browser suites side by side, each with its own data and cleanup audit, and
 names the checks that need macOS.
+
+## Cycle 250: albums without pauses, and repeat one
+
+The browser and app player opened each song only after the last one had ended. In
+Chromium, a tone cut into three songs had 69 to 75 ms of silence at each cut. Now a
+second player opens the next song ten seconds early and takes over as the current
+one runs out. Three runs in a row measured 0 to 3 ms of silence and 11 ms of both
+songs in Chromium. In WebKit it was 3 to 29 ms and up to 64 ms. WebKit needs a head
+start of 0.46 s, because it runs ahead of its own clock when Prism evens out
+loudness. Without that, as in the desktop and phone apps, only its clock could be
+measured. A song that needs converting still opens when it is due.
+
+Repeat one never started a song over: it stopped at the end while the bar still
+showed it playing. It starts over in both engines now. The suite also covers a
+pause and a seek with the next song ready, and turning repeat off near the end.

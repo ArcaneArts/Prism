@@ -33,6 +33,8 @@ interface AudioPlayerState {
   playFromVideoHandoff: (itemId: string, title: string, positionMs: number) => void;
   setPlaying: (playing: boolean) => void;
   togglePlay: () => void;
+  /** Where `next` goes, or null at the end. Stays the same until the queue changes or moves on. */
+  upNext: () => number | null;
   next: () => void;
   finish: () => void;
   prev: () => void;
@@ -63,6 +65,8 @@ export function startOf(item: AudioQueueItem | undefined): number {
 
 const fromTop = (items: AudioQueueItem[]) =>
   items.map((i) => (i.itemKind === "track" && i.startPositionMs ? { ...i, startPositionMs: 0 } : i));
+
+let chosen: { queue: AudioQueueItem[]; from: number; shuffle: boolean; repeat: RepeatMode; index: number | null } | null = null;
 
 export const useAudioStore = create<AudioPlayerState>((set, get) => ({
   queue: [],
@@ -134,14 +138,19 @@ export const useAudioStore = create<AudioPlayerState>((set, get) => ({
     set((s) => ({ isPlaying: !s.isPlaying }));
   },
 
+  upNext() {
+    const { queue, currentIndex, shuffle, repeat } = get();
+    // A shuffled choice is made once, so the player can open that song early.
+    if (chosen?.queue !== queue || chosen.from !== currentIndex || chosen.shuffle !== shuffle || chosen.repeat !== repeat) {
+      chosen = { queue, from: currentIndex, shuffle, repeat, index: nextIndexInQueue({ items: queue, currentIndex, shuffle, repeat }) };
+    }
+    return chosen.index;
+  },
+
   next() {
     const s = get();
-    const nextIdx = nextIndexInQueue({
-      items: s.queue,
-      currentIndex: s.currentIndex,
-      shuffle: s.shuffle,
-      repeat: s.repeat,
-    });
+    const nextIdx = s.upNext();
+    chosen = null;
     if (nextIdx === null) {
       set({ isPlaying: false });
       return;

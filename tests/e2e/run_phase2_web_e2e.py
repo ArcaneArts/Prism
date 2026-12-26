@@ -662,9 +662,9 @@ def main():
             page.get_by_test_id("audio-card-The Time Machine").click(position={"x": 12, "y": 12})
             page.get_by_test_id("play-audiobook-btn").wait_for(timeout=8000)
             page.get_by_text("Chapters (2)").wait_for(timeout=8000)
-            # Record every source the <audio> element loads from here on (one per audiobook part).
-            page.evaluate("""() => { const a = document.querySelector('[data-testid="prism-audio-element"]');
-                window.__partSrcs = []; a.addEventListener('loadstart', () => window.__partSrcs.push(a.src)); }""")
+            # Record every source the player loads from here on (one per audiobook part).
+            page.evaluate("""() => { window.__partSrcs = []; document.addEventListener('loadstart', ({target}) => {
+                if (target.dataset.testid === 'prism-audio-element') window.__partSrcs.push(target.src); }, true); }""")
             page.get_by_test_id("play-audiobook-btn").click()
             # The two-file book really plays (one session per part) and carries on into part 2.
             page.get_by_test_id("mini-player-title").filter(has_text="The Time Machine").wait_for(timeout=8000)
@@ -845,6 +845,10 @@ def main():
             page.get_by_test_id("mini-player-expand").click()
             n = expect_direct_minio("audio")
             print(f"[ok] Encrypted S3 FLAC decrypted bit-exact & playable in-browser from MinIO ({n} direct GETs, 0 worker media bytes)")
+            # Near its end the player would open the next song, and that one comes from the worker.
+            pause = page.get_by_test_id("mini-player").get_by_role("button", name="Pause", exact=True)
+            if pause.count():
+                pause.click()
 
             # E2. DIRECT ENCRYPTED S3 EPUB (Read).
             minio_requests.clear()

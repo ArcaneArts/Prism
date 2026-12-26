@@ -9,7 +9,7 @@ import { NowPlayingSheet } from "./NowPlayingSheet";
 import { queueCoverUrl, usePlayerEngine } from "./usePlayerEngine";
 
 /**
- * The app-wide audio player: one `<audio>` element driven by {@link usePlayerEngine} inside a
+ * The app-wide audio player: the `<audio>` elements driven by {@link usePlayerEngine} inside a
  * single persistent bottom bar sharing the top bar's neutral {@link BarBlur} glass. Expanding
  * grows the bar upward, shifting the top edge blur up to show larger artwork and details, while
  * the scrub bar, play button, and active states follow the artwork's accent color (or Music green).
@@ -36,7 +36,9 @@ export function MiniPlayer({ videoActive }: { videoActive: boolean }) {
 
   return (
     <>
-      <audio ref={engine.setAudioNode} data-testid="prism-audio-element" {...engine.audioProps} />
+      {engine.playerNodes.map((ref, index) => index === engine.activePlayer
+        ? <audio key={index} ref={ref} data-testid="prism-audio-element" {...engine.audioProps} />
+        : <audio key={index} ref={ref} data-testid="prism-audio-next" />)}
       {expanded && phone ? (
         <div
           ref={accentRef}

@@ -1,7 +1,11 @@
 import { computeRmsDb, dbToLinear } from "@prism/player";
 
+/** Shared by every player, so the tap that started the first song also lets the next one be heard. */
+let shared: AudioContext | null = null;
+const byElement = new WeakMap<HTMLAudioElement, AudioNormalizer>();
+
 /**
- * Applies ReplayGain / R128 normalization to the persistent `<audio>` element, and exposes a
+ * Applies ReplayGain / R128 normalization to an `<audio>` element, and exposes a
  * lightweight `AnalyserNode` tap on the same `AudioContext` for spoken-word skip-silence.
  *
  * On the web (media is same-origin, a decrypted `blob:`, or a CORS-enabled worker/S3 URL) the
@@ -11,26 +15,17 @@ import { computeRmsDb, dbToLinear } from "@prism/player";
  * is used instead — attenuation only.
  */
 export class AudioNormalizer {
-  private ctx: AudioContext | null = null;
   private gain: GainNode | null = null;
   private analyser: AnalyserNode | null = null;
   private sampleBuf: Float32Array<ArrayBuffer> | null = null;
 
-  constructor(private readonly el: HTMLAudioElement) {}
+  private constructor(private readonly el: HTMLAudioElement) {}
 
-  /** Returns a normalizer bound to `el`, replacing (and closing) one bound to an old element. */
-  static for(el: HTMLAudioElement, current: AudioNormalizer | null): AudioNormalizer {
-    if (current && current.el === el) return current;
-    current?.dispose();
-    return new AudioNormalizer(el);
-  }
-
-  dispose(): void {
-    void this.ctx?.close();
-    this.ctx = null;
-    this.gain = null;
-    this.analyser = null;
-    this.sampleBuf = null;
+  /** The one normalizer of `el`. An element can join an audio graph only once. */
+  static for(el: HTMLAudioElement): AudioNormalizer {
+    let normalizer = byElement.get(el);
+    if (!normalizer) byElement.set(el, normalizer = new AudioNormalizer(el));
+    return normalizer;
   }
 
   static canUseWebAudio(): boolean {
@@ -48,16 +43,16 @@ export class AudioNormalizer {
   apply(gainDb: number): void {
     let path: "webaudio" | "volume";
     if (AudioNormalizer.canUseWebAudio()) {
-      if (!this.ctx) {
-        this.ctx = new AudioContext();
-        const source = this.ctx.createMediaElementSource(this.el);
-        this.gain = this.ctx.createGain();
-        this.analyser = this.ctx.createAnalyser();
+      if (!this.gain) {
+        shared ??= new AudioContext();
+        const source = shared.createMediaElementSource(this.el);
+        this.gain = shared.createGain();
+        this.analyser = shared.createAnalyser();
         this.analyser.fftSize = 1024;
         this.sampleBuf = new Float32Array(this.analyser.fftSize);
-        source.connect(this.gain).connect(this.analyser).connect(this.ctx.destination);
+        source.connect(this.gain).connect(this.analyser).connect(shared.destination);
       }
-      this.gain!.gain.value = dbToLinear(gainDb);
+      this.gain.gain.value = dbToLinear(gainDb);
       this.el.volume = 1;
       path = "webaudio";
     } else {
@@ -71,13 +66,13 @@ export class AudioNormalizer {
 
   /** Reads the live RMS loudness in dBFS from the shared Web Audio analyser (`null` when unavailable). */
   readRmsDb(): number | null {
-    if (!this.analyser || !this.sampleBuf || this.ctx?.state !== "running") return null;
+    if (!this.analyser || !this.sampleBuf || shared?.state !== "running") return null;
     this.analyser.getFloatTimeDomainData(this.sampleBuf);
     return computeRmsDb(this.sampleBuf);
   }
 
   /** Autoplay policy: an AudioContext starts suspended until a user gesture / playback. */
   resume(): void {
-    if (this.ctx && this.ctx.state === "suspended") void this.ctx.resume();
+    if (shared?.state === "suspended") void shared.resume();
   }
 }

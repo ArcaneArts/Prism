@@ -1729,6 +1729,9 @@ def section_s3_fallback(ctx):
         page.on("response", observe)
         page.on("requestfailed", lambda req: failed.append(req) if urlsplit(req.url).port == ctx["minio_port"] else None)
         page.route(f"http://127.0.0.1:{ctx['minio_port']}/**", bucket)
+        # Near the end of a song the player opens the next one, which would add bytes and sessions here.
+        page.route("**/api/v1/playback/session", lambda route: route.continue_()
+                   if route.request.post_data_json["item_id"] == item["id"] else route.abort())
         page.goto(ctx["base"], wait_until="networkidle")
         before = library_bytes(api, ctx["library"]["id"])
         if audio:

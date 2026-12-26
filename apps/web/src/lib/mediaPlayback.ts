@@ -8,7 +8,7 @@ import { canDecrypt } from "./localCrypto";
 import { progressOwner } from "./progressOwner";
 import { prismClient } from "./store";
 
-type MediaPlayback = { session: PlaybackSessionResponse } & (
+export type MediaPlayback = { session: PlaybackSessionResponse } & (
   | { kind: "session" }
   | { kind: "local"; url: string }
   | { kind: "direct"; url: string; renew: (link: RenewedPlaybackDto) => Promise<string> }

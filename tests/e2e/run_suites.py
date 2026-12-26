@@ -16,7 +16,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 # These drive Apple's players, its hardware encoder or the libmpv bridge, which the tests only build there.
 MACOS_ONLY = {"apple_tv", "car", "encoder", "mpv", "native_failure"}
-TIMED = {"adaptive", "adaptive_limit", "playback_perf", "seek"}
+TIMED = {"adaptive", "adaptive_limit", "gapless", "playback_perf", "seek"}
 RUN = 'source tests/e2e/acceptance_fixtures.sh && python3 -Bu "$0" && finish_acceptance'
 
 

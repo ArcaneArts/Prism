@@ -21,7 +21,7 @@ import { AudioNormalizer } from "../../../lib/normalizer";
 import { usePlaybackPreferences } from "../../../lib/queries";
 import { prismClient, useAuthStore } from "../../../lib/store";
 import { progressOwner, saveProgress } from "../../../lib/progressSync";
-import { createMediaPlayback } from "../../../lib/mediaPlayback";
+import { createMediaPlayback, type MediaPlayback } from "../../../lib/mediaPlayback";
 import { usePlayerPresence } from "../../../lib/playerPresence";
 import { attachWorkerHls } from "../../../lib/workerHls";
 import { resumedInVain, watchWorkerFile, type Resumed } from "../../../lib/workerStream";
@@ -86,8 +86,64 @@ function saveSpot(itemId: string, positionMs: number, { durationMs, playbackRate
   });
 }
 
+/** How long before a song ends the next one is opened. */
+const GET_READY_MS = 10_000;
+/** A song that plays on for this long past its stated length was measured wrong. */
+const OVERRUN_MS = 300;
+
 /**
- * Drives the single `<audio>` element from the audio store: negotiates the playback session
+ * How long before a song's clock runs out the next player has to start to be heard right after it.
+ * Measured. WebKit hands Web Audio the samples ahead of its clock and is slow to start another player.
+ */
+function startLeadMs(): number {
+  if (!AudioNormalizer.canUseWebAudio()) return 50;
+  return "WebKitPlaybackTargetAvailabilityEvent" in window ? 460 : 5;
+}
+
+/** The next song in the second player, waiting for the current one to run out. */
+interface NextSong {
+  item: AudioQueueItem;
+  index: number;
+  audio: HTMLAudioElement;
+  playback: AbortController;
+  timer?: number;
+  started: boolean;
+  opened?: { detail: MediaItemDetailDto; loudness: LoudnessDto | null; source: MediaPlayback; url: string };
+}
+
+function closeSong(song: NextSong) {
+  window.clearTimeout(song.timer);
+  song.opened = undefined;
+  song.playback.abort();
+  song.audio.pause();
+  song.audio.muted = false;
+  song.audio.removeAttribute("src");
+  song.audio.load();
+}
+
+function once(audio: HTMLAudioElement, type: "timeupdate" | "seeked", signal: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    audio.addEventListener(type, () => resolve(), { once: true, signal });
+    signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+  });
+}
+
+/** Plays the first moment unheard. WebKit takes 0.4 s to start a player that never played. */
+async function warmUp(audio: HTMLAudioElement, signal: AbortSignal) {
+  // Safari on a phone ignores the volume, and Web Audio can hear a muted player.
+  audio.muted = true;
+  AudioNormalizer.for(audio).apply(-Infinity);
+  await Promise.all([once(audio, "timeupdate", signal), audio.play()]);
+  audio.pause();
+  const rewound = once(audio, "seeked", signal);
+  audio.currentTime = 0;
+  await rewound;
+  audio.muted = false;
+}
+
+/**
+ * Drives the `<audio>` elements from the audio store. One plays. The other opens the next song
+ * shortly before the current one ends and takes over without a pause. It negotiates the playback session
  * (worker stream, direct S3, or direct encrypted S3 decrypted in the browser), loudness
  * normalization, play/pause, speed, seeks across multi-file audiobook chapters, the sleep timer
  * and progress sync. Returns the element's ref and handlers plus what the UI shows about it.
@@ -97,9 +153,16 @@ export function usePlayerEngine({ videoActive }: { videoActive: boolean }) {
   const audioRef = useRef<HTMLAudioElement | null>(null);
   // The element as state too, so hooks that attach listeners to it run once it exists.
   const [audioEl, setAudioEl] = useState<HTMLAudioElement | null>(null);
-  const setAudioNode = useCallback((node: HTMLAudioElement | null) => {
-    audioRef.current = node;
-    setAudioEl(node);
+  const players = useRef<(HTMLAudioElement | null)[]>([null, null]);
+  const [playerNodes] = useState(() => [0, 1].map((index) => (node: HTMLAudioElement | null) => {
+    players.current[index] = node;
+    if (!node || !audioRef.current) audioRef.current = node;
+    setAudioEl(audioRef.current);
+  }));
+  const nextSong = useRef<NextSong | null>(null);
+  const dropNextSong = useCallback(() => {
+    if (nextSong.current) closeSong(nextSong.current);
+    nextSong.current = null;
   }, []);
   const workerId = useAuthStore((s) => s.workerId);
   const signedIn = useAuthStore((s) => Boolean(s.accessToken));
@@ -126,13 +189,14 @@ export function usePlayerEngine({ videoActive }: { videoActive: boolean }) {
   const currentItem = currentIndex >= 0 ? queue[currentIndex] ?? null : null;
   const isSpokenWord = Boolean(currentItem && SPOKEN_WORD_KINDS.has(currentItem.itemKind));
   const [deliveryLabel, setDeliveryLabel] = useState<string>("");
-  const [loudness, setLoudness] = useState<LoudnessDto | null>(null);
+  const [measured, setMeasured] = useState<{ itemId: string; loudness: LoudnessDto | null } | null>(null);
+  const measuredHere = measured?.itemId === currentItem?.id ? measured : null;
+  const loudness = measuredHere?.loudness ?? null;
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [reconnecting, setReconnecting] = useState(false);
   const retry = useRef<(() => void) | null>(null);
   const seek = useRef<((positionMs: number) => void) | null>(null);
   const [skippingSilence, setSkippingSilence] = useState(false);
-  const normalizerRef = useRef<AudioNormalizer | null>(null);
   const skipperRef = useRef<SilenceSkipper>(new SilenceSkipper());
   // The file the current session plays (an audiobook part even before one was picked).
   const sessionFileIdRef = useRef<string | null>(null);
@@ -177,6 +241,83 @@ export function usePlayerEngine({ videoActive }: { videoActive: boolean }) {
     state.finish();
     return "stop";
   };
+  /** Back to the start and quiet: the current song goes on after all, or was paused near its end. */
+  const holdNextSong = useCallback(() => {
+    const waiting = nextSong.current;
+    if (!waiting) return;
+    window.clearTimeout(waiting.timer);
+    waiting.timer = undefined;
+    if (!waiting.started) return;
+    waiting.started = false;
+    waiting.audio.pause();
+    waiting.audio.currentTime = 0;
+  }, []);
+
+  const startNextSong = (waiting: NextSong) => {
+    if (waiting.started || !waiting.opened || nextSong.current !== waiting) return;
+    waiting.started = true;
+    waiting.audio.play().catch(() => {
+      // This player may not play by itself, so the song opens as usual in the other one.
+      if (waiting.started && nextSong.current === waiting) closeSong(waiting);
+    });
+    waiting.timer = window.setTimeout(() => {
+      if (nextSong.current !== waiting) return;
+      holdNextSong();
+      // Not by the clock again. The end of the song starts it.
+      waiting.timer = 0;
+    }, startLeadMs() + OVERRUN_MS);
+  };
+
+  const openNextSong = async () => {
+    const { queue: items, upNext } = useAudioStore.getState();
+    const index = upNext();
+    const item = index === null || index === currentIndex ? undefined : items[index];
+    const audio = players.current.find((player) => player && player !== audioRef.current);
+    if (index === null || item?.itemKind !== "track" || !audio) return;
+    const waiting: NextSong = { item, index, audio, playback: new AbortController(), started: false };
+    nextSong.current = waiting;
+    const { signal } = waiting.playback;
+    try {
+      const [detail, itemLoudness] = await Promise.all([
+        itemDetail(item.id),
+        extra(item.id, prismClient.getItemLoudness(item.id)),
+      ]);
+      signal.throwIfAborted();
+      const source = await openMediaPlayback({
+        item_id: item.id, media_file_id: detail.files[0]?.id ?? null, start_position_ms: null,
+        audio_stream_index: null, subtitle_stream_index: null, capabilities: LISTEN_CAPABILITIES,
+      }, { signal, owner: progressOwner(), player: "audio", onRenewalDenied: dropNextSong });
+      signal.throwIfAborted();
+      // A conversion takes one of the worker's few slots. It can wait until it is needed.
+      if (source.session.delivery === "worker_hls") return closeSong(waiting);
+      const url = source.kind === "session" ? prismClient.playerStreamUrl(source.session) : source.url;
+      const normalizer = AudioNormalizer.for(audio);
+      normalizer.prepareSource(url);
+      audio.defaultPlaybackRate = audio.playbackRate = 1;
+      audio.preload = "auto";
+      audio.src = url;
+      await warmUp(audio, signal);
+      normalizer.apply(normalizationGainDb(itemLoudness, normalizationMode));
+      waiting.opened = { detail, loudness: itemLoudness, source, url };
+    } catch {
+      // It opens as usual once it is due.
+      if (nextSong.current === waiting) closeSong(waiting);
+    }
+  };
+
+  /** Called as the current song plays: opens the next one, then starts it just in time. */
+  const approachEnd = (audio: HTMLAudioElement) => {
+    const leftMs = (mediaDurationMs(audio) ?? 0) - mediaPositionMs(audio);
+    if (!isPlaying || !currentItem || currentItem.itemKind !== "track" || audio.paused || leftMs <= 0 || leftMs > GET_READY_MS
+      || elsewhere || queueMoveStage(currentItem)) return;
+    const waiting = nextSong.current;
+    if (waiting && (waiting.index !== useAudioStore.getState().upNext() || waiting.item !== queue[waiting.index])) return dropNextSong();
+    if (!waiting) return void openNextSong();
+    if (waiting.opened && !waiting.started && waiting.timer === undefined && leftMs < 1000) {
+      waiting.timer = window.setTimeout(() => startNextSong(waiting), leftMs / audio.playbackRate - startLeadMs());
+    }
+  };
+
   const casting = useCasting({
     itemId: currentItem?.id ?? null,
     mediaFileId: sessionFileId,
@@ -189,13 +330,14 @@ export function usePlayerEngine({ videoActive }: { videoActive: boolean }) {
     airplay,
   });
   const castActive = casting.castState.active;
+  const elsewhere = videoActive || castActive || airplay.active;
   const castLatest = useLatest(casting);
   const castReady = castActive && !casting.castState.busy;
   const castPaused = casting.castState.paused;
   const castPositionMs = Math.round(casting.castState.positionSec * 1000) + (partStartMs ?? 0);
   const suspendLocal = videoActive && !airplay.webkitWireless && !castActive;
   const videoInFront = useLatest(videoActive);
-  const reportPlayer = usePlayerPresence(!videoActive && !castActive && !airplay.active);
+  const reportPlayer = usePlayerPresence(!elsewhere);
   const ownsSession = !videoActive && currentItem !== null;
   const profile = prismClient.profileSignal;
 
@@ -219,7 +361,23 @@ export function usePlayerEngine({ videoActive }: { videoActive: boolean }) {
     if (isPlaying) setPlaying(false);
   }, [suspendLocal, isPlaying, setPlaying]);
 
+  // Only this device's own player can hand over to a second one.
   useEffect(() => {
+    if (elsewhere) dropNextSong();
+  }, [elsewhere, dropNextSong]);
+
+  useEffect(() => {
+    // The song that waited in the other player is next: go on there.
+    const waiting = nextSong.current;
+    let ready = waiting?.item === currentItem && waiting?.index === currentIndex && !waiting.audio.error && waiting.opened;
+    if (waiting && ready) {
+      nextSong.current = null;
+      window.clearTimeout(waiting.timer);
+      audioRef.current = waiting.audio;
+      setAudioEl(waiting.audio);
+    } else {
+      dropNextSong();
+    }
     const audio = audioRef.current;
     if (!currentItem || !signedIn || !audio) return;
     const owner = progressOwner();
@@ -227,8 +385,7 @@ export function usePlayerEngine({ videoActive }: { videoActive: boolean }) {
     let detail: MediaItemDetailDto | undefined;
     let retryCaps: ClientCapabilitiesDto | null = null;
     let resumed: Resumed | undefined;
-    setLoudness(null);
-    setSessionFileId(null);
+    if (!ready) setSessionFileId(null);
 
     const stopSource = () => {
       loadedItemRef.current = null;
@@ -242,8 +399,10 @@ export function usePlayerEngine({ videoActive }: { videoActive: boolean }) {
     };
 
     const loadAudio = async () => {
+      const opened = ready;
+      ready = undefined;
       if (playback) stopSource();
-      playback = new AbortController();
+      playback = opened && waiting ? waiting.playback : new AbortController();
       const { signal } = playback;
       const fail = (message: string) => {
         if (signal.aborted) return;
@@ -259,14 +418,14 @@ export function usePlayerEngine({ videoActive }: { videoActive: boolean }) {
       setDeliveryLabel("");
       try {
         if (!detail) {
-          const [item, itemLoudness, itemPrefs] = await Promise.all([
+          const [item, itemLoudness, itemPrefs] = opened ? [opened.detail, opened.loudness, null] : await Promise.all([
             itemDetail(currentItem.id),
             extra(currentItem.id, prismClient.getItemLoudness(currentItem.id)),
             isSpokenWord ? extra(currentItem.id, prismClient.getItemPrefs(currentItem.id)) : null,
           ]);
           if (signal.aborted) return;
           detail = item;
-          setLoudness(itemLoudness);
+          setMeasured({ itemId: currentItem.id, loudness: itemLoudness });
           const moveStage = queueMoveStage(currentItem);
           if (itemPrefs && !moveStage) {
             useAudioStore.getState().setPlaybackRate(itemPrefs.playback_rate ?? 1.0);
@@ -306,7 +465,7 @@ export function usePlayerEngine({ videoActive }: { videoActive: boolean }) {
           }
         };
 
-        const source = await openMediaPlayback({
+        const source = opened ? opened.source : await openMediaPlayback({
           item_id: currentItem.id,
           media_file_id: mediaFileId,
           start_position_ms: offsetMs || null,
@@ -321,7 +480,7 @@ export function usePlayerEngine({ videoActive }: { videoActive: boolean }) {
         const sess = source.session;
         sessionFileIdRef.current = sess.media_file_id;
         setSessionFileId(sess.media_file_id);
-        normalizerRef.current = AudioNormalizer.for(audio, normalizerRef.current);
+        const normalizer = AudioNormalizer.for(audio);
         audio.defaultPlaybackRate = useAudioStore.getState().playbackRate;
         const hasVideo = detail.files.some((file) => file.id === sess.media_file_id && file.video_codec);
         /** Asks for a conversion if this browser has no decoder for what it got. */
@@ -347,9 +506,9 @@ export function usePlayerEngine({ videoActive }: { videoActive: boolean }) {
             ? prismClient.playerStreamUrl(sess)
             : source.url;
           setDeliveryLabel(source.kind === "session" ? "Worker Stream" : sess.decryption ? "Direct Encrypted S3" : "Direct S3");
-          const resolvedUrl = await sourceFor(currentItem.id, sess.media_file_id, local);
+          const resolvedUrl = opened ? opened.url : await sourceFor(currentItem.id, sess.media_file_id, local);
           if (signal.aborted) return;
-          normalizerRef.current.prepareSource(resolvedUrl);
+          if (!opened) normalizer.prepareSource(resolvedUrl);
           audio.addEventListener("error", () => {
             if (audio.error?.message.includes("NO_SUPPORTED_STREAMS")) retryFormat();
           }, { signal });
@@ -365,8 +524,10 @@ export function usePlayerEngine({ videoActive }: { videoActive: boolean }) {
               if (audio.error && audio.error.code !== MediaError.MEDIA_ERR_ABORTED && !resume()) unplayable();
             }, { once: true, signal });
           }
-          audio.src = resolvedUrl;
-          audio.currentTime = offsetMs / 1000;
+          if (!opened) {
+            audio.src = resolvedUrl;
+            audio.currentTime = offsetMs / 1000;
+          }
         }
         loadedItemRef.current = currentItem.id;
         const activeEntry = () => {
@@ -381,7 +542,7 @@ export function usePlayerEngine({ videoActive }: { videoActive: boolean }) {
           controls: {
             async play() {
               activeEntry();
-              normalizerRef.current?.resume();
+              normalizer.resume();
               await audio.play();
               if (!audio.paused) activeEntry().setPlaying(true);
             },
@@ -447,7 +608,7 @@ export function usePlayerEngine({ videoActive }: { videoActive: boolean }) {
               if (signal.aborted) return;
               const next = await sourceFor(itemId, sess.media_file_id, local);
               if (signal.aborted) return;
-              normalizerRef.current?.prepareSource(next);
+              normalizer.prepareSource(next);
               const state = useAudioStore.getState();
               swapMediaSource(audio, next, signal, {
                 positionMs: Math.max(0, state.positionMs - baseMs),
@@ -472,16 +633,15 @@ export function usePlayerEngine({ videoActive }: { videoActive: boolean }) {
     void loadAudio();
 
     return stopSource;
-  }, [currentItem, currentIndex, isSpokenWord, signedIn, workerId, sourceFor, releaseSource, setPlaying,
+  }, [currentItem, currentIndex, isSpokenWord, signedIn, workerId, sourceFor, releaseSource, setPlaying, dropNextSong,
     openMediaPlayback, reportPlayer, setPositionMs, setDurationMs, setItemMetadata, videoInFront, castLatest]);
 
   // ReplayGain / R128 normalization (Web Audio gain, or element volume on native loopback)
   useEffect(() => {
     const audio = audioRef.current;
-    if (!audio || !currentItem) return;
-    normalizerRef.current = AudioNormalizer.for(audio, normalizerRef.current);
-    normalizerRef.current.apply(gainDb);
-  }, [gainDb, currentItem]);
+    // Until this song's loudness is here, the next one's or the last one's gain would be a guess.
+    if (audio && measuredHere) AudioNormalizer.for(audio).apply(gainDb);
+  }, [gainDb, measuredHere]);
 
   // Sync play/pause state with <audio> element
   useEffect(() => {
@@ -489,7 +649,9 @@ export function usePlayerEngine({ videoActive }: { videoActive: boolean }) {
     if (!audio || !currentItem || videoActive || castActive) return;
     if (isPlaying) {
       // Resumed here, in the tap that started it; the load plays the element once its source is in.
-      normalizerRef.current?.resume();
+      AudioNormalizer.for(audio).resume();
+      // Safari lets a player start by itself only after a tap loaded it.
+      if (!nextSong.current) players.current.find((player) => player !== audio)?.load();
       if (retry.current) {
         retry.current();
         return;
@@ -498,9 +660,10 @@ export function usePlayerEngine({ videoActive }: { videoActive: boolean }) {
       audio.play().catch(() => {});
     } else {
       audio.pause();
+      holdNextSong();
     }
     publishNowPlaying(currentItem, isPlaying, currentItem.durationMs);
-  }, [isPlaying, currentItem, videoActive, castActive]);
+  }, [isPlaying, currentItem, videoActive, castActive, holdNextSong]);
 
   // While casting, the queue's controls work the TV and show where it is.
   useEffect(() => {
@@ -538,7 +701,7 @@ export function usePlayerEngine({ videoActive }: { videoActive: boolean }) {
     }
     const tickMs = 60;
     const id = window.setInterval(() => {
-      const rmsDb = normalizerRef.current?.readRmsDb();
+      const rmsDb = AudioNormalizer.for(audio).readRmsDb();
       if (rmsDb === null || rmsDb === undefined) return;
       const effectiveRate = skipper.step(rmsDb, tickMs, playbackRate, true);
       if (Math.abs(audio.playbackRate - effectiveRate) > 0.02) {
@@ -594,6 +757,7 @@ export function usePlayerEngine({ videoActive }: { videoActive: boolean }) {
         publishNowPlaying(currentItem, isPlaying, currentItem.durationMs);
       }
     },
+    onSeeking: holdNextSong,
     onTimeUpdate: (e) => {
       if (loadedItemRef.current !== currentItem?.id || e.currentTarget.error || !e.currentTarget.readyState || e.currentTarget.seeking) return;
       const fileMs = Math.floor(mediaPositionMs(e.currentTarget));
@@ -601,6 +765,7 @@ export function usePlayerEngine({ videoActive }: { videoActive: boolean }) {
       const ch = playingFileId ? chapters.find((c) => c.media_file_id === playingFileId) : null;
       const absMs = ch ? ch.start_ms + fileMs : fileMs;
       setPositionMs(absMs);
+      approachEnd(e.currentTarget);
       if (sleepEndOfChapter && activeChapter && absMs >= activeChapter.end_ms - 300) {
         setPlaying(false);
         setSleepEndOfChapter(false);
@@ -610,14 +775,18 @@ export function usePlayerEngine({ videoActive }: { videoActive: boolean }) {
       const fileDuration = mediaDurationMs(e.currentTarget);
       if (fileDuration && durationMs === 0) setDurationMs(Math.floor(fileDuration));
     },
-    onEnded: () => {
-      if (loadedItemRef.current === currentItem?.id) moveOn();
+    onEnded: (event) => {
+      if (loadedItemRef.current !== currentItem?.id) return;
+      if (nextSong.current) startNextSong(nextSong.current);
+      // Starts over by itself. Seeking to the start as well makes WebKit end again and again.
+      if (moveOn() === "again") event.currentTarget.play().catch(() => {});
     },
   };
 
   return {
     audioRef,
-    setAudioNode,
+    playerNodes,
+    activePlayer: Math.max(0, players.current.indexOf(audioEl)),
     casting,
     audioProps,
     currentItem,
