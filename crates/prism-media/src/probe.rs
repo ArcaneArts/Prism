@@ -193,6 +193,7 @@ pub async fn probe_local_file(path: &Path) -> Result<MediaProbeResult> {
         .arg("-show_format")
         .arg("-show_streams")
         .arg(path)
+        .kill_on_drop(true)
         .output()
         .await
         .map_err(|e| {

@@ -5262,3 +5262,10 @@ no longer dropped, and a paused film stays paused when its conversion reopens.
 - Nine new `swift test` cases cover this. Eight fail on the old code.
 - Not tried on an Apple TV or a simulator. Files played directly from S3 have
   no recovery test.
+
+## Cycle 232: end every media tool with the worker
+
+ffprobe, the intro detector's FFmpeg and the encoder check outlived a worker
+that was stopped while they ran. They now end with it. On Linux the worker
+stopped 63 ms into a probe and 65 ms into previews. The old code left ffprobe
+running in the same test.

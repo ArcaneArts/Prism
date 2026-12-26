@@ -429,6 +429,7 @@ pub async fn probe_chapters(path: &Path) -> Result<Vec<ProbedChapter>> {
     let out = Command::from(prism_core::media_tools::ffprobe()?)
         .args(["-v", "quiet", "-print_format", "json", "-show_chapters"])
         .arg(path)
+        .kill_on_drop(true)
         .output()
         .await
         .map_err(|e| PrismError::Media(format!("failed to invoke ffprobe: {e}")))?;
@@ -479,6 +480,7 @@ pub async fn decode_mono_pcm(path: &Path, start_ms: i64, duration_ms: i64) -> Re
         .args(["-map", "0:a:0", "-vn", "-ac", "1", "-ar"])
         .arg(SAMPLE_RATE.to_string())
         .args(["-f", "s16le", "-"])
+        .kill_on_drop(true)
         .output()
         .await
         .map_err(|e| PrismError::Media(format!("failed to invoke ffmpeg: {e}")))?;

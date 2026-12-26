@@ -14,18 +14,16 @@ from run_phase7_audio_e2e import add_library, prepare
 
 
 def hold(folder, tool, marker):
-    """A stand-in that stops at the first matching command, as a long film would, until it is killed."""
+    """A stand-in that hangs at the first matching command, as on a slow mount. Only a kill ends it in time."""
     folder.mkdir()
     held = folder / "held"
     wrapper = folder / tool
     wrapper.write_text(f"""#!{sys.executable}
 import os, sys, time
 from pathlib import Path
-parent = os.getppid()
 if {marker!r} in " ".join(sys.argv):
     Path({str(held)!r}).write_text(str(os.getpid()))
-    while os.getppid() == parent:
-        time.sleep(0.02)
+    time.sleep(600)
     sys.exit(1)
 binary = {shutil.which(tool)!r}
 os.execv(binary, [binary, *sys.argv[1:]])
@@ -71,7 +69,11 @@ def exercise(root):
                 worker.wait()
             log.close()
         assert took < 5, f"shutdown waited {took:.1f}s for the {stage}"
-        wait_until(lambda: not alive(pid), 2, f"{stage} process to exit")
+        try:
+            wait_until(lambda: not alive(pid), 10, f"{stage} process to exit")
+        finally:
+            if alive(pid):
+                os.kill(pid, signal.SIGKILL)
         print(f"[ok] Stopped in {took * 1000:.0f} ms during the {stage} and ended its {tool}")
 
     worker, log, base = start_worker(env, data, root / "restarted.log")

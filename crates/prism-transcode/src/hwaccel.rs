@@ -178,6 +178,7 @@ pub async fn detect_hwaccel_backends() -> Result<Vec<HwAccelBackend>> {
     let output = crate::ffmpeg::executable()?
         .arg("-hide_banner")
         .arg("-encoders")
+        .kill_on_drop(true)
         .output()
         .await
         .map_err(|_| PrismError::Transcode(crate::ffmpeg::INSTALL_HINT.into()))?;
