@@ -1,6 +1,7 @@
 pub mod activity;
 pub mod analysis;
 pub mod auth;
+mod auto_scan;
 pub mod car;
 pub mod cast;
 pub mod cloud_files;

@@ -35,6 +35,7 @@ export type UpdateAppearanceRequest = Schemas["UpdateAppearanceRequest"];
 export type SourceDto = Schemas["SourceDto"];
 export type CreateSourceRequest = Schemas["CreateSourceRequest"];
 export type UpdateSourceRequest = Schemas["UpdateSourceRequest"];
+export type SourceScanningDto = Schemas["SourceScanningDto"];
 export type ReidentifyLibraryResponse = Schemas["ReidentifyLibraryResponse"];
 export type StorageConnectionDto = Schemas["StorageConnectionDto"];
 export type CreateStorageConnectionRequest = Schemas["CreateStorageConnectionRequest"];

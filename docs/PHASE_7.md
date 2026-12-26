@@ -5351,3 +5351,17 @@ header. With an older worker the reader asks for the length another way.
 
 - `reader_session` opened an EPUB, a PDF and a comic from another origin in
   Chromium and WebKit, with and without the header.
+
+## Cycle 239: find new files automatically
+
+Nothing read the "watch" setting, so new files waited until someone pressed
+Scan. Storage is now scanned when the worker starts, once an hour, and for a
+local folder also when something in it changes. A copy counts as finished once
+its files kept their size for five seconds. Admin chooses the interval per
+storage, or scans on request only.
+
+- `auto_scan_test` found a new file, waited for a slow copy to finish, scanned
+  a returning folder and left storage alone that is set to manual, on disk and
+  on MinIO.
+- Migration 0029 turns this on for existing S3 storage, which the app always
+  saved with the setting off.

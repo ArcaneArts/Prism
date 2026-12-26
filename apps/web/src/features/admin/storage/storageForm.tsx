@@ -74,7 +74,7 @@ export async function addStorage(library: LibraryDto, draft: StorageDraft): Prom
     s3_filename_mode: "object_id",
     root_path_or_prefix: draft.root.trim(),
     access_mode: "read_write",
-    watch_enabled: draft.kind === "local_fs",
+    watch_enabled: true,
   });
   // The library's sources as the worker has them now, plus this one.
   const current = (await prismClient.getLibraries()).find((l) => l.id === library.id)?.sources ?? library.sources;

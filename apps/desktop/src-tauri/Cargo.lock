@@ -4668,6 +4668,7 @@ dependencies = [
  "hyper 1.13.0",
  "hyper-util",
  "mime_guess",
+ "notify",
  "prism-core",
  "prism-crypto",
  "prism-db",

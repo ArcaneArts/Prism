@@ -7208,6 +7208,14 @@
           "s3_filename_mode": {
             "$ref": "#/components/schemas/S3FilenameMode"
           },
+          "scan_interval_secs": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Seconds between automatic scans. Null is the default, an hour."
+          },
           "status": {
             "type": "string"
           },
@@ -7219,7 +7227,29 @@
             "format": "uuid"
           },
           "watch_enabled": {
-            "type": "boolean"
+            "type": "boolean",
+            "description": "Looks for new files by itself."
+          }
+        }
+      },
+      "SourceScanningDto": {
+        "type": "object",
+        "description": "How storage finds new files.",
+        "required": [
+          "automatic"
+        ],
+        "properties": {
+          "automatic": {
+            "type": "boolean",
+            "description": "Off, new files wait until someone presses Scan."
+          },
+          "interval_secs": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Seconds between automatic scans, from a minute to a week. Null is the default, an hour."
           }
         }
       },
@@ -8036,6 +8066,16 @@
             "type": [
               "boolean",
               "null"
+            ]
+          },
+          "scanning": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/SourceScanningDto"
+              }
             ]
           }
         }

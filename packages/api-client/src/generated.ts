@@ -2094,10 +2094,26 @@ export interface components {
             name: string;
             root_path_or_prefix: string;
             s3_filename_mode: components["schemas"]["S3FilenameMode"];
+            /**
+             * Format: int32
+             * @description Seconds between automatic scans. Null is the default, an hour.
+             */
+            scan_interval_secs?: number | null;
             status: string;
             /** Format: uuid */
             storage_connection_id?: string | null;
+            /** @description Looks for new files by itself. */
             watch_enabled: boolean;
+        };
+        /** @description How storage finds new files. */
+        SourceScanningDto: {
+            /** @description Off, new files wait until someone presses Scan. */
+            automatic: boolean;
+            /**
+             * Format: int32
+             * @description Seconds between automatic scans, from a minute to a week. Null is the default, an hour.
+             */
+            interval_secs?: number | null;
         };
         StorageConnectionDto: {
             bucket: string;
@@ -2335,6 +2351,7 @@ export interface components {
         };
         UpdateSourceRequest: {
             cloud_download_enabled?: boolean | null;
+            scanning?: null | components["schemas"]["SourceScanningDto"];
         };
         UpdateUserItemPrefsRequest: {
             audio_language?: string | null;

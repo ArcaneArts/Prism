@@ -1,8 +1,8 @@
 import { useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { Cloud, Folder, RefreshCw, Trash2 } from "lucide-react";
-import type { LibraryDto, LibraryStatsDto, SourceDto, StorageConnectionDto } from "@prism/api-client";
-import { Badge, Button, Dialog, Field, List, ListRow, Switch, errorText, toast } from "@prism/ui";
+import type { LibraryDto, LibraryStatsDto, SourceDto, SourceScanningDto, StorageConnectionDto } from "@prism/api-client";
+import { Badge, Button, Dialog, Field, List, ListRow, Select, Switch, errorText, toast } from "@prism/ui";
 import { formatBytes } from "../../../lib/format";
 import { invalidateMediaHomes, invalidateScanResults, queryKeys } from "../../../lib/queries";
 import { prismClient } from "../../../lib/store";
@@ -10,6 +10,53 @@ import { RemoveDialog, RowAction, plural } from "../shared";
 
 const CLOUD_HINT =
   "Cloud-only files (iCloud Drive and similar) are downloaded one at a time to read their tags, then removed again. Off: they are identified by name only.";
+
+const SCAN_HINT = "When Prism looks for new files here. A folder is also scanned as soon as something in it changes.";
+const MANUAL = "manual";
+const AUTOMATIC = "automatic";
+const SCAN_INTERVALS = [
+  { seconds: 15 * 60, label: "Scans every 15 minutes" },
+  { seconds: 6 * 3600, label: "Scans every 6 hours" },
+  { seconds: 24 * 3600, label: "Scans every day" },
+];
+
+function scanChoice(source: SourceDto): string {
+  if (!source.watch_enabled) return MANUAL;
+  return source.scan_interval_secs ? String(source.scan_interval_secs) : AUTOMATIC;
+}
+
+function scanningFor(choice: string): SourceScanningDto {
+  if (choice === MANUAL) return { automatic: false };
+  return { automatic: true, interval_secs: choice === AUTOMATIC ? null : Number(choice) };
+}
+
+function ScanSelect({ source, onChange }: { source: SourceDto; onChange: (scanning: SourceScanningDto) => void }) {
+  const value = scanChoice(source);
+  const seconds = Number(value);
+  // The API takes any interval.
+  const other = seconds > 0 && !SCAN_INTERVALS.some((entry) => entry.seconds === seconds);
+  return (
+    <Select
+      compact
+      quiet
+      className="w-44"
+      aria-label={`When to scan ${source.name}`}
+      title={SCAN_HINT}
+      value={value}
+      onChange={(event) => onChange(scanningFor(event.target.value))}
+      data-testid={`source-scan-select-${source.name}`}
+    >
+      <option value={AUTOMATIC}>Scans by itself</option>
+      {SCAN_INTERVALS.map((entry) => (
+        <option key={entry.seconds} value={entry.seconds}>
+          {entry.label}
+        </option>
+      ))}
+      {other && <option value={value}>{`Scans every ${plural(Math.round(seconds / 60), "minute")}`}</option>}
+      <option value={MANUAL}>Scans only on request</option>
+    </Select>
+  );
+}
 
 interface CorsResult {
   name: string;
@@ -50,11 +97,11 @@ export function StorageList({
       qc.invalidateQueries({ queryKey: queryKeys.admin.libraryStats() }),
     ]);
 
-  async function setCloudDownloads(s: SourceDto, enabled: boolean) {
-    // Optimistic, so the switch follows the click right away.
-    qc.setQueryData<SourceDto[]>(queryKeys.admin.sources(), (prev) => prev?.map((x) => (x.id === s.id ? { ...x, cloud_download_enabled: enabled } : x)));
+  async function change(s: SourceDto, shown: Partial<SourceDto>, request: Parameters<typeof prismClient.updateSource>[1]) {
+    // Optimistic, so the control follows the click right away.
+    qc.setQueryData<SourceDto[]>(queryKeys.admin.sources(), (prev) => prev?.map((x) => (x.id === s.id ? { ...x, ...shown } : x)));
     try {
-      await prismClient.updateSource(s.id, { cloud_download_enabled: enabled });
+      await prismClient.updateSource(s.id, request);
     } catch (err) {
       toast(errorText(err), "error");
     }
@@ -104,13 +151,22 @@ export function StorageList({
               data-testid={`source-row-${s.name}`}
               trailing={
                 <>
+                  <ScanSelect
+                    source={s}
+                    onChange={(scanning) =>
+                      void change(s, { watch_enabled: scanning.automatic, scan_interval_secs: scanning.interval_secs }, { scanning })
+                    }
+                  />
                   {s.driver_kind === "local_fs" && (
                     <Switch
                       label="Download cloud files"
                       title={CLOUD_HINT}
                       className="text-xs text-muted-foreground"
                       checked={s.cloud_download_enabled ?? true}
-                      onChange={(e) => void setCloudDownloads(s, e.target.checked)}
+                      onChange={(e) => {
+                        const enabled = { cloud_download_enabled: e.target.checked };
+                        void change(s, enabled, enabled);
+                      }}
                       data-testid={`source-cloud-toggle-${s.name}`}
                     />
                   )}

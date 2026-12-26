@@ -23,6 +23,24 @@ pub async fn update_source(
     Json(req): Json<UpdateSourceRequest>,
 ) -> AppResult<Json<SourceDto>> {
     let pool = state.db.pool();
+    if let Some(scanning) = req.scanning {
+        if scanning
+            .interval_secs
+            .is_some_and(|secs| !(60..=7 * 86_400).contains(&secs))
+        {
+            return Err(PrismError::BadRequest(
+                "Choose between one minute and seven days for automatic scans.".into(),
+            )
+            .into());
+        }
+        storage_repo::set_source_scanning(
+            pool,
+            source_id,
+            scanning.automatic,
+            scanning.interval_secs,
+        )
+        .await?;
+    }
     let row = match req.cloud_download_enabled {
         Some(enabled) => storage_repo::set_source_cloud_download(pool, source_id, enabled).await?,
         None => storage_repo::get_source(pool, source_id).await?,

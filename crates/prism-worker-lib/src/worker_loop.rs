@@ -41,6 +41,7 @@ pub fn spawn_job_worker(
         info!(workers, "background job queue started");
         let mut lanes = vec![
             tokio::spawn(schedule_upload_cleanup(state.clone(), shutdown_rx.clone())),
+            tokio::spawn(crate::auto_scan::run(state.clone(), shutdown_rx.clone())),
             tokio::spawn(run_lane(
                 state.clone(),
                 shutdown_rx.clone(),
@@ -151,7 +152,7 @@ async fn run_lane(
     }
 }
 
-async fn wait_for_shutdown(rx: &mut watch::Receiver<bool>) {
+pub(crate) async fn wait_for_shutdown(rx: &mut watch::Receiver<bool>) {
     loop {
         if *rx.borrow() {
             return;
@@ -290,7 +291,14 @@ async fn execute_job(state: &WorkerState, job: &jobs_repo::JobRow) -> prism_core
         "scan_source" => {
             if let Some(id_str) = job.payload.get("source_id").and_then(|v| v.as_str()) {
                 if let Ok(source_id) = Uuid::parse_str(id_str) {
-                    let _ = scanner::scan_source(state, source_id).await?;
+                    let automatic = job.payload.get("automatic").and_then(|v| v.as_bool());
+                    match scanner::scan_source(state, source_id).await {
+                        // The storage says so in Admin. It is scanned again once it is back.
+                        Err(PrismError::Storage(_)) if automatic == Some(true) => {}
+                        report => {
+                            report?;
+                        }
+                    }
                 }
             }
             Ok(())

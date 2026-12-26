@@ -67,6 +67,7 @@ pub fn source_row_to_dto(s: &storage_repo::SourceRow) -> SourceDto {
         canonical_locator: s.canonical_locator.clone(),
         access_mode: parse_access_mode(&s.access_mode),
         watch_enabled: s.watch_enabled,
+        scan_interval_secs: s.scan_interval_secs,
         status: s.status.clone(),
         last_error: s.last_error.clone(),
         last_scanned_at: s.last_scanned_at,
@@ -228,9 +229,7 @@ pub async fn create_source(
         DriverKind::LocalFs => false,
     };
     let s3_filename_mode = req.s3_filename_mode.unwrap_or(S3FilenameMode::ObjectId);
-    let watch_enabled = req
-        .watch_enabled
-        .unwrap_or(matches!(req.driver_kind, DriverKind::LocalFs));
+    let watch_enabled = req.watch_enabled.unwrap_or(true);
 
     let row = storage_repo::create_source(
         state.db.pool(),

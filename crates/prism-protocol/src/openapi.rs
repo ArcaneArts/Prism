@@ -54,6 +54,7 @@ use crate::watch_party::*;
         SourceDto,
         CreateSourceRequest,
         UpdateSourceRequest,
+        SourceScanningDto,
         BrowseSourceRequest,
         BrowseEntryDto,
         BrowseSourceResponse,

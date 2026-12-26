@@ -268,7 +268,10 @@ pub struct SourceDto {
     pub root_path_or_prefix: String,
     pub canonical_locator: String,
     pub access_mode: AccessMode,
+    /// Looks for new files by itself.
     pub watch_enabled: bool,
+    /// Seconds between automatic scans. Null is the default, an hour.
+    pub scan_interval_secs: Option<i32>,
     pub status: String,
     pub last_error: Option<String>,
     pub last_scanned_at: Option<DateTime<Utc>>,
@@ -282,6 +285,18 @@ pub struct SourceDto {
 pub struct UpdateSourceRequest {
     #[serde(default)]
     pub cloud_download_enabled: Option<bool>,
+    #[serde(default)]
+    pub scanning: Option<SourceScanningDto>,
+}
+
+/// How storage finds new files.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct SourceScanningDto {
+    /// Off, new files wait until someone presses Scan.
+    pub automatic: bool,
+    /// Seconds between automatic scans, from a minute to a week. Null is the default, an hour.
+    #[serde(default)]
+    pub interval_secs: Option<i32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]

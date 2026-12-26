@@ -17,6 +17,7 @@ http.workspace = true
 hyper.workspace = true
 hyper-util.workspace = true
 mime_guess.workspace = true
+notify = "8.2"
 prism-core.workspace = true
 prism-crypto.workspace = true
 prism-db.workspace = true

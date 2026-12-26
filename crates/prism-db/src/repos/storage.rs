@@ -243,6 +243,56 @@ pub async fn set_source_cloud_download(
     get_source(pool, id).await
 }
 
+/// Storage that looks for new files by itself, and how often it does.
+#[derive(sqlx::FromRow)]
+pub struct AutomaticSource {
+    pub id: Uuid,
+    pub is_local: bool,
+    pub root: String,
+    interval_secs: i32,
+}
+
+impl AutomaticSource {
+    pub fn interval(&self) -> chrono::Duration {
+        chrono::Duration::seconds(self.interval_secs.max(1).into())
+    }
+}
+
+/// An hour, unless Admin says otherwise.
+pub const DEFAULT_SCAN_INTERVAL_SECS: i32 = 3600;
+
+pub async fn list_automatic_sources(pool: &PgPool) -> Result<Vec<AutomaticSource>> {
+    sqlx::query_as(
+        "SELECT id, driver_kind = 'local_fs' AS is_local, root_path_or_prefix AS root,
+                COALESCE(scan_interval_secs, $1) AS interval_secs
+         FROM sources s
+         WHERE watch_enabled AND EXISTS (SELECT 1 FROM library_sources WHERE source_id = s.id)
+         ORDER BY created_at, id",
+    )
+    .bind(DEFAULT_SCAN_INTERVAL_SECS)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| PrismError::Database(format!("list_automatic_sources failed: {e}")))
+}
+
+/// Whether the storage looks for new files by itself, and every how many seconds. An interval of
+/// `None` is the default one. False when there is no such source.
+pub async fn set_source_scanning(
+    pool: &PgPool,
+    id: Uuid,
+    automatic: bool,
+    interval_secs: Option<i32>,
+) -> Result<bool> {
+    sqlx::query("UPDATE sources SET watch_enabled = $2, scan_interval_secs = $3 WHERE id = $1")
+        .bind(id)
+        .bind(automatic)
+        .bind(interval_secs)
+        .execute(pool)
+        .await
+        .map(|result| result.rows_affected() > 0)
+        .map_err(|e| PrismError::Database(format!("set_source_scanning failed: {e}")))
+}
+
 /// Whether the source holding `source_object_id` may download its cloud-only files (true when
 /// the object is unknown, so nothing is skipped by mistake).
 pub async fn cloud_download_allowed_for_object(
