@@ -80,6 +80,43 @@ export interface NativeOfflineSync {
   runNow(onProgress?: (p: { title: string; index: number; total: number }) => void): Promise<NativeOfflineSyncReport>;
 }
 
+/** Whose uploads these are. Only the main profile uploads. */
+export interface UploadOwner {
+  baseUrl: string;
+  userId: string;
+}
+
+export interface NativeUpload {
+  uploadId: string;
+  name: string;
+  sizeBytes: number;
+  sentBytes: number;
+  totalBytes: number;
+  finished: boolean;
+  /** Why it was refused. It stays until it is retried or removed. */
+  refusal: string | null;
+  /** Waits for a connection, and goes on by itself. */
+  waiting: boolean;
+}
+
+/** Phone shells: uploads that go on while the app is in the background, and after it was closed. */
+export interface NativeUploads {
+  /** Hands over a file whose upload the worker has reserved. Throws if the app can't take it. */
+  send(owner: UploadOwner, file: Blob, upload: {
+    uploadId: string;
+    name: string;
+    partBytes: number;
+    directS3: boolean;
+    encryption: S3DecryptionParamsDto | null;
+  }): Promise<void>;
+  /** What this login handed over, until it is removed. */
+  list(owner: UploadOwner): Promise<NativeUpload[]>;
+  watch(listener: (upload: NativeUpload) => void): () => void;
+  retry(uploadId: string): Promise<void>;
+  /** Forgets the upload and its file. The session on the worker stays. */
+  remove(uploadId: string): Promise<void>;
+}
+
 export interface PlatformAdapter {
   readonly runtime: "web" | "desktop" | "mobile";
   getSecret(key: string): Promise<string | null>;
@@ -117,6 +154,7 @@ export interface PlatformAdapter {
   mpv?: NativeMpvBridge;
   /** Phone shells: the native offline sync that also runs in the background (WorkManager / BGTaskScheduler). */
   offlineSync?: NativeOfflineSync;
+  uploads?: NativeUploads;
   /**
    * Called on sign-out and on a switch to another server: wipes decrypted offline caches, cached
    * file keys, and secure tokens unless `keepSecrets`.

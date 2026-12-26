@@ -1,4 +1,4 @@
-import type { PlatformAdapter } from "@prism/player";
+import type { NativeUploads, PlatformAdapter, UploadOwner } from "@prism/player";
 import type { CarQueueItem, CarSessionOptions, PrismNativePlugin, RemoteCommandEvent } from "./definitions";
 
 /** Secrets are namespaced so `secureClear` on logout only touches Prism-owned entries. */
@@ -55,6 +55,7 @@ export function createMobilePlatformAdapter(
         }
       },
     },
+    uploads: uploads(plugin),
     async getSecret(key) {
       const { value } = await plugin.secureGet({ key: SECRET_PREFIX + key });
       return value;
@@ -95,6 +96,37 @@ export function createMobilePlatformAdapter(
         spokenWord: extras?.spokenWord ?? false,
       });
     },
+  };
+}
+
+function uploads(plugin: PrismNativePlugin): NativeUploads {
+  /** The app sends with its own session. It has none until this login's was linked. */
+  const linkedKey = async (owner: UploadOwner) => {
+    const { linkKey } = await plugin.getCarLink();
+    return linkKey === carLinkKey({ ...owner, profileId: null }) ? linkKey : null;
+  };
+  return {
+    async send(owner, file, { encryption, ...upload }) {
+      const linkKey = await linkedKey(owner);
+      if (!linkKey) throw new Error("The app isn't signed in for uploads yet");
+      const { url } = await plugin.prepareUpload({
+        ...upload, linkKey, baseUrl: owner.baseUrl, sizeBytes: file.size,
+        ...(encryption && { sealing: { key: encryption.file_key_b64, salt: encryption.file_salt_b64, chunkSize: encryption.chunk_size_bytes } }),
+      });
+      const response = await fetch(url, { method: "PUT", body: file });
+      if (!response.ok) throw new Error(await response.text());
+    },
+    async list(owner) {
+      const linkKey = await linkedKey(owner);
+      const { uploads: handed } = await plugin.listUploads();
+      return handed.filter((upload) => upload.linkKey === linkKey);
+    },
+    watch(listener) {
+      const handle = plugin.addListener("uploadChanged", listener);
+      return () => void handle.then((active) => active.remove());
+    },
+    retry: (uploadId) => plugin.retryUpload({ uploadId }),
+    remove: (uploadId) => plugin.removeUpload({ uploadId }),
   };
 }
 
@@ -223,7 +255,8 @@ function mobileSessions(plugin: PrismNativePlugin) {
       return write(async () => {
         const results = await Promise.allSettled([
           plugin.clearNowPlaying(), plugin.clearCarSession(), plugin.wipeOfflineVault(),
-          ...(keepSecrets ? [] : [plugin.secureClear()]),
+          // Uploads of the other logins wait for them.
+          ...(keepSecrets ? [] : [plugin.secureClear(), plugin.clearUploads()]),
         ]);
         const failure = results.find((result) => result.status === "rejected");
         if (failure) throw failure.reason;

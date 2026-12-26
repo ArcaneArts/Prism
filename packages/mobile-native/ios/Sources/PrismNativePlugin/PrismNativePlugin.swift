@@ -31,23 +31,19 @@ public class PrismNativePlugin: CAPPlugin, CAPBridgedPlugin {
         CAPPluginMethod(name: "clearCarSession", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "getCarLink", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "setCarCredentials", returnType: CAPPluginReturnPromise),
-        CAPPluginMethod(name: "enqueueBackgroundUpload", returnType: CAPPluginReturnPromise),
-        CAPPluginMethod(name: "getBackgroundUpload", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "prepareUpload", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "listUploads", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "retryUpload", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "removeUpload", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "clearUploads", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "showRoutePicker", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "getAudioRoute", returnType: CAPPluginReturnPromise),
     ]
-
-    /// Set from `AppDelegate.application(_:handleEventsForBackgroundURLSession:completionHandler:)`.
-    public static var backgroundSessionCompletionHandler: (() -> Void)? {
-        get { BackgroundUploadManager.backgroundSessionCompletionHandler }
-        set { BackgroundUploadManager.backgroundSessionCompletionHandler = newValue }
-    }
 
     private var vault: OfflineVault!
     private var loopback: LoopbackDecryptServer!
     private let keychain = KeychainStore()
     private var audio: BackgroundAudioManager!
-    private var uploads: BackgroundUploadManager!
     private var routes: AudioRouteManager!
 
     override public func load() {
@@ -62,8 +58,8 @@ public class PrismNativePlugin: CAPPlugin, CAPBridgedPlugin {
             if let position { data["positionMs"] = position }
             self?.notifyListeners("remoteCommand", data: data)
         }
-        uploads = BackgroundUploadManager { [weak self] status in
-            self?.notifyListeners("backgroundUpload", data: status.json)
+        PrismUploads.observe { [weak self] upload, waiting in
+            self?.notifyListeners("uploadChanged", data: Self.json(upload, waiting: waiting))
         }
         routes = AudioRouteManager { [weak self] summary in
             self?.notifyListeners("audioRouteChanged", data: summary.json)
@@ -364,28 +360,67 @@ public class PrismNativePlugin: CAPPlugin, CAPBridgedPlugin {
 
     // MARK: - Background uploads
 
-    @objc func enqueueBackgroundUpload(_ call: CAPPluginCall) {
-        guard let urlString = call.getString("url"), let url = URL(string: urlString),
-              let filePath = call.getString("filePath")
-        else { return call.reject("url and filePath are required", "INVALID_ARGUMENT") }
-        let fileURL = filePath.hasPrefix("file://") ? (URL(string: filePath) ?? URL(fileURLWithPath: filePath))
-            : URL(fileURLWithPath: filePath)
-        var headers: [String: String] = [:]
-        for (k, v) in call.getObject("headers") ?? [:] {
-            if let s = v as? String { headers[k] = s }
-        }
-        do {
-            let id = try uploads.enqueue(url: url, method: call.getString("method") ?? "PUT", headers: headers, fileURL: fileURL)
-            call.resolve(["id": id])
-        } catch {
-            call.reject("Failed to enqueue upload: \(error)", "UPLOAD_ENQUEUE", error)
+    /// Returns the address the page sends the file to. Once it is here, the app uploads it.
+    @objc func prepareUpload(_ call: CAPPluginCall) {
+        guard let id = call.getString("uploadId"), let base = call.getString("baseUrl").flatMap(URL.init(string:)),
+              let linkKey = call.getString("linkKey"), let name = call.getString("name"),
+              let size = call.getDouble("sizeBytes"), let part = call.getDouble("partBytes"), size >= 0, part >= 1
+        else { return call.reject("The upload is incomplete", "INVALID_ARGUMENT") }
+        Task {
+            do {
+                let sealing = call.getObject("sealing").flatMap { raw -> OutgoingUpload.Sealing? in
+                    guard let key = raw["key"] as? String, let salt = raw["salt"] as? String,
+                          let chunk = (raw["chunkSize"] as? NSNumber)?.uint32Value else { return nil }
+                    return .init(key: key, salt: salt, chunkSize: chunk)
+                }
+                let upload = try OutgoingUpload(
+                    uploadId: id, baseURL: base, linkKey: linkKey, name: name, size: UInt64(size), partBytes: UInt64(part),
+                    directS3: call.getBool("directS3") ?? false, sealing: sealing)
+                try await loopback.start()
+                let url = try loopback.receive(into: PrismUploads.outbox.incoming(upload), size: upload.size) {
+                    try PrismUploads.outbox.add(upload)
+                    PrismUploads.start(upload)
+                }
+                call.resolve(["url": url.absoluteString])
+            } catch {
+                call.reject("Couldn't take the file: \(error)", "UPLOAD_PREPARE", error)
+            }
         }
     }
 
-    @objc func getBackgroundUpload(_ call: CAPPluginCall) {
-        guard let id = call.getString("id") else { return call.reject("id is required", "INVALID_ARGUMENT") }
-        guard let status = uploads.status(id) else { return call.reject("unknown upload \(id)", "NOT_FOUND") }
-        call.resolve(status.json)
+    @objc func listUploads(_ call: CAPPluginCall) {
+        call.resolve(["uploads": PrismUploads.outbox.list().map { Self.json($0, waiting: false) }])
+    }
+
+    @objc func retryUpload(_ call: CAPPluginCall) {
+        guard let id = call.getString("uploadId") else { return call.reject("uploadId is required", "INVALID_ARGUMENT") }
+        do {
+            try PrismUploads.outbox.retry(id)
+            PrismUploads.wake()
+            call.resolve()
+        } catch {
+            call.reject("Couldn't retry the upload: \(error)", "UPLOAD_RETRY", error)
+        }
+    }
+
+    /// Forgets an upload and its file. The page cancels it with the worker.
+    @objc func removeUpload(_ call: CAPPluginCall) {
+        guard let id = call.getString("uploadId") else { return call.reject("uploadId is required", "INVALID_ARGUMENT") }
+        PrismUploads.outbox.remove(id)
+        call.resolve()
+    }
+
+    @objc func clearUploads(_ call: CAPPluginCall) {
+        PrismUploads.outbox.wipe()
+        call.resolve()
+    }
+
+    private static func json(_ upload: OutgoingUpload, waiting: Bool) -> [String: Any] {
+        [
+            "uploadId": upload.uploadId, "linkKey": upload.linkKey, "name": upload.name, "sizeBytes": upload.size,
+            "sentBytes": upload.sent, "totalBytes": upload.total, "finished": upload.finished,
+            "refusal": upload.refusal ?? NSNull(), "waiting": waiting,
+        ]
     }
 
     // MARK: - Helpers

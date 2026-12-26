@@ -69,6 +69,9 @@ function recordingPlugin(): {
       record("wipeOfflineVault");
       return { removedFiles: 2 };
     },
+    async clearUploads() {
+      record("clearUploads");
+    },
     async showRoutePicker() {
       record("showRoutePicker");
     },
@@ -214,11 +217,12 @@ describe("createMobilePlatformAdapter", () => {
     const adapter = createMobilePlatformAdapter(plugin);
     await adapter.setSecret("access_token", "a");
     await adapter.onLogout!();
-    expect(calls.map((c) => c.method).slice(-4)).toEqual([
+    expect(calls.map((c) => c.method).slice(-5)).toEqual([
       "clearNowPlaying",
       "clearCarSession",
       "wipeOfflineVault",
       "secureClear",
+      "clearUploads",
     ]);
     expect(secrets.size).toBe(0);
   });
@@ -241,6 +245,33 @@ describe("createMobilePlatformAdapter", () => {
     await expect(adapter.onLogout!()).rejects.toThrow();
     expect(calls.map((call) => call.method)).toContain("wipeOfflineVault");
     expect(secrets.size).toBe(0);
+  });
+
+  it("hands a file to the app under the session that will send it", async () => {
+    const { plugin } = recordingPlugin();
+    let linkKey: string | null = "http://worker|ana|main";
+    const prepared = vi.fn(async (_upload: unknown) => ({ url: "http://127.0.0.1:41234/upload/tok" }));
+    Object.assign(plugin, {
+      getCarLink: async () => ({ linkKey }), prepareUpload: prepared,
+      listUploads: async () => ({ uploads: [{ uploadId: "a", linkKey }, { uploadId: "b", linkKey: "http://worker|bo|main" }] }),
+    });
+    const put = vi.fn<typeof fetch>(async () => new Response(null, { status: 204 }));
+    vi.stubGlobal("fetch", put);
+    const { uploads } = createMobilePlatformAdapter(plugin);
+    const owner = { baseUrl: "http://worker", userId: "ana" };
+    const file = new Blob(["film"]);
+    const upload = { uploadId: "a", name: "Film.mkv", partBytes: 5, directS3: true, encryption: null };
+    await uploads!.send(owner, file, upload);
+    expect(prepared).toHaveBeenCalledExactlyOnceWith({
+      uploadId: "a", name: "Film.mkv", partBytes: 5, directS3: true, linkKey, baseUrl: "http://worker", sizeBytes: 4,
+    });
+    expect(put).toHaveBeenCalledExactlyOnceWith("http://127.0.0.1:41234/upload/tok", { method: "PUT", body: file });
+    expect((await uploads!.list(owner)).map(({ uploadId }) => uploadId)).toEqual(["a"]);
+    put.mockResolvedValueOnce(new Response("couldn't keep the file", { status: 507 }));
+    await expect(uploads!.send(owner, file, upload)).rejects.toThrow("couldn't keep the file");
+    linkKey = null;
+    await expect(uploads!.send(owner, file, upload)).rejects.toThrow("isn't signed in");
+    vi.unstubAllGlobals();
   });
 
   it("removes a single decrypted offline copy by source object id", async () => {

@@ -18,7 +18,7 @@ export function UploadRow({
   onAllow: (allow: boolean) => void;
   onRemove: () => void;
 }) {
-  const name = item.file.name;
+  const { name } = item;
   const { state } = item;
   return (
     <ListRow
@@ -32,7 +32,7 @@ export function UploadRow({
       detail={
         <>
           <span className="whitespace-normal [overflow-wrap:anywhere]">
-            {item.relativePath} · {formatBytes(item.file.size)}
+            {item.relativePath} · {formatBytes(item.size)}
           </span>
           {"message" in state && (
             <span role="alert" className="block whitespace-normal break-words text-warn">

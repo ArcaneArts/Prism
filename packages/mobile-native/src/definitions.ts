@@ -1,6 +1,6 @@
 import type { PluginListenerHandle } from "@capacitor/core";
 import type { S3DecryptionParamsDto } from "@prism/api-client";
-import type { NativeOfflineSyncReport, NativeOfflineSyncStatus, NativeVaultEntry } from "@prism/player";
+import type { NativeOfflineSyncReport, NativeOfflineSyncStatus, NativeUpload, NativeVaultEntry } from "@prism/player";
 
 /** Commands delivered from the lock screen, notification shade, headset, or CarPlay/Android Auto. */
 export type RemoteCommandAction =
@@ -79,22 +79,20 @@ export interface AudioRoute {
   external: boolean;
 }
 
-export interface BackgroundUploadRequest {
-  /** Presigned PUT URL or worker upload URL. */
-  url: string;
-  method?: "PUT" | "POST";
-  headers?: Record<string, string>;
-  /** Absolute file path on device. */
-  filePath: string;
+export interface UploadHandover {
+  uploadId: string;
+  baseUrl: string;
+  /** The session that sends it, as `getCarLink` names it. */
+  linkKey: string;
+  name: string;
+  sizeBytes: number;
+  partBytes: number;
+  directS3: boolean;
+  sealing?: { key: string; salt: string; chunkSize: number };
 }
 
-export interface BackgroundUploadStatus {
-  id: string;
-  state: "queued" | "running" | "succeeded" | "failed";
-  bytesSent: number;
-  totalBytes: number;
-  httpStatus?: number | null;
-  error?: string | null;
+export interface HandedUpload extends NativeUpload {
+  linkKey: string;
 }
 
 export interface OfflineSyncOptions {
@@ -165,8 +163,12 @@ export interface PrismNativePlugin {
   /** iOS only: the current audio output. */
   getAudioRoute(): Promise<AudioRoute>;
 
-  enqueueBackgroundUpload(options: BackgroundUploadRequest): Promise<{ id: string }>;
-  getBackgroundUpload(options: { id: string }): Promise<BackgroundUploadStatus>;
+  /** Returns an address that takes the file in one `PUT`. The app uploads it from then on. */
+  prepareUpload(options: UploadHandover): Promise<{ url: string }>;
+  listUploads(): Promise<{ uploads: HandedUpload[] }>;
+  retryUpload(options: { uploadId: string }): Promise<void>;
+  removeUpload(options: { uploadId: string }): Promise<void>;
+  clearUploads(): Promise<void>;
 
   addListener(
     eventName: "remoteCommand",
@@ -178,8 +180,8 @@ export interface PrismNativePlugin {
   ): Promise<PluginListenerHandle>;
   addListener(eventName: "audioRouteChanged", listener: (event: AudioRoute) => void): Promise<PluginListenerHandle>;
   addListener(
-    eventName: "backgroundUpload",
-    listener: (event: BackgroundUploadStatus) => void
+    eventName: "uploadChanged",
+    listener: (event: HandedUpload) => void
   ): Promise<PluginListenerHandle>;
   removeAllListeners(): Promise<void>;
 }

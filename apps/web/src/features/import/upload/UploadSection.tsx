@@ -210,9 +210,9 @@ export function UploadSection() {
 
       {resolving && (
         <IdentifyDialog
-          filename={resolving.file.name}
-          initialKind={inferIdentifyKind(resolving.file.name)}
-          initialQuery={queryFromFilename(resolving.file.name)}
+          filename={resolving.name}
+          initialKind={inferIdentifyKind(resolving.name)}
+          initialQuery={queryFromFilename(resolving.name)}
           onSelect={(cand) => {
             q.identify(resolving.id, cand);
             setResolving(null);

@@ -1,12 +1,17 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PrismApiError, type UploadSessionResponse, type UploadTargetDto } from "@prism/api-client";
+import type { NativeUpload, NativeUploads } from "@prism/player";
 import { prismClient } from "../../../lib/store";
 import type { Pause } from "./filePool";
-import { uploadFile, type TransferState } from "./uploadFile";
+import { findHandedOver } from "./nativeUploads";
+import { followUpload, uploadFile, type TransferState } from "./uploadFile";
 
-vi.mock("../../../lib/store", () => ({ prismClient: {
-  createUpload: vi.fn(), presignUploadPart: vi.fn(), patchUploadChunk: vi.fn(), completeUpload: vi.fn(), cancelUpload: vi.fn(),
-} }));
+vi.mock("../../../lib/store", () => ({
+  prismClient: {
+    createUpload: vi.fn(), presignUploadPart: vi.fn(), patchUploadChunk: vi.fn(), completeUpload: vi.fn(), cancelUpload: vi.fn(),
+  },
+  useAuthStore: { getState: () => ({ serverUrl: "http://worker", user: { id: "ana" } }) },
+}));
 
 const target: UploadTargetDto = {
   name: "Raw", source_id: "source", library_id: "library", driver_kind: "s3", encrypt_s3: false,
@@ -276,5 +281,103 @@ describe("when the connection comes and goes", () => {
     await expect(uploadFile(transfer)).resolves.toBe("video (2).mp4");
     expect(prismClient.cancelUpload).toHaveBeenCalledTimes(1);
     expect(prismClient.completeUpload).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("in the phone app", () => {
+  /** Stands in for the native outbox. */
+  function phone() {
+    const held = new Map<string, NativeUpload>();
+    const listeners = new Set<(upload: NativeUpload) => void>();
+    const change = (uploadId: string, next: Partial<NativeUpload>) => {
+      const upload = { ...held.get(uploadId)!, ...next };
+      held.set(uploadId, upload);
+      listeners.forEach((listener) => listener(upload));
+    };
+    const uploads = {
+      send: vi.fn<NativeUploads["send"]>(async (_owner, file, { uploadId, name }) => {
+        held.set(uploadId, {
+          uploadId, name, sizeBytes: file.size, sentBytes: 0, totalBytes: 100, finished: false, refusal: null, waiting: false,
+        });
+      }),
+      list: vi.fn<NativeUploads["list"]>(async () => [...held.values()]),
+      watch: (listener: (upload: NativeUpload) => void) => {
+        listeners.add(listener);
+        return () => { listeners.delete(listener); };
+      },
+      retry: vi.fn(async (uploadId: string) => change(uploadId, { refusal: null })),
+      remove: vi.fn(async (uploadId: string) => { held.delete(uploadId); }),
+    } satisfies NativeUploads;
+    Object.assign(window, { __PRISM_PLATFORM__: { uploads } });
+    return { uploads, held, listeners, change };
+  }
+
+  it("hands the file over, shows its progress and never sends a part itself", async () => {
+    const transfer = directUpload(11);
+    const { uploads, held, listeners, change } = phone();
+    const saved = uploadFile(transfer);
+    await vi.waitFor(() => expect(transfer.report).toHaveBeenLastCalledWith(expect.objectContaining({ progressPct: 5 })));
+    await vi.waitFor(() => expect(listeners.size).toBe(1));
+    expect(uploads.send.mock.calls[0]?.[0]).toEqual({ baseUrl: "http://worker", userId: "ana" });
+    expect(uploads.send.mock.calls[0]?.[2]).toEqual({
+      uploadId: "session", name: "video.mp4", partBytes: 4, directS3: true, encryption: null,
+    });
+    expect(paused).toHaveBeenCalledOnce();
+    change("session", { sentBytes: 50 });
+    expect(transfer.report).toHaveBeenLastCalledWith(expect.objectContaining({ status: "uploading", progressPct: 48 }));
+    change("session", { waiting: true });
+    expect(transfer.report).toHaveBeenLastCalledWith(expect.objectContaining({ status: "waiting" }));
+    change("session", { waiting: false, refusal: "The destination is full." });
+    const refused = transfer.report.mock.lastCall?.[0];
+    if (refused?.status !== "error") throw new Error("expected a refusal");
+    expect(refused.message).toBe("The destination is full.");
+    refused.retry();
+    expect(uploads.retry).toHaveBeenCalledExactlyOnceWith("session");
+    change("session", { sentBytes: 100, finished: true });
+    await expect(saved).resolves.toBe("video (2).mp4");
+    expect(held.size + listeners.size).toBe(0);
+    expect(prismClient.presignUploadPart).not.toHaveBeenCalled();
+    expect(prismClient.completeUpload).not.toHaveBeenCalled();
+  });
+
+  it("sends the file from the page if the app can't take it", async () => {
+    const transfer = directUpload(4);
+    const { uploads } = phone();
+    uploads.send.mockRejectedValue(new Error("no space"));
+    vi.stubGlobal("fetch", async () => new Response(null, { headers: { ETag: '"one"' } }));
+    await expect(uploadFile(transfer)).resolves.toBe("video (2).mp4");
+    expect(prismClient.completeUpload).toHaveBeenCalledOnce();
+  });
+
+  it("cancels in the app and with the worker", async () => {
+    const transfer = directUpload(4);
+    const { held, listeners } = phone();
+    const saved = uploadFile(transfer);
+    await vi.waitFor(() => expect(listeners.size).toBe(1));
+    await vi.waitFor(() => expect(transfer.report.mock.lastCall?.[0]).toHaveProperty("cancel"));
+    const state = transfer.report.mock.lastCall?.[0];
+    if (!state || !("cancel" in state)) throw new Error("expected a cancel button");
+    state.cancel();
+    await expect(saved).resolves.toBeNull();
+    expect(held.size).toBe(0);
+    expect(prismClient.cancelUpload).toHaveBeenCalledExactlyOnceWith("session", transfer.signal);
+  });
+
+  it("finds what it handed over once the app is opened again", async () => {
+    const { held, change } = phone();
+    held.set("old", {
+      uploadId: "old", name: "Trip.mp4", sizeBytes: 9, sentBytes: 40, totalBytes: 100, finished: false, refusal: null, waiting: false,
+    });
+    const found = vi.fn<(upload: NativeUpload) => void>();
+    const stop = findHandedOver(found);
+    await vi.waitFor(() => expect(found).toHaveBeenCalledOnce());
+    const report = vi.fn<(state: TransferState) => void>();
+    const saved = followUpload({ signal: new AbortController().signal, pause, report }, "old");
+    await vi.waitFor(() => expect(report).toHaveBeenLastCalledWith(expect.objectContaining({ progressPct: 39 })));
+    change("old", { finished: true });
+    await expect(saved).resolves.toBe(true);
+    expect(held.size).toBe(0);
+    expect(found).toHaveBeenCalledOnce();
+    stop();
   });
 });

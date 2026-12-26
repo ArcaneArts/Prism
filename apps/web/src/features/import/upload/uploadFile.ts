@@ -3,6 +3,7 @@ import { encryptFilePartsWebCrypto } from "@prism/player";
 import { randomId } from "../../../lib/ids";
 import { prismClient } from "../../../lib/store";
 import type { Pause } from "./filePool";
+import { follow, handOver, retryNative } from "./nativeUploads";
 import { retryPolicy, waitToRetry } from "./reconnect";
 
 function* rawParts(file: File, partSize: number, direct: boolean) {
@@ -22,14 +23,17 @@ export type TransferState =
   | { status: "finishing" | "cancelling" }
   | { status: "error"; stage: Failure; message: string; retry: () => void; decline: () => void };
 
-interface Transfer {
+interface Row {
+  signal: AbortSignal;
+  pause: Pause;
+  report: (state: TransferState) => void;
+}
+
+interface Transfer extends Row {
   file: File;
   relativePath: string;
   match: IdentifyCandidateDto | null;
   target: UploadTargetDto;
-  signal: AbortSignal;
-  pause: Pause;
-  report: (state: TransferState) => void;
 }
 
 function reserve({ file, relativePath, match, target, signal }: Transfer, uploadId: string) {
@@ -76,7 +80,7 @@ interface Step {
 }
 
 /** Asks what to do about a refusal. The file's slot is free for another file until the user retries. */
-async function offerRetry({ signal, pause, report }: Transfer, { stage, stop, show }: Step, error: unknown) {
+async function offerRetry({ signal, pause, report }: Row, { stage, stop, show }: Step, error: unknown) {
   signal.throwIfAborted();
   const decision = new Promise<boolean>((resolve, reject) => {
     const end = () => reject(signal.reason);
@@ -98,7 +102,7 @@ async function offerRetry({ signal, pause, report }: Transfer, { stage, stop, sh
  * Repeats a request on its own while the connection, the worker or the storage is away, and asks
  * the user about a refusal. Resolves to null once the user gave the step up.
  */
-async function persist<Result>(transfer: Transfer, step: Step, request: (again: boolean) => Promise<Result>) {
+async function persist<Result>(transfer: Row, step: Step, request: (again: boolean) => Promise<Result>) {
   const { signal, report } = transfer;
   const { stage, stop, show } = step;
   const retries = retryPolicy();
@@ -130,7 +134,7 @@ async function persist<Result>(transfer: Transfer, step: Step, request: (again: 
   return null;
 }
 
-async function cancelSession(transfer: Transfer, uploadId: string, finishing = false) {
+async function cancelSession(transfer: Row, uploadId: string, finishing = false) {
   const show = () => transfer.report({ status: "cancelling" });
   show();
   const cancelled = await persist(transfer, { stage: "cancel", stop: new AbortController(), show }, async () => {
@@ -191,13 +195,43 @@ async function sendParts(transfer: Transfer, session: UploadSessionResponse, sto
     });
     signal.throwIfAborted();
     sent += part.size;
-    const next = total === 0 ? 90 : 5 + Math.round(85 * sent / total);
+    const next = percent(sent, total);
     if (next > progressPct) {
       progressPct = next;
       show();
     }
   }
   return receipts;
+}
+
+const percent = (sent: number, total: number) => 5 + Math.round(total === 0 ? 85 : 85 * sent / total);
+
+/** Shows an upload the phone app is sending, until it is saved (true) or cancelled (false). */
+export async function followUpload(row: Row, uploadId: string, stop = new AbortController()): Promise<boolean> {
+  const cancel = () => stop.abort();
+  const uploading = (progressPct: number) => row.report({ status: "uploading", progressPct, cancel });
+  // The next file can have this one's slot. The app sends them one after the other.
+  const saved = await row.pause(follow(uploadId, {
+    signal: row.signal, stop: stop.signal,
+    onChange({ sentBytes, totalBytes, refusal, waiting }) {
+      const progressPct = percent(sentBytes, totalBytes);
+      if (refusal) {
+        row.report({ status: "error", stage: "send", message: refusal, decline: cancel, retry: () => {
+          uploading(progressPct);
+          retryNative(uploadId);
+        } });
+      } else if (waiting) row.report({ status: "waiting", stage: "send", cancel });
+      else uploading(progressPct);
+    },
+  }), stop.signal);
+  if (saved) return true;
+  // It may have been saved just before.
+  while (await cancelSession(row, uploadId, true) === "finish") {
+    const finished = await persist(row, { stage: "finish", stop: new AbortController(), show: () => row.report({ status: "finishing" }) },
+      () => prismClient.completeUpload(uploadId, { parts: [], expected_blake3: null }, row.signal));
+    if (finished !== null) return true;
+  }
+  return false;
 }
 
 export async function uploadFile(transfer: Transfer): Promise<string | null> {
@@ -218,6 +252,9 @@ export async function uploadFile(transfer: Transfer): Promise<string | null> {
     const reserved = await persist(transfer, { stage: "reserve", stop: controller, show }, () => reserve(transfer, uploadId));
     if (reserved === null) return null;
     session = reserved;
+    if (await handOver(transfer.file, session)) {
+      return await followUpload(transfer, session.upload_id, controller) ? session.relative_path : null;
+    }
     try {
       controller.signal.throwIfAborted();
       parts = await sendParts(transfer, session, controller);

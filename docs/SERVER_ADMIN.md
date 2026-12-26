@@ -252,6 +252,10 @@ several have that mark or the viewer turned subtitles off for the series.
     Remove a queued file to skip it before the worker creates a session. The browser
     sends raw file slices or encrypts the next part as needed. It doesn't load the
     whole batch into memory before starting.
+  - The phone apps copy each file first, then upload one after the other, also in the
+    background and after the app was closed. A copy needs as much free space as the file. If
+    there isn't enough, the file uploads while Import stays open. How long iOS lets an upload
+    run in the background is up to iOS. Since iOS 26 it shows the progress and keeps going.
   - If the network, the worker or S3 goes away, the file shows **Waiting for connection**
     and Import tries again by itself after 1, 2, 4, 8 and 16 seconds, then every 30. It
     tries at once when the browser is back online or you return to the tab. It continues

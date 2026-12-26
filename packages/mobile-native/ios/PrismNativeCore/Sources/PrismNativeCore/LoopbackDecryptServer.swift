@@ -129,10 +129,18 @@ public final class LoopbackDecryptServer: @unchecked Sendable {
         }
     }
 
+    /// One file the page may send here, once.
+    private struct Receiver {
+        let file: URL
+        let size: UInt64
+        let done: @Sendable () throws -> Void
+    }
+
     private let queue = DispatchQueue(label: "art.arcane.prism.loopback")
     private let lock = NSLock()
     private var listener: NWListener?
     private var registrations: [String: Registration] = [:]
+    private var receivers: [String: Receiver] = [:]
     private let session: URLSession
     private let windowChunks: UInt64
     private let vaultLookup: @Sendable (PrismDecryptionParams) -> URL?
@@ -192,6 +200,7 @@ public final class LoopbackDecryptServer: @unchecked Sendable {
             listener?.cancel()
             listener = nil
             registrations.removeAll()
+            receivers.removeAll()
             port = 0
         }
     }
@@ -220,24 +229,35 @@ public final class LoopbackDecryptServer: @unchecked Sendable {
         try add(Registration(reader: { reader }, size: size, windowBytes: max(1, windowBytes), contentType: contentType))
     }
 
+    /// Returns a URL that takes one `PUT` of exactly `size` bytes, writes it to `file` and calls `done`.
+    /// The page can hand over a file of any size this way without holding it in memory.
+    public func receive(into file: URL, size: UInt64, done: @escaping @Sendable () throws -> Void) throws -> URL {
+        try url("upload") { receivers[$0] = Receiver(file: file, size: size, done: done) }
+    }
+
     public func unregister(_ url: URL) {
         lock.sync {
             if url.host == "127.0.0.1", url.port == Int(port) {
                 registrations[url.lastPathComponent] = nil
+                receivers[url.lastPathComponent] = nil
             }
         }
     }
 
     private func add(_ reg: Registration) throws -> URL {
+        try url("stream") { registrations[$0] = reg }
+    }
+
+    private func url(_ kind: String, register: (String) -> Void) throws -> URL {
         var raw = [UInt8](repeating: 0, count: 16)
         var rng = SystemRandomNumberGenerator()
         for i in raw.indices { raw[i] = UInt8.random(in: 0...255, using: &rng) }
         let token = raw.map { String(format: "%02x", $0) }.joined()
         let port = lock.sync { () -> UInt16 in
-            registrations[token] = reg
+            register(token)
             return self.port
         }
-        guard port != 0, let url = URL(string: "http://127.0.0.1:\(port)/stream/\(token)") else {
+        guard port != 0, let url = URL(string: "http://127.0.0.1:\(port)/\(kind)/\(token)") else {
             throw PrismCryptError.io("loopback server is not running")
         }
         return url
@@ -249,6 +269,8 @@ public final class LoopbackDecryptServer: @unchecked Sendable {
         let method: String
         let path: String
         let headers: [String: String]
+        /// What arrived with the headers.
+        let body: Data
     }
 
     private func handle(_ connection: NWConnection) async {
@@ -266,6 +288,7 @@ public final class LoopbackDecryptServer: @unchecked Sendable {
             try await sendHead(connection, status: 204, reason: "No Content", headers: [:])
             return
         }
+        if request.method == "PUT" { return try await take(request, connection) }
         guard request.method == "GET" || request.method == "HEAD" else {
             try await sendText(connection, status: 405, reason: "Method Not Allowed", body: "method not allowed")
             return
@@ -328,6 +351,37 @@ public final class LoopbackDecryptServer: @unchecked Sendable {
         }
     }
 
+    private func take(_ request: Request, _ connection: NWConnection) async throws {
+        let parts = request.path.split(separator: "?", maxSplits: 1)[0].split(separator: "/")
+        guard parts.count == 2, parts[0] == "upload",
+              let receiver = lock.sync({ receivers.removeValue(forKey: String(parts[1])) }) else {
+            return try await sendText(connection, status: 404, reason: "Not Found", body: "unknown upload token")
+        }
+        guard request.headers["content-length"].flatMap(UInt64.init) == receiver.size else {
+            return try await sendText(connection, status: 400, reason: "Bad Request", body: "unexpected size")
+        }
+        do {
+            FileManager.default.createFile(atPath: receiver.file.path, contents: nil)
+            let out = try FileHandle(forWritingTo: receiver.file)
+            defer { try? out.close() }
+            var left = receiver.size
+            var chunk = request.body
+            while true {
+                guard UInt64(chunk.count) <= left else { throw PrismCryptError.io("too many bytes") }
+                try out.write(contentsOf: chunk)
+                left -= UInt64(chunk.count)
+                if left == 0 { break }
+                chunk = try await receive(connection, atMost: 1 << 20)
+                if chunk.isEmpty { throw PrismCryptError.io("the page stopped sending") }
+            }
+            try receiver.done()
+        } catch {
+            try? FileManager.default.removeItem(at: receiver.file)
+            return try await sendText(connection, status: 507, reason: "Insufficient Storage", body: "couldn't keep the file: \(error)")
+        }
+        try await sendHead(connection, status: 204, reason: "No Content", headers: [:])
+    }
+
     /// Inclusive end of the streaming window that starts at `pos`, aligned to chunk boundaries.
     func windowEnd(after pos: UInt64, end: UInt64, chunkSize: UInt64) -> UInt64 {
         let boundary = (pos / chunkSize + windowChunks) * chunkSize - 1
@@ -354,12 +408,14 @@ public final class LoopbackDecryptServer: @unchecked Sendable {
             let name = line[line.startIndex..<colon].trimmingCharacters(in: .whitespaces).lowercased()
             headers[name] = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
         }
-        return Request(method: String(requestLine[0]).uppercased(), path: String(requestLine[1]), headers: headers)
+        return Request(
+            method: String(requestLine[0]).uppercased(), path: String(requestLine[1]), headers: headers,
+            body: Data(buffer[headEnd.upperBound...]))
     }
 
-    private func receive(_ connection: NWConnection) async throws -> Data {
+    private func receive(_ connection: NWConnection, atMost: Int = 65_536) async throws -> Data {
         try await withCheckedThrowingContinuation { cont in
-            connection.receive(minimumIncompleteLength: 1, maximumLength: 65_536) { data, _, isComplete, error in
+            connection.receive(minimumIncompleteLength: 1, maximumLength: atMost) { data, _, isComplete, error in
                 if let error {
                     cont.resume(throwing: error)
                 } else if let data, !data.isEmpty {
@@ -384,8 +440,8 @@ public final class LoopbackDecryptServer: @unchecked Sendable {
         var lines = ["HTTP/1.1 \(status) \(reason)"]
         var all = headers
         all["Access-Control-Allow-Origin"] = "*"
-        all["Access-Control-Allow-Methods"] = "GET, HEAD, OPTIONS"
-        all["Access-Control-Allow-Headers"] = "Range"
+        all["Access-Control-Allow-Methods"] = "GET, HEAD, PUT, OPTIONS"
+        all["Access-Control-Allow-Headers"] = "Range, Content-Type"
         all["Access-Control-Expose-Headers"] = "Content-Range, Content-Length, Accept-Ranges"
         all["Cache-Control"] = "no-store"
         all["Connection"] = "close"

@@ -1,15 +1,20 @@
 import { createContext, useContext, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import type { IdentifyCandidateDto, UploadTargetDto } from "@prism/api-client";
+import type { NativeUpload } from "@prism/player";
 import { invalidateMediaHomes } from "../../../lib/queries";
 import { prismClient, useAuthStore } from "../../../lib/store";
 import { droppedFiles, pickedFiles, preventFileNavigation, type UploadSelection } from "./uploadSelection";
 import { filePool } from "./filePool";
-import { uploadFile, type TransferState } from "./uploadFile";
+import { findHandedOver } from "./nativeUploads";
+import { followUpload, uploadFile, type TransferState } from "./uploadFile";
 
 export interface StagedFile {
   id: string;
-  file: File;
+  name: string;
+  size: number;
+  /** Missing once the phone app has its own copy and this page was opened again. */
+  file?: File;
   relativePath: string;
   state: TransferState | { status: "probing" | "identified" | "unidentified" | "queued" | "done" }
     | { status: "unreadable"; message: string };
@@ -19,8 +24,9 @@ export interface StagedFile {
 
 const QueueContext = createContext<ReturnType<typeof useQueueState> | null>(null);
 
-export function UploadQueueProvider({ children }: { children: ReactNode }) {
-  const queue = useQueueState();
+/** `ready` once the profile is known. A queue made before that is replaced by the profile's own. */
+export function UploadQueueProvider({ ready, children }: { ready: boolean; children: ReactNode }) {
+  const queue = useQueueState(ready);
   return <QueueContext.Provider value={queue}>{children}</QueueContext.Provider>;
 }
 
@@ -34,7 +40,7 @@ export function useUploadQueue() {
  * The upload queue. Files are identified from their names before a single byte is sent; an
  * unidentified file only uploads once someone identifies it or allows it through.
  */
-function useQueueState() {
+function useQueueState(profileKnown: boolean) {
   const qc = useQueryClient();
   const [queue, setQueue] = useState<StagedFile[]>([]);
   const [choice, setChoice] = useState<UploadTargetDto>();
@@ -55,6 +61,7 @@ function useQueueState() {
       controller.abort();
       lifetime.current = null;
     };
+    const stopLooking = profileKnown ? findHandedOver((upload) => adopt(upload, controller.signal)) : undefined;
     window.addEventListener("dragover", preventFileNavigation);
     window.addEventListener("drop", preventFileNavigation);
     const unsubscribe = useAuthStore.subscribe((current, previous) => {
@@ -62,15 +69,29 @@ function useQueueState() {
         || current.workerId !== previous.workerId) stop();
     });
     return () => {
+      stopLooking?.();
       window.removeEventListener("dragover", preventFileNavigation);
       window.removeEventListener("drop", preventFileNavigation);
       unsubscribe();
       stop();
     };
-  }, [probes, transfers]);
+  }, [probes, transfers, profileKnown]);
 
   const patch = (id: string, change: Partial<StagedFile>) =>
     setQueue((prev) => prev.map((q) => (q.id === id ? { ...q, ...change } : q)));
+
+  /** Shows an upload that the phone app took over from an earlier page. */
+  function adopt({ uploadId, name, sizeBytes }: NativeUpload, signal: AbortSignal) {
+    const id = `app-${uploadId}`;
+    setQueue(prev => [...prev.filter(entry => entry.id !== id), {
+      id, name, size: sizeBytes, relativePath: name, state: { status: "queued" }, match: null, allowUnidentified: false,
+    }]);
+    void followUpload({ signal, pause: decision => decision, report: state => patch(id, { state }) }, uploadId).then(async saved => {
+      if (!saved) return remove(id);
+      patch(id, { state: { status: "done" } });
+      await invalidateMediaHomes(qc, true);
+    }).catch(() => undefined);
+  }
 
   async function add(source: FileList | DataTransfer | null) {
     const signal = lifetime.current?.signal;
@@ -97,6 +118,8 @@ function useQueueState() {
     }
     const staged: StagedFile[] = files.map(({ file, relativePath }) => ({
       id: String(nextId.current++),
+      name: file.name,
+      size: file.size,
       file,
       relativePath,
       state: { status: "probing" },
@@ -107,9 +130,9 @@ function useQueueState() {
     await probes.run(staged, async (entry) => {
       try {
         const probe = await prismClient.identifyProbe({
-          filename: entry.file.name,
+          filename: entry.name,
           relative_path: entry.relativePath,
-          size_bytes: entry.file.size,
+          size_bytes: entry.size,
           opensubtitles_hash: null,
           hint_kind: null,
         }, signal);
@@ -145,6 +168,7 @@ function useQueueState() {
     setQueue(prev => prev.map(entry => selected.has(entry.id) ? { ...entry, state: { status: "queued" } } : entry));
     try {
       await transfers.run(ready, async (entry, pause) => {
+        if (!entry.file) return;
         try {
           const relativePath = await uploadFile({
             file: entry.file, relativePath: entry.relativePath, match: entry.match, target, signal, pause,

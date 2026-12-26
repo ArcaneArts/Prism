@@ -176,7 +176,11 @@ class LoopbackDecryptServer(
 
     private class Request(val method: String, val path: String, val headers: Map<String, String>)
 
+    /** One file the page may send here, once. */
+    private class Receiver(val file: File, val size: Long, val done: () -> Unit)
+
     private val registrations = ConcurrentHashMap<String, Registration>()
+    private val receivers = ConcurrentHashMap<String, Receiver>()
     private val random = SecureRandom()
     @Volatile private var server: ServerSocket? = null
     private var acceptThread: Thread? = null
@@ -210,6 +214,7 @@ class LoopbackDecryptServer(
         workers = null
         acceptThread = null
         registrations.clear()
+        receivers.clear()
     }
 
     /** Registers an encrypted S3 object and returns `http://127.0.0.1:<port>/stream/<token>`. */
@@ -232,18 +237,26 @@ class LoopbackDecryptServer(
     fun registerReader(reader: PlaintextRangeReader, size: Long, contentType: String, windowBytes: Long = 1L shl 20): String =
         add(Registration({ reader }, size, windowBytes, contentType))
 
+    /**
+     * Returns a URL that takes one `PUT` of exactly [size] bytes, writes it to [file] and calls [done].
+     * The page can hand over a file of any size this way without holding it in memory.
+     */
+    fun receive(file: File, size: Long, done: () -> Unit): String = url("upload") { receivers[it] = Receiver(file, size, done) }
+
     fun unregister(url: String) {
         val prefix = "http://127.0.0.1:$port/stream/"
         if (url.startsWith(prefix)) registrations.remove(url.removePrefix(prefix))
     }
 
-    private fun add(reg: Registration): String {
+    private fun add(reg: Registration): String = url("stream") { registrations[it] = reg }
+
+    private fun url(kind: String, register: (String) -> Unit): String {
         val p = port
         if (p == 0) throw PrismCryptException("loopback server is not running")
         val raw = ByteArray(16).also { random.nextBytes(it) }
         val token = raw.joinToString("") { "%02x".format(it) }
-        registrations[token] = reg
-        return "http://127.0.0.1:$p/stream/$token"
+        register(token)
+        return "http://127.0.0.1:$p/$kind/$token"
     }
 
     internal fun windowEnd(pos: Long, end: Long, chunkSize: Long): Long =
@@ -253,12 +266,39 @@ class LoopbackDecryptServer(
         socket.use { s ->
             try {
                 s.soTimeout = 30_000
-                val req = readRequest(BufferedInputStream(s.getInputStream())) ?: return
-                route(req, s.getOutputStream())
+                val input = BufferedInputStream(s.getInputStream())
+                val req = readRequest(input) ?: return
+                if (req.method == "PUT") take(req, input, s.getOutputStream()) else route(req, s.getOutputStream())
             } catch (_: Exception) {
                 // Client went away or upstream failed mid-body: closing the socket is all we can do.
             }
         }
+    }
+
+    private fun take(req: Request, input: InputStream, out: OutputStream) {
+        val parts = req.path.substringBefore('?').split('/').filter { it.isNotEmpty() }
+        val receiver = parts.takeIf { it.size == 2 && it[0] == "upload" }?.let { receivers.remove(it[1]) }
+            ?: return writeText(out, 404, "Not Found", "unknown upload token")
+        if (req.headers["content-length"]?.toLongOrNull() != receiver.size) {
+            return writeText(out, 400, "Bad Request", "unexpected size")
+        }
+        try {
+            receiver.file.outputStream().use { file ->
+                val buffer = ByteArray(256 * 1024)
+                var left = receiver.size
+                while (left > 0) {
+                    val read = input.read(buffer, 0, minOf(left, buffer.size.toLong()).toInt())
+                    if (read < 0) throw EOFException("the page stopped sending")
+                    file.write(buffer, 0, read)
+                    left -= read
+                }
+            }
+            receiver.done()
+        } catch (e: Exception) {
+            receiver.file.delete()
+            return writeText(out, 507, "Insufficient Storage", "couldn't keep the file: ${e.message}")
+        }
+        writeHead(out, 204, "No Content", emptyMap())
     }
 
     private fun route(req: Request, out: OutputStream) {
@@ -354,8 +394,8 @@ class LoopbackDecryptServer(
         val all = sortedMapOf<String, String>()
         all.putAll(headers)
         all["Access-Control-Allow-Origin"] = "*"
-        all["Access-Control-Allow-Methods"] = "GET, HEAD, OPTIONS"
-        all["Access-Control-Allow-Headers"] = "Range"
+        all["Access-Control-Allow-Methods"] = "GET, HEAD, PUT, OPTIONS"
+        all["Access-Control-Allow-Headers"] = "Range, Content-Type"
         all["Access-Control-Expose-Headers"] = "Content-Range, Content-Length, Accept-Ranges"
         all["Cache-Control"] = "no-store"
         all["Connection"] = "close"

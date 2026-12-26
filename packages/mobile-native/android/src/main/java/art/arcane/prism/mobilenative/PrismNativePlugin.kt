@@ -1,12 +1,5 @@
 package art.arcane.prism.mobilenative
 
-import androidx.lifecycle.Observer
-import androidx.work.Constraints
-import androidx.work.NetworkType
-import androidx.work.OneTimeWorkRequestBuilder
-import androidx.work.WorkInfo
-import androidx.work.WorkManager
-import androidx.work.workDataOf
 import com.getcapacitor.JSObject
 import com.getcapacitor.Plugin
 import com.getcapacitor.PluginCall
@@ -15,7 +8,6 @@ import com.getcapacitor.annotation.CapacitorPlugin
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
-import java.util.UUID
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 
@@ -42,11 +34,14 @@ class PrismNativePlugin : Plugin() {
         CarBridge.playListener = CarBridge.PlayListener { payload ->
             notifyListeners("remoteCommand", JSObject.fromJSONObject(payload))
         }
+        UploadJobs.listeners += uploadListener
+        io.execute { UploadJobs.outbox(context).sweep() }
     }
 
     override fun handleOnDestroy() {
         BackgroundAudioService.commandListener = null
         CarBridge.playListener = null
+        UploadJobs.listeners -= uploadListener
         loopback.stop()
         io.shutdownNow()
         super.handleOnDestroy()
@@ -303,67 +298,66 @@ class PrismNativePlugin : Plugin() {
 
     // ---- Background uploads (WorkManager) -----------------------------------------------------
 
+    private val uploadListener: UploadListener = { upload, waiting -> notifyListeners("uploadChanged", json(upload, waiting)) }
+
+    /** Returns the address the page sends the file to. Once it is here, the app uploads it. */
     @PluginMethod
-    fun enqueueBackgroundUpload(call: PluginCall) {
-        val url = call.getString("url") ?: return call.reject("url is required", "INVALID_ARGUMENT")
-        val rawPath = call.getString("filePath") ?: return call.reject("filePath is required", "INVALID_ARGUMENT")
-        val path = rawPath.removePrefix("file://")
-        if (!File(path).isFile) return call.reject("file not readable: $path", "UPLOAD_ENQUEUE")
-        val headers = JSONObject()
-        call.getObject("headers")?.let { h -> for (k in h.keys()) headers.put(k, h.getString(k)) }
-        val request = OneTimeWorkRequestBuilder<BackgroundUploadWorker>()
-            .setInputData(
-                workDataOf(
-                    BackgroundUploadWorker.KEY_URL to url,
-                    BackgroundUploadWorker.KEY_METHOD to (call.getString("method") ?: "PUT"),
-                    BackgroundUploadWorker.KEY_HEADERS to headers.toString(),
-                    BackgroundUploadWorker.KEY_FILE to path,
-                ),
-            )
-            .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
-            .addTag("prism-upload")
-            .build()
-        val wm = WorkManager.getInstance(context)
-        wm.enqueue(request)
-        val total = File(path).length()
-        bridge.executeOnMainThread {
-            val live = wm.getWorkInfoByIdLiveData(request.id)
-            live.observeForever(object : Observer<WorkInfo?> {
-                override fun onChanged(value: WorkInfo?) {
-                    val info = value ?: return
-                    notifyListeners("backgroundUpload", statusJson(info, total))
-                    if (info.state.isFinished) live.removeObserver(this)
-                }
-            })
+    fun prepareUpload(call: PluginCall) = background(call, "UPLOAD_PREPARE") {
+        val sealing = call.getObject("sealing", null)?.let {
+            OutgoingUpload.Sealing(it.getString("key")!!, it.getString("salt")!!, it.getInt("chunkSize"))
         }
-        call.resolve(JSObject().put("id", request.id.toString()))
+        val upload = OutgoingUpload(
+            uploadId = requireNotNull(call.getString("uploadId")) { "uploadId is required" },
+            baseUrl = requireNotNull(call.getString("baseUrl")) { "baseUrl is required" },
+            linkKey = requireNotNull(call.getString("linkKey")) { "linkKey is required" },
+            name = requireNotNull(call.getString("name")) { "name is required" },
+            size = call.data.getLong("sizeBytes"),
+            partBytes = call.data.getLong("partBytes"),
+            directS3 = call.getBoolean("directS3") ?: false,
+            sealing = sealing,
+        )
+        loopback.start()
+        val outbox = UploadJobs.outbox(context)
+        val url = loopback.receive(outbox.incoming(upload), upload.size) {
+            outbox.add(upload)
+            UploadJobs.wake(context)
+        }
+        call.resolve(JSObject().put("url", url))
     }
 
     @PluginMethod
-    fun getBackgroundUpload(call: PluginCall) {
-        val id = call.getString("id") ?: return call.reject("id is required", "INVALID_ARGUMENT")
-        background(call, "NOT_FOUND") {
-            val info = WorkManager.getInstance(context).getWorkInfoById(UUID.fromString(id)).get()
-                ?: return@background call.reject("unknown upload $id", "NOT_FOUND")
-            call.resolve(statusJson(info, info.progress.getLong(BackgroundUploadWorker.KEY_TOTAL, 0)))
-        }
+    fun listUploads(call: PluginCall) = background(call, "UPLOAD_LIST") {
+        call.resolve(JSObject().put("uploads", JSONArray(UploadJobs.outbox(context).list().map { json(it, waiting = false) })))
     }
 
-    private fun statusJson(info: WorkInfo, fallbackTotal: Long): JSObject {
-        val data = if (info.state.isFinished) info.outputData else info.progress
-        val state = when (info.state) {
-            WorkInfo.State.ENQUEUED, WorkInfo.State.BLOCKED -> "queued"
-            WorkInfo.State.RUNNING -> "running"
-            WorkInfo.State.SUCCEEDED -> "succeeded"
-            WorkInfo.State.FAILED, WorkInfo.State.CANCELLED -> "failed"
-        }
-        val http = data.getInt(BackgroundUploadWorker.KEY_HTTP, -1)
-        return JSObject()
-            .put("id", info.id.toString())
-            .put("state", state)
-            .put("bytesSent", data.getLong(BackgroundUploadWorker.KEY_SENT, 0))
-            .put("totalBytes", data.getLong(BackgroundUploadWorker.KEY_TOTAL, fallbackTotal).takeIf { it > 0 } ?: fallbackTotal)
-            .put("httpStatus", if (http >= 0) http else JSONObject.NULL)
-            .put("error", data.getString(BackgroundUploadWorker.KEY_ERROR) ?: JSONObject.NULL)
+    @PluginMethod
+    fun retryUpload(call: PluginCall) = background(call, "UPLOAD_RETRY") {
+        UploadJobs.outbox(context).retry(requireNotNull(call.getString("uploadId")) { "uploadId is required" })
+        UploadJobs.wake(context)
+        call.resolve()
     }
+
+    /** Forgets an upload and its file. The page cancels it with the worker. */
+    @PluginMethod
+    fun removeUpload(call: PluginCall) = background(call, "UPLOAD_REMOVE") {
+        UploadJobs.outbox(context).remove(requireNotNull(call.getString("uploadId")) { "uploadId is required" })
+        call.resolve()
+    }
+
+    @PluginMethod
+    fun clearUploads(call: PluginCall) = background(call, "UPLOAD_CLEAR") {
+        UploadJobs.outbox(context).wipe()
+        call.resolve()
+    }
+
+    private fun json(upload: OutgoingUpload, waiting: Boolean): JSObject = JSObject()
+        .put("uploadId", upload.uploadId)
+        .put("linkKey", upload.linkKey)
+        .put("name", upload.name)
+        .put("sizeBytes", upload.size)
+        .put("sentBytes", upload.sent)
+        .put("totalBytes", upload.total)
+        .put("finished", upload.finished)
+        .put("refusal", upload.refusal ?: JSONObject.NULL)
+        .put("waiting", waiting)
 }

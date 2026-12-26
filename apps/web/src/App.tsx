@@ -460,7 +460,10 @@ export function App() {
         </div>
       </header>
 
-      <UploadQueueProvider key={`${workerId}:${launchOwner(serverUrl, user.id, restrictionsQuery.data ? activeProfileId : "pending")}`}>
+      <UploadQueueProvider
+        key={`${workerId}:${launchOwner(serverUrl, user.id, restrictionsQuery.data ? activeProfileId : "pending")}`}
+        ready={Boolean(restrictionsQuery.data)}
+      >
       <PageActionsSlot.Provider value={actionsEl}>
       <main
         ref={setPageContent}
