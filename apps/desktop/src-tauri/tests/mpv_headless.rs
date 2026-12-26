@@ -218,6 +218,8 @@ fn headless_mpv_hevc_av1_mkv_or_reports_real_dlopen_error() {
                 ("av1", &av1, false),
                 ("mkv", &mkv, true),
             ] {
+                // The last clip reports its final position shortly after its end.
+                std::thread::sleep(Duration::from_millis(300));
                 events.lock().unwrap().clear();
                 let subtitles = if expect_subs {
                     vec![MpvSidecar {
@@ -410,6 +412,33 @@ fn headless_mpv_hevc_av1_mkv_or_reports_real_dlopen_error() {
                     .is_some(),
                     "{label}: replay did not finish"
                 );
+            }
+            // A file has no say anymore once another one replaces it, even while it plays.
+            for _ in 0..20 {
+                engine.load(hevc.to_str().unwrap(), Some(1_000)).unwrap();
+                let position = |event: &MpvEvent| matches!(event, MpvEvent::Position { .. });
+                assert!(wait_for_event(&events, Duration::from_secs(5), position).is_some());
+                engine
+                    .load_with_subtitles(
+                        av1.to_str().unwrap(),
+                        Some(200),
+                        None,
+                        Vec::new(),
+                        MpvLoadMode::Paused,
+                    )
+                    .unwrap();
+                events.lock().unwrap().clear();
+                let first = wait_for_event(&events, Duration::from_secs(5), position);
+                assert!(
+                    matches!(
+                        first,
+                        Some(MpvEvent::Position {
+                            position_ms: 150..=400
+                        })
+                    ),
+                    "expected the new file at 200 ms, got {first:?}"
+                );
+                events.lock().unwrap().clear();
             }
             // Open a fresh engine as the app does between videos. Neither the
             // previous selection nor its final position should enter this test.

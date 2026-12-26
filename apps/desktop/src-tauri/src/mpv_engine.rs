@@ -131,10 +131,17 @@ struct MpvSymbols {
     error_string: unsafe extern "C" fn(c_int) -> *const c_char,
 }
 
+struct Opening {
+    url: String,
+    replaced: Option<String>,
+}
+
 struct MpvHandle {
     ctx: *mut c_void,
     syms: MpvSymbols,
     file_tracks: Mutex<Arc<tracks::FileTracks>>,
+    /// The file asked for until mpv has loaded it, and the one it replaces.
+    opening: Mutex<Option<Opening>>,
     _library: Library,
 }
 
@@ -227,6 +234,24 @@ impl MpvHandle {
         } else {
             self.get_prop_str(key).and_then(|s| s.parse::<i64>().ok())
         }
+    }
+
+    /// After a new file was asked for, mpv still delivers what it had to say about the old one.
+    fn is_opening(&self) -> bool {
+        self.opening.lock().unwrap().is_some()
+    }
+
+    /// mpv loaded a file. False if it is one that was replaced while it was opening.
+    fn opened(&self) -> bool {
+        let path = self.get_prop_str("path");
+        let mut opening = self.opening.lock().unwrap();
+        let outdated = opening.as_ref().is_some_and(|Opening { url, replaced }| {
+            path.is_some() && path.as_ref() != Some(url) && path == *replaced
+        });
+        if !outdated {
+            *opening = None;
+        }
+        !outdated
     }
 
     fn run_cmd(&self, args: &[&str]) -> Result<(), String> {
@@ -353,6 +378,7 @@ impl MpvEngine {
             ctx,
             syms,
             file_tracks: Mutex::default(),
+            opening: Mutex::default(),
             _library: lib,
         });
 
@@ -461,7 +487,16 @@ impl MpvEngine {
         } else {
             self.handle.set_prop_str("start", "none")?;
         }
-        self.handle.run_cmd(&["loadfile", url, "replace"])
+        let replaced = self.handle.get_prop_str("path");
+        *self.handle.opening.lock().unwrap() = Some(Opening {
+            url: url.into(),
+            replaced,
+        });
+        let asked = self.handle.run_cmd(&["loadfile", url, "replace"]);
+        if asked.is_err() {
+            *self.handle.opening.lock().unwrap() = None;
+        }
+        asked
     }
 
     pub fn play(&self) -> Result<(), String> {
@@ -583,10 +618,23 @@ fn event_loop(
                 loaded = true;
                 ended = false;
                 last_pos_emit = None;
+                if !handle.opened() {
+                    continue;
+                }
                 handle.restore_tracks(callback.as_ref());
                 callback(MpvEvent::Tracks {
                     tracks: handle.read_tracks(),
                 });
+                // mpv may have told it already, before the file counted as loaded.
+                let duration = handle.get_prop_str("duration");
+                if let Some(secs) = duration.and_then(|text| text.parse::<f64>().ok())
+                    && secs.is_finite()
+                    && secs > 0.0
+                {
+                    callback(MpvEvent::Duration {
+                        duration_ms: (secs * 1000.0).round() as u64,
+                    });
+                }
             }
             MPV_EVENT_PLAYBACK_RESTART => {
                 waiting_for_keyframe = false;
@@ -599,7 +647,7 @@ fn event_loop(
                 waiting_for_keyframe = false;
                 if !ev.data.is_null() {
                     let end = unsafe { &*(ev.data.cast::<MpvRawEventEndFile>()) };
-                    if end.reason == MPV_END_FILE_REASON_EOF && !ended {
+                    if end.reason == MPV_END_FILE_REASON_EOF && !ended && !handle.is_opening() {
                         ended = true;
                         callback(MpvEvent::Eof);
                     } else if end.reason == MPV_END_FILE_REASON_ERROR {
@@ -618,6 +666,9 @@ fn event_loop(
                     continue;
                 }
                 let name = unsafe { CStr::from_ptr(prop.name).to_string_lossy() };
+                if name != "pause" && handle.is_opening() {
+                    continue;
+                }
                 match name.as_ref() {
                     "eof-reached" if prop.format == MPV_FORMAT_FLAG && !prop.data.is_null() => {
                         let reached = unsafe { *prop.data.cast::<c_int>() } != 0;
