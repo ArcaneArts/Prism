@@ -17,6 +17,10 @@ interface WorkerHlsOptions {
   onNativeError: () => void;
 }
 
+// Lets hls.js ask for the next segment before it is ready. A film that starts on one segment would
+// otherwise run dry. WebKit's own player can't cope with such playlists at 1.25x, so it never asks.
+const WAITING_PLAYLIST = "application/vnd.apple.mpegurl;reload=wait";
+
 function conversionFailure(request: unknown) {
   if (!(request instanceof XMLHttpRequest)) return null;
   const body: unknown = request.response;
@@ -66,8 +70,16 @@ export async function attachWorkerHls({
   // stream someone stopped is 404. One that never delivered a frame would only fail again.
   let delivered = false;
   media.addEventListener("loadeddata", () => { delivered = true; }, { once: true, signal });
+  let waiting = false;
+  /** Never starts a conversion nobody is watching, for example when a laptop wakes up. */
+  const resumeWhenWanted = () => {
+    if (!media.paused || media.ended) return resume();
+    if (!waiting) for (const event of ["play", "seeking"]) media.addEventListener(event, resume, { once: true, signal });
+    waiting = true;
+    return true;
+  };
   const handleFailure = (status: number | undefined, request: unknown, fatal: boolean) => {
-    if (cleared(status) && delivered && resume()) return true;
+    if (cleared(status) && delivered && resumeWhenWanted()) return true;
     if (status === 404 || status === 500) {
       const failure = conversionFailure(request);
       if (failure && (failure.code !== "transcode_error" || status === 404 || fatal)) {
@@ -124,6 +136,11 @@ export async function attachWorkerHls({
     // Worker playlists have no interstitials. Their scheduler can replace the
     // relative start with a live position when MediaSource attaches late.
     enableInterstitialPlayback: false,
+    // Browsers send Accept to another origin without asking first, unlike a header of our own.
+    xhrSetup: (request, address) => {
+      request.open("GET", address);
+      request.setRequestHeader("Accept", `${WAITING_PLAYLIST}, */*`);
+    },
   });
   let generatedEndMs = Infinity;
   let fragmentRequested = false;
@@ -139,9 +156,10 @@ export async function attachWorkerHls({
       for (const fragment of details.fragments) fragment.setStart(timelineOffset + fragment.playlistOffset);
     }
     generatedEndMs = details.live ? Math.round(details.edge * 1000) : Infinity;
-    // A refresh before MediaSource opens can also reset the requested start.
+    // A refresh before MediaSource opens can also reset the requested start,
+    // even the refresh that brings the finished playlist.
     // Never restart a pending fragment, a user seek or a quality switch.
-    if (!fragmentRequested && details.live && hls.startPosition !== startPosition) hls.startLoad(startPosition);
+    if (!fragmentRequested && hls.startPosition !== startPosition) hls.startLoad(startPosition);
   });
   hls.on(HlsPlayer.Events.ERROR, (_, data) => {
     if (signal.aborted || handleFailure(data.response?.code, data.networkDetails, data.fatal)) return;

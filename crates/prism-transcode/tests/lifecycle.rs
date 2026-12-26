@@ -3,6 +3,7 @@ use std::process::Command;
 use std::sync::Arc;
 use std::time::Duration;
 
+use prism_transcode::session::TranscodeStatus;
 use prism_transcode::{
     AudioCodec, TranscodeInput, TranscodeManager, TranscodePlan, TranscodeRequest, VideoCodec,
 };
@@ -734,4 +735,138 @@ async fn reads_extend_idle_deadline_then_release_scratch() {
         .read_asset(session_id, "index.m3u8", None)
         .await
         .is_err());
+}
+
+fn listed(playlist: &[u8]) -> u64 {
+    let text = std::str::from_utf8(playlist).unwrap();
+    text.lines()
+        .filter(|line| line.starts_with("#EXTINF:"))
+        .count() as u64
+}
+
+/// A conversion whose input has stopped arriving, and how many segments it got to.
+async fn paused_conversion(
+    dir: &Path,
+    manager: &TranscodeManager,
+) -> (uuid::Uuid, TranscodeStatus, u64, oneshot::Sender<()>) {
+    let (mut job, _, finish) = interrupted_input(faststart_movie(dir)).await;
+    job.settings.idle_timeout_minutes = 1;
+    let session = job.session_id;
+    let pending = manager.start_session(job).await.unwrap();
+    let status = pending.status.clone();
+    pending.publish().unwrap();
+    let mut count = 0;
+    loop {
+        let index = manager.read_asset(session, "index.m3u8", None).await;
+        let now = listed(&index.unwrap());
+        if now > 1 && now == count {
+            return (session, status, count, finish);
+        }
+        count = now;
+        sleep(Duration::from_secs(1)).await;
+    }
+}
+
+#[tokio::test]
+async fn a_reload_waits_for_the_next_segment_without_counting_as_longer_use() {
+    let dir = tempfile::tempdir().unwrap();
+    let manager = TranscodeManager::new(dir.path().into());
+    let (session, status, count, finish) = paused_conversion(dir.path(), &manager).await;
+    let reload = |segment| manager.reload_asset(session, "index.m3u8", None, Some(segment));
+
+    // A segment that is already listed only waits long enough to pick up others with it.
+    let index = timeout(Duration::from_secs(5), reload(count - 1))
+        .await
+        .expect("a listed segment must not be waited for")
+        .unwrap();
+    assert_eq!(listed(&index), count);
+
+    let next = reload(count);
+    tokio::pin!(next);
+    assert!(timeout(Duration::from_millis(1500), &mut next)
+        .await
+        .is_err());
+    let [(_, idle)] = manager.active_sessions().await[..] else {
+        panic!("one conversion");
+    };
+    assert!(idle >= Duration::from_millis(1400), "{idle:?}");
+    finish.send(()).unwrap();
+    let index = timeout(Duration::from_secs(5), next)
+        .await
+        .expect("the next segment ends the wait")
+        .unwrap();
+    assert!(listed(&index) > count && status.failure().is_none());
+
+    // Once finished the playlist is complete, whatever the player asks for.
+    timeout(Duration::from_secs(5), async {
+        while !reload(count + 100)
+            .await
+            .unwrap()
+            .ends_with(b"#EXT-X-ENDLIST\n")
+        {}
+    })
+    .await
+    .expect("a finished playlist must not be waited for");
+    manager.shutdown_all().await;
+}
+
+#[tokio::test]
+async fn a_conversion_holds_few_reloads_and_ends_them_when_it_ends() {
+    let dir = tempfile::tempdir().unwrap();
+    for end in ["stop", "shutdown", "failure"] {
+        let root = dir.path().join(end);
+        std::fs::create_dir(&root).unwrap();
+        let manager = TranscodeManager::new(root.clone());
+        let (session, status, count, finish) = paused_conversion(&root, &manager).await;
+        let mut held = JoinSet::new();
+        let reload = || {
+            let manager = manager.clone();
+            async move {
+                manager
+                    .reload_asset(session, "index.m3u8", None, Some(count + 100))
+                    .await
+            }
+        };
+        for _ in 0..4 {
+            held.spawn(reload());
+        }
+        assert!(timeout(Duration::from_secs(1), held.join_next())
+            .await
+            .is_err());
+        // Another one is answered as if it had not asked to wait.
+        let extra = timeout(Duration::from_secs(4), reload()).await;
+        assert_eq!(
+            listed(&extra.expect("a fifth reload waited").unwrap()),
+            count
+        );
+        // A player that goes away makes room.
+        held.abort_all();
+        while held.join_next().await.is_some() {}
+        held.spawn(reload());
+        assert!(timeout(Duration::from_secs(1), held.join_next())
+            .await
+            .is_err());
+        let ended = async {
+            let result = held.join_next().await.unwrap().unwrap();
+            assert!(matches!(result, Err(prism_core::PrismError::NotFound(_))));
+        };
+        let ending = async {
+            match end {
+                "stop" => manager.stop_session(session).await,
+                "shutdown" => manager.shutdown_all().await,
+                _ => {
+                    let segment = root.join(session.to_string()).join("seg_00001.m4s");
+                    std::fs::remove_file(segment).unwrap();
+                    finish.send(()).unwrap();
+                }
+            }
+        };
+        timeout(Duration::from_secs(6), async {
+            tokio::join!(ended, ending)
+        })
+        .await
+        .unwrap_or_else(|_| panic!("a reload outlived the {end}"));
+        assert_eq!(status.failure().is_some(), end == "failure", "{end}");
+        manager.shutdown_all().await;
+    }
 }

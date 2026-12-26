@@ -41,6 +41,10 @@ pub enum PrismError {
     #[error("storage unavailable: {0}")]
     StorageUnavailable(String),
 
+    /// A client can try again once the worker is back.
+    #[error("the worker is shutting down")]
+    ShuttingDown,
+
     #[error("storage full: {0}")]
     StorageFull(String),
 
@@ -81,6 +85,7 @@ impl PrismError {
             Self::RateLimited(_) => "rate_limited",
             Self::Storage(_) => "storage_error",
             Self::StorageUnavailable(_) => "storage_unavailable",
+            Self::ShuttingDown => "shutting_down",
             Self::StorageFull(_) => "storage_full",
             Self::Crypto(_) => "crypto_error",
             Self::Database(_) => "database_error",
@@ -103,7 +108,7 @@ impl PrismError {
             }
             Self::RateLimited(_) => 429,
             Self::Provider(_) => 502,
-            Self::NeedsCloudDownload(_) | Self::StorageUnavailable(_) => 503,
+            Self::NeedsCloudDownload(_) | Self::StorageUnavailable(_) | Self::ShuttingDown => 503,
             Self::StorageFull(_) => 507,
             Self::Storage(_)
             | Self::Crypto(_)

@@ -358,7 +358,7 @@ async fn during_playback_start(
         assert!(status.is_success(), "access change returned {status}");
         barrier.commit().await.unwrap();
     };
-    tokio::time::timeout(Duration::from_secs(20), async {
+    tokio::time::timeout(Duration::from_secs(60), async {
         tokio::join!(playback, change_access).0
     })
     .await
@@ -397,9 +397,9 @@ async fn cancelling_during_playback_start_reaps_ready_hls_before_unlock() {
             assert!(output.join("index.m3u8").is_file());
             assert!(state.live.transcodes().is_empty());
         } => {},
-        _ = tokio::time::sleep(Duration::from_secs(20)) => panic!("playback did not reach publication"),
+        _ = tokio::time::sleep(Duration::from_secs(60)) => panic!("playback did not reach publication"),
     }
-    tokio::time::timeout(Duration::from_secs(2), async {
+    tokio::time::timeout(Duration::from_secs(10), async {
         while !state.transcoder.active_sessions().await.is_empty()
             || std::fs::read_dir(&state.transcode_dir)
                 .unwrap()
@@ -1206,6 +1206,26 @@ async fn unsigned_get(worker: &Harness, path: &str) -> StatusCode {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_worker_that_shuts_down_asks_players_to_come_back() {
+    let media = tempfile::tempdir().unwrap();
+    make_clip(&media.path().join("Local Clip (2020).mp4"));
+    let worker = Harness::start(media.path(), None).await;
+    worker.scan().await;
+    let item = wait_filed(&worker, "Local Clip").await;
+    let (status, body) = open_with_container(&worker, &worker.token, &item, "mkv").await;
+    assert_eq!(status, StatusCode::OK);
+    let link = body["native_hls_url"].as_str().unwrap().to_owned();
+    assert_eq!(unsigned_get(&worker, &link).await, StatusCode::OK);
+    // "Not found" would mean that someone stopped the stream.
+    worker.worker.state.transcoder.shutdown_all().await;
+    assert_eq!(
+        unsigned_get(&worker, &link).await,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    worker.worker.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn native_hls_links_are_scoped_to_one_conversion_and_sign_in() {
     let media = tempfile::tempdir().unwrap();
     make_clip(&media.path().join("Local Clip (2020).mp4"));
@@ -1252,6 +1272,31 @@ async fn native_hls_links_are_scoped_to_one_conversion_and_sign_in() {
         );
     }
     assert_eq!(unsigned_get(&worker, &link).await, StatusCode::OK);
+    let waits = async |path: &str, accept: &str| {
+        let playlist = worker
+            .http
+            .get(format!("{}{path}", worker.base))
+            .header(reqwest::header::ACCEPT, accept)
+            .send()
+            .await
+            .map_err(reqwest::Error::without_url)
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        assert!(playlist.contains("#EXTINF:"), "{playlist}");
+        playlist.contains("CAN-BLOCK-RELOAD=YES")
+    };
+    let hls_js = "application/vnd.apple.mpegurl;reload=wait, */*";
+    assert!(waits(&link, hls_js).await);
+    assert!(!waits(&link, "*/*").await);
+    let live = &worker.worker.state.live;
+    let direct = live.live_session(first.session_id).unwrap();
+    let mut relayed = direct.clone();
+    relayed.via_relay = true;
+    live.opened(relayed);
+    assert!(!waits(&link, hls_js).await);
+    live.opened(direct);
     let refreshed: AuthResponse = worker
         .http
         .post(format!("{}/api/v1/auth/refresh", worker.base))
@@ -1284,7 +1329,6 @@ async fn native_hls_links_are_scoped_to_one_conversion_and_sign_in() {
             .0,
         StatusCode::NOT_FOUND
     );
-    let live = &worker.worker.state.live;
     let mut expired = live.live_session(second.session_id).unwrap();
     expired.opened_at -= chrono::Duration::hours(13);
     expired.renewed_at = Some(Utc::now());

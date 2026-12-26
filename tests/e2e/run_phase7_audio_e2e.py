@@ -380,13 +380,14 @@ def section_audio(ctx, item_id):
     snapshots = iter([1, 4])
     page.route(playlist, lambda route: growing_playlist(route, next(snapshots)), times=2)
     track.focus()
-    with page.expect_response(playlist) as first, page.expect_response("**/api/v1/playback/session") as pending:
-        track.press("f")
-    session = pending.value.json()
-    assert session["delivery"] == "worker_hls", session["delivery"]
-    assert abs(session["stream_start_ms"] - 6000) <= 20, session["stream_start_ms"]
-    badge.filter(has_text="Worker HLS").wait_for()
-    with page.expect_response(playlist, timeout=8000) as refreshed:
+    # The player asks for the next segment as soon as it has the first playlist.
+    with page.expect_response("**/transcode/**/index.m3u8?_HLS_msn=1") as refreshed:
+        with page.expect_response(playlist) as first, page.expect_response("**/api/v1/playback/session") as pending:
+            track.press("f")
+        session = pending.value.json()
+        assert session["delivery"] == "worker_hls", session["delivery"]
+        assert abs(session["stream_start_ms"] - 6000) <= 20, session["stream_start_ms"]
+        badge.filter(has_text="Worker HLS").wait_for()
         assert first.value.text().count("#EXTINF:") == 1
         page.wait_for_function("typeof window.releaseSource === 'function'")
     assert refreshed.value.text().count("#EXTINF:") == 4

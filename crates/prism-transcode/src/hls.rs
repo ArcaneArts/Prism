@@ -1,6 +1,7 @@
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use prism_core::{PrismError, Result};
 
@@ -8,6 +9,21 @@ use crate::fmp4::Fragment;
 use crate::{TranscodeMode, TranscodePlan};
 
 pub(super) const INDEX: &str = "index.m3u8";
+
+/// A fast encoder finishes several segments a second. One reload picks them up together.
+const RELOAD_FLOOR: Duration = Duration::from_millis(500);
+/// hls.js gives up on a playlist that has not started to arrive after 10 s.
+const RELOAD_LIMIT: Duration = Duration::from_secs(9);
+
+/// Whether to keep a player waiting for segment `awaited` of a playlist that is still growing.
+pub(super) fn holds_reload(playlist: &[u8], awaited: u64, waited: Duration) -> bool {
+    let listed = playlist
+        .split(|&byte| byte == b'\n')
+        .filter(|line| line.starts_with(b"#EXTINF:"))
+        .count() as u64;
+    // A master playlist lists no segments and never changes.
+    listed > 0 && waited < RELOAD_LIMIT && (listed <= awaited || waited < RELOAD_FLOOR)
+}
 
 #[derive(Clone, Copy)]
 pub(super) enum Asset {

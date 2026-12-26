@@ -636,6 +636,9 @@ def exercise(ctx, item_id):
         for field in ("traffic_bytes", "relay_bytes"):
             assert after[field] - before[field] == total, (field, after[field] - before[field], total)
         print(f"[ok] Headerless playlist, init and segment measured {total} bytes at the receiver and dashboard")
+        # The tunnel answers one request at a time, so even hls.js must not be told that it can wait in it.
+        playlist = client.request.get(path, headers={"Accept": "application/vnd.apple.mpegurl;reload=wait, */*"})
+        assert playlist.ok and "#EXTINF:" in playlist.text() and "CAN-BLOCK-RELOAD" not in playlist.text()
         refreshed = client.request.post("/api/v1/auth/refresh", data={"refresh_token": login["refresh_token"]})
         assert refreshed.ok, refreshed.status
         headers["Authorization"] = "Bearer " + refreshed.json()["access_token"]

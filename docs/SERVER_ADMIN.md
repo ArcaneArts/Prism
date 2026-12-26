@@ -543,7 +543,7 @@ retires the old one. Off: 404. On, without the token: 401.
 | Metric | What it counts |
 |---|---|
 | `prism_http_requests_total{method,route,status}` | Requests by route template (`/api/v1/items/{id}`, never the raw path) |
-| `prism_http_request_duration_seconds{method,route}` | Latency histogram, 5 ms to ~10 s |
+| `prism_http_request_duration_seconds{method,route}` | Latency histogram, 5 ms to ~10 s. The private HLS route includes playlist requests that wait for a segment |
 | `prism_bytes_served_total{kind,via_relay}` | Bytes sent: `stream`, `download`, `transcode`, `artwork`; relay apart |
 | `prism_jobs_finished_total{job_type,result}` | `succeeded`, `failed`, `retry`, `requeued`, `cloud` |
 | `prism_jobs{job_type,state}`, `prism_job_queue_depth` | Queued, running and failed jobs right now |
@@ -885,6 +885,14 @@ the account and profile that started playback. The worker checks library access,
 current rating and the file's membership again on each request. A successful read counts as
 use. Only that profile can stop its session through the player, even after it loses access to
 the title. Administrators can still stop a transcode from the dashboard.
+
+While a conversion runs, browsers using hls.js ask for the next segment before it is
+finished, with the standard `_HLS_msn` query. The worker answers when the segment is ready, or
+after nine seconds. Without this, a film that starts on its first segment can run out just
+before the player looks for the second. One conversion holds up to four of these requests and
+answers any others at once. Only the request counts as use, not the wait. A reverse proxy has
+to allow ten seconds for a response and pass the `Accept` header on. Native HLS players and
+relay playback look for new segments once per segment length instead.
 
 If the web player loses access or the worker stops a stream, playback stops
 and the player explains why. Choose **Retry playback** in Watch or press

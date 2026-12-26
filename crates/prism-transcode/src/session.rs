@@ -9,12 +9,12 @@ use std::time::Duration;
 
 use prism_core::{PrismError, Result, TranscodeSettings};
 use tokio::fs;
-use tokio::sync::{oneshot, watch};
+use tokio::sync::{oneshot, watch, Semaphore};
 use tokio::time::{sleep, sleep_until, Instant};
 use tracing::{info, warn};
 use uuid::Uuid;
 
-use crate::hls::{Asset, Playlist};
+use crate::hls::{holds_reload, Asset, Playlist};
 use crate::{ffmpeg, scratch};
 use crate::{BitrateLimit, TranscodePlan};
 
@@ -42,6 +42,9 @@ enum Activity {
 
 type Control = watch::Sender<Activity>;
 const REPLAY_GRACE: Duration = Duration::from_secs(60);
+/// Playlist requests one conversion keeps waiting. A player has one, and a second while it changes
+/// quality. Any more are answered at once.
+const MAX_HELD_RELOADS: usize = 4;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FailureKind {
@@ -145,6 +148,7 @@ struct Job {
     status: TranscodeStatus,
     plan: TranscodePlan,
     replay_bytes: Option<u64>,
+    reloads: Arc<Semaphore>,
 }
 
 impl Job {
@@ -330,6 +334,7 @@ impl TranscodeManager {
                     status: status.clone(),
                     plan: req.plan,
                     replay_bytes: None,
+                    reloads: Arc::new(Semaphore::new(MAX_HELD_RELOADS)),
                 },
             );
         }
@@ -449,6 +454,20 @@ impl TranscodeManager {
         filename: &str,
         current_limit: Option<BitrateLimit>,
     ) -> Result<Vec<u8>> {
+        self.reload_asset(session_id, filename, current_limit, None)
+            .await
+    }
+
+    /// Reads an asset. A playlist that is still growing waits for the segment numbered `awaited`,
+    /// so a player learns about it when it is ready instead of at its next look.
+    pub async fn reload_asset(
+        &self,
+        session_id: Uuid,
+        filename: &str,
+        current_limit: Option<BitrateLimit>,
+        awaited: Option<u64>,
+    ) -> Result<Vec<u8>> {
+        let requested = Instant::now();
         let missing = || PrismError::NotFound("transcode session not found".into());
         let job = self
             .sessions()
@@ -460,8 +479,10 @@ impl TranscodeManager {
             control,
             plan,
             status,
+            reloads,
             ..
         } = &job;
+        let held = awaited.and_then(|segment| Some((segment, reloads.try_acquire().ok()?)));
         plan.check_limit(current_limit)?;
         let asset = plan.asset(filename)?;
         let path = self.base_dir.join(session_id.to_string()).join(filename);
@@ -488,27 +509,41 @@ impl TranscodeManager {
                         job.stop().await;
                         return Err(error);
                     }
-                    if matches!(asset, Asset::Playlist) {
+                    let mut growing = matches!(asset, Asset::Playlist);
+                    if growing {
                         if let Some(open) = bytes.trim_ascii_end().strip_suffix(b"#EXT-X-ENDLIST") {
                             let sessions = self.sessions();
                             let job = sessions.jobs.get(&session_id).ok_or_else(missing)?;
-                            if job.replay_bytes.is_none() {
+                            growing = job.replay_bytes.is_none();
+                            if growing {
                                 bytes.truncate(open.len());
                             }
                         }
                     }
-                    let touched = control.send_if_modified(|activity| match activity {
+                    // The request counts as use, not the wait: whoever sent it may be gone by now.
+                    let mut open = false;
+                    control.send_if_modified(|activity| match activity {
                         Activity::Accessed(last) => {
-                            *last = Instant::now();
-                            true
+                            open = true;
+                            let newer = requested > *last;
+                            *last = requested.max(*last);
+                            newer
                         }
                         Activity::Stopped => false,
                     });
-                    return if touched && !control.is_closed() && status.failure().is_none() {
-                        Ok(bytes)
-                    } else {
-                        Err(missing())
-                    };
+                    if !open || control.is_closed() || status.failure().is_some() {
+                        return Err(missing());
+                    }
+                    let hold = matches!(&held, Some((segment, _))
+                        if growing && holds_reload(&bytes, *segment, requested.elapsed()));
+                    if !hold {
+                        return Ok(bytes);
+                    }
+                    tokio::select! {
+                        _ = control.closed() => return Err(missing()),
+                        _ = sleep(Duration::from_millis(50)) => {}
+                    }
+                    continue;
                 }
                 Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
                     return Err(PrismError::Transcode(format!(
@@ -550,6 +585,10 @@ impl TranscodeManager {
         for control in controls {
             control.closed().await;
         }
+    }
+
+    pub fn shutting_down(&self) -> bool {
+        self.sessions().shutting_down
     }
 
     pub async fn active_sessions(&self) -> Vec<(Uuid, Duration)> {

@@ -704,7 +704,7 @@ pub async fn serve_transcode_asset(
     Path((session_id, filename)): Path<(Uuid, String)>,
 ) -> AppResult<Response> {
     let opened = owned_transcode(&state, &auth, session_id).await?;
-    transcode_asset(&state, &auth, &opened, &filename, false).await
+    transcode_asset(&state, &auth, &opened, &filename, None).await
 }
 
 pub(crate) async fn serve_native_file(
@@ -758,9 +758,27 @@ pub(crate) async fn serve_native_file(
     Ok(response)
 }
 
+/// The web player accepts this when hls.js plays a conversion. Its playlists then let it ask for the
+/// next segment ahead of time. WebKit's own player would not start at 1.25x with such a playlist.
+const WAITING_PLAYLIST: &str = "application/vnd.apple.mpegurl;reload=wait";
+
+#[derive(Debug, Deserialize)]
+pub struct ReloadQuery {
+    /// The segment a player asks to wait for, named by the HLS standard.
+    #[serde(rename = "_HLS_msn")]
+    segment: Option<u64>,
+}
+
+struct NativePlaylist {
+    can_wait: bool,
+    awaited: Option<u64>,
+}
+
 pub async fn serve_native_hls_asset(
     State(state): State<WorkerState>,
     Path((session_id, token, filename)): Path<(Uuid, String, String)>,
+    Query(reload): Query<ReloadQuery>,
+    headers: HeaderMap,
 ) -> AppResult<Response> {
     let opened = state
         .live
@@ -774,25 +792,37 @@ pub async fn serve_native_hls_asset(
         opened.via_relay,
     )
     .await?;
-    transcode_asset(&state, &auth, &opened, &filename, true).await
+    // The relay tunnel answers one request at a time, so nothing may wait in it.
+    let can_wait = !opened.via_relay
+        && headers
+            .get(header::ACCEPT)
+            .and_then(|accept| accept.to_str().ok())
+            .is_some_and(|accept| accept.contains(WAITING_PLAYLIST));
+    let playlist = NativePlaylist {
+        can_wait,
+        awaited: reload.segment.filter(|_| can_wait),
+    };
+    transcode_asset(&state, &auth, &opened, &filename, Some(playlist)).await
 }
 
 // An EVENT playlist is a conversion of a file. Native players otherwise
 // start several fragments from the live edge, even on a paused replacement.
 // Put the hint on each media playlist, never on the master as well.
-fn anchor_native_playlist(bytes: &mut Vec<u8>) {
+//
+// Playback starts on the first fragment, so its buffer is empty about when a
+// player would look for the second one. CAN-BLOCK-RELOAD lets it ask ahead.
+fn anchor_native_playlist(bytes: &mut Vec<u8>, can_wait: bool) {
     let mut lines = bytes.split(|&byte| byte == b'\n');
     let Some(header) = lines.next() else { return };
     if lines.clone().any(|line| line.starts_with(b"#EXTINF:"))
         && !lines.any(|line| line.starts_with(b"#EXT-X-START:"))
     {
         let start = header.len() + 1;
-        bytes.splice(
-            start..start,
-            b"#EXT-X-START:TIME-OFFSET=0.000,PRECISE=YES\n"
-                .iter()
-                .copied(),
-        );
+        let mut tags = b"#EXT-X-START:TIME-OFFSET=0.000,PRECISE=YES\n".to_vec();
+        if can_wait {
+            tags.extend_from_slice(b"#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES\n");
+        }
+        bytes.splice(start..start, tags);
     }
 }
 
@@ -801,14 +831,23 @@ async fn transcode_asset(
     auth: &AuthUser,
     opened: &OpenedPlayback,
     filename: &str,
-    native: bool,
+    native: Option<NativePlaylist>,
 ) -> AppResult<Response> {
     let session_id = opened.session_id;
     let limit = ensure_session_access(state, auth, opened).await?;
     let result = state
         .transcoder
-        .read_asset(session_id, filename, limit)
+        .reload_asset(
+            session_id,
+            filename,
+            limit,
+            native.as_ref().and_then(|playlist| playlist.awaited),
+        )
         .await;
+    // Shutting down ends every conversion. The player should wait for the worker, not give up.
+    if result.is_err() && state.transcoder.shutting_down() {
+        return Err(PrismError::ShuttingDown.into());
+    }
     if let (Err(error @ (PrismError::NotFound(_) | PrismError::Transcode(_))), Some((message, _))) =
         (&result, opened.failure())
     {
@@ -854,8 +893,8 @@ async fn transcode_asset(
     let mut bytes = result?;
 
     let content_type = if filename.ends_with(".m3u8") {
-        if native {
-            anchor_native_playlist(&mut bytes);
+        if let Some(playlist) = native {
+            anchor_native_playlist(&mut bytes, playlist.can_wait);
         }
         "application/vnd.apple.mpegurl"
     } else if filename.ends_with(".m4s") {

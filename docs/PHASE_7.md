@@ -5418,3 +5418,16 @@ conversions. It stops when nobody waits, and keeps the text in a small cache.
   tracks, so Watch uses those instead of adding them twice.
 - Conversions no longer pick up a caption track by accident. Nothing read it,
   and a damaged one ended the conversion.
+
+## Cycle 243: keep a new conversion from running dry
+
+A converted film starts on its first segment. hls.js looked for the second one
+a whole segment later, just as its buffer ran out. The worker now lets hls.js
+ask for a segment before it is ready, and answers when it is. It holds at most
+four such requests per conversion, for nine seconds at most, and none through
+the relay, which carries one request at a time.
+
+- `lifecycle` tests hold a request until the next segment, answer a fifth one at
+  once, and end all of them when the conversion stops, fails or shuts down.
+- WebKit's own player did not start at 1.25x with such a playlist, so only
+  hls.js gets it.

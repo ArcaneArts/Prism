@@ -1,10 +1,13 @@
 """Compare the same movie and browser across all four local playback decisions."""
 
 import json
+import select
 import subprocess
 import time
 from concurrent.futures import ThreadPoolExecutor
+from http.client import HTTPConnection
 from threading import Event
+from urllib.parse import urljoin, urlsplit
 
 from run_phase4_web_e2e import scrape
 from run_phase6_web_e2e import ADMIN_PASSWORD, sign_in, wait_until
@@ -137,15 +140,21 @@ def pixel(video, red):
         assert max(rgb) < 50, rgb
 
 
-def compare(ctx, item, mode, caps, reason):
+def new_viewer(ctx, name):
+    """Sign in someone who has watched nothing, so the film starts at the beginning."""
     api = ctx["api"]
     member = api("POST", "/api/v1/admin/users", {
-        "username": f"viewer-{mode}", "display_name": mode, "password": ADMIN_PASSWORD, "is_admin": False,
+        "username": f"viewer-{name}", "display_name": name, "password": ADMIN_PASSWORD, "is_admin": False,
     })
     api("PUT", f"/api/v1/admin/users/{member['id']}/permissions", {"permissions": [{
         "library_id": ctx["library_id"], "access_level": "read", "can_delete": False, "can_download": False,
     }]})
-    browser, page, _ = sign_in(ctx, mode, username=f"viewer-{mode}")
+    return sign_in(ctx, name, username=f"viewer-{name}")
+
+
+def compare(ctx, item, mode, caps, reason):
+    api = ctx["api"]
+    browser, page, _ = new_viewer(ctx, mode)
     root = ctx["worker_log"].parent / "worker" / "transcode"
     sessions, stopped = observe_jobs(page)
     requests = []
@@ -251,6 +260,120 @@ def compare(ctx, item, mode, caps, reason):
         browser.close()
 
 
+# Follow the buffer on every frame. It runs lowest just before the second and third segments arrive.
+OPENING = """rate => {
+  const p = window.opening = {stalls: [], ahead: [], assets: []};
+  document.querySelector('[data-testid="detail-play-btn"]').addEventListener('click',
+    () => p.clicked = performance.now(), {capture: true, once: true});
+  new PerformanceObserver(list => {
+    for (const {name, startTime, responseEnd} of list.getEntries()) {
+      if (name.includes('/native/')) p.assets.push([name.split('/').pop(), startTime, responseEnd]);
+    }
+  }).observe({type: 'resource'});
+  document.addEventListener('loadedmetadata', ({target: v}) => {
+    if (v.dataset?.testid !== 'prism-video-element' || p.video) return;
+    p.video = v;
+    v.playbackRate = rate;
+    const sample = now => {
+      p.first ??= now;
+      const stall = p.stalls.at(-1);
+      if (stall && !stall.length) stall.length = now - stall.began;
+      p.ahead.push([v.currentTime, v.buffered.length ? v.buffered.end(0) - v.currentTime : 0]);
+      v.requestVideoFrameCallback(sample);
+    };
+    v.requestVideoFrameCallback(sample);
+    v.addEventListener('waiting', () => {
+      if (p.first && !v.seeking) p.stalls.push({at: v.currentTime, began: performance.now(), length: 0});
+    });
+  }, true);
+}"""
+
+
+def opening(ctx, rate):
+    """Start on a single four-second segment while the encoder is only 1.5 times real time."""
+    browser, page, _ = new_viewer(ctx, f"opening-{rate}")
+
+    def capabilities(route):
+        body = route.request.post_data_json
+        body["capabilities"].update(video_codecs=["vp9"], audio_codecs=["opus"], **MODES["full"][0])
+        route.continue_(post_data=json.dumps(body))
+
+    try:
+        page.route("**/api/v1/playback/session", capabilities)
+        page.get_by_test_id(f"media-card-{FILM}").first.click(position={"x": 20, "y": 20})
+        page.get_by_test_id("detail-play-btn").wait_for()
+        page.evaluate(OPENING, rate)
+        with page.expect_response("**/api/v1/playback/session") as opened:
+            page.get_by_test_id("detail-play-btn").click()
+        assert "adaptive VP9" in opened.value.json()["decision_reason"], opened.value.json()["decision_reason"]
+        video = page.get_by_test_id(VIDEO)
+        page.wait_for_function("v => v.currentTime > 13", arg=video.element_handle(), timeout=60_000)
+        probe = page.evaluate("({video, ...rest}) => ({...rest, rate: video.playbackRate})", page.evaluate_handle("opening"))
+        first = probe["first"]
+        lowest, at = min((ahead, at) for at, ahead in probe["ahead"] if at < 12)
+        lists = [(name, round(start - first), round(end - first)) for name, start, end in probe["assets"] if ".m3u8" in name]
+        print(f"[opening {rate}x] first frame {first - probe['clicked']:.0f} ms, least buffered {lowest:.2f} s at {at:.2f} s, "
+              f"stalls {[(round(s['at'], 2), round(s['length'])) for s in probe['stalls']]}, playlists {lists}")
+        assert probe["rate"] == rate and len(probe["ahead"]) > 200, (probe["rate"], len(probe["ahead"]))
+        assert not probe["stalls"] and lowest > 0.5, (probe["stalls"], lowest)
+    finally:
+        browser.close()
+
+
+def reloads(ctx, item):
+    """A player may ask for a segment that isn't there yet. The worker holds a few such requests, not for long."""
+    api = ctx["api"]
+    job = api("POST", "/api/v1/playback/session", {"item_id": item, "start_position_ms": 0, "capabilities": {
+        "containers": ["webm"], "video_codecs": ["vp9"], "audio_codecs": ["opus"], "supports_s3_direct_decrypt": False,
+        **MODES["full"][0],
+    }})
+    playlist = urljoin(job["native_hls_url"], "main.m3u8")
+
+    def ask(query="?_HLS_msn=500", path=playlist):
+        connection = HTTPConnection(urlsplit(ctx["base"]).netloc, timeout=30)
+        connection.request("GET", path + query, headers={"Accept": "application/vnd.apple.mpegurl;reload=wait, */*"})
+        return connection
+
+    # Only hls.js says that it can wait. WebKit's own player must keep getting the playlist it can play.
+    tag = b"#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES"
+    assert ask("").getresponse().read().splitlines().count(tag) == 1
+    assert tag not in ask("", job["native_hls_url"]).getresponse().read(), "the master playlist never changes"
+    assert tag not in api("GET", playlist, raw=True)[2]
+
+    def answered(connections, seconds):
+        return select.select([connection.sock for connection in connections], [], [], seconds)[0]
+
+    held = [ask() for _ in range(4)]
+    assert not answered(held, 1.5), "a request for a missing segment was not held"
+    extra = ask()
+    assert answered([extra], 4) and extra.getresponse().status == 200, "a fifth request was held"
+    assert not answered(held, 0)
+    for connection in (*held, extra):
+        connection.close()
+    # Closing them makes room at once, long before the worker would have answered.
+    began = time.monotonic()
+    waiting = ask()
+    while answered([waiting], 1.5):
+        waiting.close()
+        assert time.monotonic() - began < 4, "closed connections still hold their places"
+        waiting = ask()
+    api("DELETE", f"/api/v1/transcode/{job['session_id']}")
+    assert answered([waiting], 3), "stopping the conversion left a request waiting"
+    assert waiting.getresponse().status == 404
+    waiting.close()
+    print("[ok] The worker held four playlist requests, let go of closed ones and answered the last when it was stopped")
+
+
+def openings(ctx, item):
+    ctx["api"]("PUT", "/api/v1/admin/settings/transcode", {
+        "max_concurrent_transcodes": 2, "hls_segment_duration_secs": 4,
+    })
+    reloads(ctx, item)
+    for rate in (1.25, 1):
+        opening(ctx, rate)
+    print("[ok] Films that start on one segment kept playing at 1.25x and 1x while the encoder caught up")
+
+
 def exercise(ctx, item, *, paced=False):
     api = ctx["api"]
     ctx["metrics"] = api("PUT", "/api/v1/admin/settings/metrics", {"enabled": True})["token"]
@@ -269,3 +392,4 @@ def exercise(ctx, item, *, paced=False):
 if __name__ == "__main__":
     run_movie_test(fixture, exercise)
     run_movie_test(fixture, lambda ctx, item: exercise(ctx, item, paced=True), pace_hls=True)
+    run_movie_test(fixture, openings, pace_hls=True)
