@@ -1666,6 +1666,10 @@ def section_up_next_and_audiobook_prefs(ctx):
     wait_until(lambda: page.get_by_test_id("audio-speed-select").input_value() == "1.75", 10, "Dune restored 1.75x")
     wait_until(lambda: page.get_by_test_id("skip-silence-btn").get_attribute("aria-pressed") == "true", 10, "Dune restored skip silence")
     page.get_by_test_id("mini-player-expand").click()
+    # At its end the book is loaded again, ready to be replayed. The next section counts bytes.
+    pause = page.get_by_test_id("mini-player").get_by_role("button", name="Pause", exact=True)
+    if pause.count():
+        pause.click()
     print("[ok] Per-book prefs: Dune restored 1.75x + skip silence ON while Neuromancer kept 1.25x + skip silence OFF")
 
 
