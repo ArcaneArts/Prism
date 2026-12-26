@@ -1,7 +1,7 @@
 import type { CreatePlaybackSessionRequest, PlaybackSessionResponse, RenewedPlaybackDto } from "@prism/api-client";
 import { DirectS3TransportError, fetchAndDecryptDirectS3ToBlobUrl } from "@prism/player";
 import { MAX_MEDIA_BLOB_BYTES, openBrowserMedia } from "./browserMedia";
-import { getDevicePlaybackPref } from "./devicePlaybackPrefs";
+import { getDevicePlaybackPref, getStreamingLimit } from "./devicePlaybackPrefs";
 import { openSession } from "./downloads";
 import { readerFetch } from "./linkRenewal";
 import { canDecrypt } from "./localCrypto";
@@ -49,6 +49,8 @@ export function createMediaPlayback() {
     if (options.player !== "audio" && getDevicePlaybackPref("sdr")) {
       capabilities.requires_sdr = true;
     }
+    const limit = getStreamingLimit(options.player === "audio" ? "listen" : "watch");
+    if (limit !== null) capabilities.max_bitrate_bps = Math.min(capabilities.max_bitrate_bps ?? limit, limit);
     // mpv decrypts by itself.
     if (options.player !== "mpv" && !canDecrypt()) capabilities.supports_s3_direct_decrypt = false;
     return openMediaPlayback({ ...request, capabilities }, options, negotiate);

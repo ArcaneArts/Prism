@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { AudioLines, Contrast, Film, History, Pencil, SkipForward, SunMoon, Tv, Users } from "lucide-react";
+import { AudioLines, Contrast, Film, Gauge, History, Pencil, SkipForward, SunMoon, Tv, Users } from "lucide-react";
 import type { UserDto } from "@prism/api-client";
 import { Button, List, ListRow, Segmented, Switch, errorText, toast } from "@prism/ui";
 import { ActivitySection, PendingSection, UploadSection } from "../import";
@@ -10,7 +10,9 @@ import { AppearanceDialog } from "../../components/AppearanceDialog";
 import { usePlaybackPreferences } from "../../components/SkipMarkerOverlay";
 import { artUrl } from "../detail/parts";
 import { openMyProfile } from "../../lib/detailStore";
-import { getDevicePlaybackPref, setDevicePlaybackPref, type DevicePlaybackPref } from "../../lib/devicePlaybackPrefs";
+import {
+  getDevicePlaybackPref, getStreamingLimit, setDevicePlaybackPref, setStreamingLimit, type DevicePlaybackPref, type QualityScope,
+} from "../../lib/devicePlaybackPrefs";
 import { useProfiles, useServerInfo } from "../../lib/queries";
 import { setThemePref, useThemePref, type ThemePref } from "../../lib/theme";
 import { setResumeOnLaunch, useResumeOnLaunchPref } from "../../lib/resumeOnLaunch";
@@ -87,6 +89,44 @@ function DevicePlaybackRow({ pref, icon, title, detail }: {
   );
 }
 
+const QUALITIES: Record<QualityScope, { bps: number | null; label: string }[]> = {
+  watch: [
+    { bps: null, label: "Original" },
+    { bps: 8_000_000, label: "8 Mbps" },
+    { bps: 4_000_000, label: "4 Mbps" },
+    { bps: 1_500_000, label: "1.5 Mbps" },
+  ],
+  listen: [
+    { bps: null, label: "Original" },
+    { bps: 256_000, label: "256 kbps" },
+    { bps: 128_000, label: "128 kbps" },
+  ],
+};
+
+/** Saves mobile data: the server converts what is above the choice. Counts from the next title. */
+function QualityRow({ scope }: { scope: QualityScope }) {
+  const [limit, setLimit] = useState(() => getStreamingLimit(scope));
+  return (
+    <ListRow
+      leading={<SettingIcon icon={Gauge} />}
+      title="Streaming quality"
+      detail={<span className="whitespace-normal">Lower it to use less data on this device</span>}
+      trailing={
+        <Segmented
+          options={QUALITIES[scope].map(({ bps, label }) => ({ value: String(bps), label, testid: `settings-quality-${bps}` }))}
+          value={String(limit)}
+          onChange={(value) => {
+            const next = value === "null" ? null : Number(value);
+            setLimit(next);
+            if (!setStreamingLimit(scope, next)) toast("Couldn't save. This change lasts until you reload.", "error");
+          }}
+        />
+      }
+      data-testid="settings-quality"
+    />
+  );
+}
+
 function WatchSettings() {
   const serverUrl = useAuthStore((state) => state.serverUrl);
   const info = useServerInfo(serverUrl);
@@ -123,6 +163,7 @@ function WatchSettings() {
             />
           }
         />
+        <QualityRow scope="watch" />
         {info.data?.supports_hdr_tone_mapping && (
           <DevicePlaybackRow
             pref="sdr"
@@ -174,6 +215,7 @@ function ListenSettings() {
           }
           data-testid="settings-normalization"
         />
+        <QualityRow scope="listen" />
       </List>
     </div>
   );
