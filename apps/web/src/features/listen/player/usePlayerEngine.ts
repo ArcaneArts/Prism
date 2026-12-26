@@ -127,6 +127,7 @@ export function usePlayerEngine({ videoActive }: { videoActive: boolean }) {
   const [deliveryLabel, setDeliveryLabel] = useState<string>("");
   const [loudness, setLoudness] = useState<LoudnessDto | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [reconnecting, setReconnecting] = useState(false);
   const retry = useRef<(() => void) | null>(null);
   const seek = useRef<((positionMs: number) => void) | null>(null);
   const [skippingSilence, setSkippingSilence] = useState(false);
@@ -249,9 +250,11 @@ export function usePlayerEngine({ videoActive }: { videoActive: boolean }) {
         stopSource();
         retry.current = loadAudio;
         setPlaying(false);
+        setReconnecting(false);
         setErrorMsg(message);
       };
       setErrorMsg(null);
+      setReconnecting(false);
       setDeliveryLabel("");
       try {
         if (!detail) {
@@ -319,20 +322,21 @@ export function usePlayerEngine({ videoActive }: { videoActive: boolean }) {
         setSessionFileId(sess.media_file_id);
         normalizerRef.current = AudioNormalizer.for(audio, normalizerRef.current);
         audio.defaultPlaybackRate = useAudioStore.getState().playbackRate;
+        const hasVideo = detail.files.some((file) => file.id === sess.media_file_id && file.video_codec);
+        /** Asks for a conversion if this browser has no decoder for what it got. */
+        const retryFormat = () => {
+          if (retryCaps || owner !== progressOwner() || typeof window.MediaSource?.isTypeSupported !== "function") return false;
+          const caps = hasVideo ? { ...LISTEN_CAPABILITIES, video_codecs: ["h264", "vp9"] } : LISTEN_CAPABILITIES;
+          retryCaps = compatibleHlsRetry((type) => MediaSource.isTypeSupported(type), caps);
+          if (!retryCaps) return false;
+          reopen(offsetMs);
+          return true;
+        };
         if (sess.delivery === "worker_hls") {
           setDeliveryLabel("Worker HLS");
-          const hasVideo = detail.files.some((file) => file.id === sess.media_file_id && file.video_codec);
           await attachWorkerHls({
-            media: audio, session: sess, positionMs: offsetMs, signal, reopen,
-            retryFormat: () => {
-              if (retryCaps || owner !== progressOwner() || typeof window.MediaSource?.isTypeSupported !== "function") return false;
-              const caps = hasVideo ? { ...LISTEN_CAPABILITIES, video_codecs: ["h264", "vp9"] } : LISTEN_CAPABILITIES;
-              retryCaps = compatibleHlsRetry((type) => MediaSource.isTypeSupported(type), caps);
-              if (!retryCaps) return false;
-              reopen(offsetMs);
-              return true;
-            },
-            resume,
+            media: audio, session: sess, positionMs: offsetMs, signal, reopen, retryFormat, resume,
+            onOutage: setReconnecting,
             fail: (message) => fail(`${message} Press Play to retry.`),
             onNativeError: () => fail("Couldn't play this audio stream. Press Play to retry."),
           });
@@ -345,10 +349,13 @@ export function usePlayerEngine({ videoActive }: { videoActive: boolean }) {
           const resolvedUrl = await sourceFor(currentItem.id, sess.media_file_id, local);
           if (signal.aborted) return;
           normalizerRef.current.prepareSource(resolvedUrl);
+          audio.addEventListener("error", () => {
+            if (audio.error?.message.includes("NO_SUPPORTED_STREAMS")) retryFormat();
+          }, { signal });
           if (source.kind === "session") {
             watchWorkerFile({
               media: audio, url: resolvedUrl, durationMs: sess.duration_ms ?? 0, signal, resume,
-              onOutage: (away) => setDeliveryLabel(away ? "Reconnecting…" : "Worker Stream"),
+              onOutage: setReconnecting,
               fail: (message) => fail(`${message} Press Play to retry.`),
               onMediaError: unplayable,
             });
@@ -616,7 +623,8 @@ export function usePlayerEngine({ videoActive }: { videoActive: boolean }) {
     isSpokenWord,
     skippingSilence,
     activeChapter,
-    deliveryLabel,
+    deliveryLabel: reconnecting ? "Reconnecting…" : deliveryLabel,
+    reconnecting,
     errorMsg,
     loudness,
     gainDb,

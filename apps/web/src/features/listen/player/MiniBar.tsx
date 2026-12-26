@@ -16,7 +16,7 @@ export const MINI_BAR_HEIGHT = "4.25rem";
  */
 export function MiniBar({ engine, coverUrl }: { engine: PlayerEngine; coverUrl: string | null }) {
   const { positionMs, durationMs, chapters, expanded, setExpanded, requestSeekMs, stop } = useAudioStore();
-  const { currentItem: item, activeChapter, errorMsg, deliveryLabel } = engine;
+  const { currentItem: item, activeChapter, errorMsg, reconnecting, deliveryLabel } = engine;
   // While dragging, the clock shows where the playhead will land.
   const [scrubMs, setScrubMs] = useState<number | null>(null);
   if (!item) return null;
@@ -51,7 +51,7 @@ export function MiniBar({ engine, coverUrl }: { engine: PlayerEngine; coverUrl: 
               className={cn("truncate text-xs", errorMsg ? "text-destructive" : "text-muted-foreground")}
               data-testid="mini-player-subtitle"
             >
-              {errorMsg ?? activeChapter?.title ?? item.authorOrArtist ?? deliveryLabel}
+              {errorMsg ?? (reconnecting ? deliveryLabel : null) ?? activeChapter?.title ?? item.authorOrArtist ?? deliveryLabel}
             </div>
           </div>
         </div>

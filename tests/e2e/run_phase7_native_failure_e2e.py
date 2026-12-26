@@ -207,18 +207,22 @@ def listen(ctx, prepared):
     with page.expect_request(lambda request: request.resource_type == "xhr" and "/native/" in request.url,
                              timeout=20_000):
         page.get_by_test_id("mini-player-scrub").press("End")
-    wait_until(lambda: "Press Play to retry." in subtitle.inner_text(), 5, "fallback message")
-    assert subtitle.inner_text() == "Couldn't play this audio stream. Press Play to retry.", subtitle.inner_text()
-    assert len(pending) == 1 and len(requests) == 2 and len(sessions) == 3
-    pending.pop().abort()
-    print("[ok] unresponsive error lookup returned to manual retry")
+    subtitle.filter(has_text="Reconnecting…").wait_for(timeout=10_000)
+    subtitle.filter(has_text="Press Play to retry.").wait_for(timeout=90_000)
+    assert subtitle.inner_text() == "The connection to the stream was lost. Press Play to retry.", subtitle.inner_text()
+    assert len(pending) > 5 and len(requests) - len(pending) == 1 and len(sessions) == 3, (len(pending), len(requests), len(sessions))
+    for request in pending:
+        request.abort()
+    pending.clear()
+    print("[ok] A worker that did not answer for a minute returned to manual retry")
     with page.expect_request(lambda request: request.resource_type == "xhr" and "/native/" in request.url,
                              timeout=20_000) as held:
         page.get_by_test_id("mini-player-toggle").click()
     with page.expect_event("requestfailed", predicate=lambda request: request == held.value, timeout=2000), \
             page.expect_response(lambda response: response.request.method == "DELETE" and "/transcode/" in response.url):
         page.get_by_test_id("mini-player").get_by_role("button", name="Stop", exact=True).click()
-    pending.pop().abort()
+    for request in pending:
+        request.abort()
     assert len(sessions) == 4 and sorted(response.json()["session_id"] for response in sessions) == sorted(stopped)
     print("[ok] Stop cancelled the error lookup and released the fourth conversion")
     browser.close()

@@ -638,6 +638,7 @@ export function VideoPlayerModal({
           await attachWorkerHls({
             media: video, session: res, positionMs: effectiveStartMs,
             signal: playback.signal, reopen, retryFormat, retryCappedVideo, resume: resumeStream, fail, onNativeError: onMediaError,
+            onOutage: (away) => setStatusMsg(away ? "Reconnecting…" : "Playing (Worker HLS)"),
           });
           if (cancelled) return;
           setStatusMsg("Playing (Worker HLS)");

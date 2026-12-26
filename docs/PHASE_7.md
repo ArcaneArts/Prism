@@ -5464,3 +5464,15 @@ timeline in the mini player work the TV and show its position.
   paused until the worker had cleared it went on at 17.3 s in a new conversion,
   and the next episode followed at 0:00.
 - Not tried on a Chromecast.
+
+## Cycle 246: play songs and books the browser can't decode
+
+Watch converts a file when the browser has no decoder for it. Listen stopped
+with an error, for example for AAC in Chromium builds without it. It now asks
+for a conversion too, at the same position. While the worker is away, the mini
+player says "Reconnecting…" instead of nothing.
+
+- A two-hour AAC audiobook resumed at 1:55:12, was finished at its end, started
+  over from the top, and resumed at one hour when left there.
+- With the worker silent for a minute, WebKit's Listen showed "Reconnecting…",
+  then offered Play to retry.

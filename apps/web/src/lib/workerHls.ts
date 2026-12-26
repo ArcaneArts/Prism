@@ -13,6 +13,8 @@ interface WorkerHlsOptions {
   retryCappedVideo?: () => boolean;
   /** Opens a new conversion where playback is, after the worker cleared this one. */
   resume: () => boolean;
+  /** The worker stopped answering, or answers again. */
+  onOutage: (away: boolean) => void;
   fail: (message: string) => void;
   onNativeError: () => void;
 }
@@ -57,7 +59,7 @@ export function nativeHlsUrl(session: PlaybackSessionResponse) {
 }
 
 export async function attachWorkerHls({
-  media, session, positionMs, signal, reopen, retryFormat, retryCappedVideo, resume, fail, onNativeError,
+  media, session, positionMs, signal, reopen, retryFormat, retryCappedVideo, resume, onOutage, fail, onNativeError,
 }: WorkerHlsOptions) {
   const { default: HlsPlayer } = await import("hls.js");
   signal.throwIfAborted();
@@ -102,7 +104,12 @@ export async function attachWorkerHls({
     };
     media.addEventListener("error", () => {
       if (!media.error || media.error.code === MediaError.MEDIA_ERR_ABORTED) return;
-      void awaitWorker(url, signal).then((answer) => {
+      void askWorker(url, signal).then((first) => {
+        signal.throwIfAborted();
+        if (!unreachable(first.status)) return first;
+        onOutage(true);
+        return awaitWorker(url, signal);
+      }).then((answer) => {
         if (!answer) fail(CONNECTION_LOST);
         else if (!handleFailure(answer.status, answer.request, true)) onNativeError();
       }).catch(() => undefined);
@@ -169,8 +176,10 @@ export async function attachWorkerHls({
         media.currentTime !== reconnectedAt) {
       // The worker may be restarting. What is buffered plays on in the meantime.
       reconnecting = true;
+      onOutage(true);
       void awaitWorker(url, signal).then((answer) => {
         reconnecting = false;
+        onOutage(false);
         reconnectedAt = media.currentTime;
         if (!answer) fail(CONNECTION_LOST);
         else if (!handleFailure(answer.status, answer.request, true)) hls.startLoad();
