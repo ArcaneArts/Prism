@@ -449,6 +449,8 @@ pub struct PlanFileRow {
     pub size_bytes: i64,
     pub container: Option<String>,
     pub is_encrypted_s3: bool,
+    /// Only solid comic archives need their page sizes to budget the offline ZIP.
+    pub comic_pages: Option<serde_json::Value>,
 }
 
 /// The files that make up each item: every part of an audiobook, otherwise the first
@@ -461,10 +463,11 @@ pub async fn plan_files(pool: &PgPool, item_ids: &[Uuid]) -> Result<Vec<PlanFile
              FROM attached_media_files
              WHERE item_id = ANY($1) AND NOT is_missing AND role IN ('primary', 'version', 'audiobook_part')
          )
-         SELECT item_id, media_file_id, size_bytes, container, is_encrypted_s3 FROM f
+         SELECT f.item_id, media_file_id, size_bytes, container, is_encrypted_s3, e.comic_pages FROM f
+         LEFT JOIN ebook_details e ON e.item_id = f.item_id AND f.container IN ('cbr', 'cb7')
          WHERE role = 'audiobook_part'
             OR (v = 1 AND NOT EXISTS (SELECT 1 FROM f p WHERE p.item_id = f.item_id AND p.role = 'audiobook_part'))
-         ORDER BY item_id, part_index NULLS FIRST, media_file_id",
+         ORDER BY f.item_id, part_index NULLS FIRST, media_file_id",
     )
     .bind(item_ids)
     .fetch_all(pool)

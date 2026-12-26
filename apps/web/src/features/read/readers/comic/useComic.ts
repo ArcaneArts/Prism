@@ -54,7 +54,7 @@ export function useComic(book: MediaItemSummaryDto) {
         const m = await comicManifest(book.id);
         if (signal.aborted) return;
         if (m.delivery === "client_ranged") {
-          const sess = await openSession({
+          const sess = m.localSession ?? await openSession({
             item_id: book.id,
             media_file_id: m.media_file_id,
             start_position_ms: null,
@@ -65,7 +65,7 @@ export function useComic(book: MediaItemSummaryDto) {
           if (signal.aborted) return;
           let src: RangeSource;
           if (sess.delivery === "s3_direct" && sess.decryption) {
-            setDelivery("Direct Encrypted S3 (Ranged Zip)");
+            setDelivery(m.localSession ? "Downloaded ZIP" : "Direct Encrypted S3 (Ranged Zip)");
             const platform = window.__PRISM_PLATFORM__;
             if (platform?.resolveEncryptedStreamUrl) {
               const localUrl = await platform.resolveEncryptedStreamUrl(sess.stream_url, sess.decryption, "application/zip");

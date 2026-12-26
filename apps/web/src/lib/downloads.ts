@@ -26,7 +26,9 @@ export interface Download {
   subtitle?: string | null;
   files: NativeVaultEntry[];
   comic?: ComicManifestResponse;
-  cover?: Blob;
+  // WebKit can reject a Blob in IndexedDB, aborting the title's entire transaction.
+  // Existing downloads can still have a Blob from an earlier build.
+  cover?: Blob | { bytes: ArrayBuffer; type: string };
   savedAt: number;
 }
 
@@ -104,12 +106,12 @@ export async function rememberDownloads(deviceId: string, held: NativeVaultEntry
   for (const [itemId, files] of holding) {
     const before = known.get(itemId);
     const same = before && JSON.stringify(before.files) === JSON.stringify(files);
-    if (same && Date.now() - before.savedAt < DETAILS_FRESH_MS) continue;
+    if (same && Date.now() - before.savedAt < DETAILS_FRESH_MS && (!isComic(before.detail) || before.comic)) continue;
     const detail = await prismClient.getItemDetail(itemId);
     const poster = detail.summary.poster_artifact_id;
     const [art, comic] = await Promise.all([
       poster ? cover(poster).catch(() => before?.cover) : undefined,
-      detail.files.some((file) => file.container === "cbz") ? prismClient.getComicManifest(itemId).catch(() => before?.comic) : undefined,
+      isComic(detail) ? prismClient.getComicManifest(itemId).catch(() => before?.comic) : undefined,
     ]);
     signal.throwIfAborted();
     if (owner !== owned()) return;
@@ -119,10 +121,10 @@ export async function rememberDownloads(deviceId: string, held: NativeVaultEntry
   }
 }
 
-async function cover(artifactId: string): Promise<Blob> {
+async function cover(artifactId: string) {
   const response = await fetch(prismClient.absoluteUrl(`/api/v1/artifacts/${artifactId}`));
   if (!response.ok) throw new Error("No cover");
-  return response.blob();
+  return { bytes: await response.arrayBuffer(), type: response.headers.get("Content-Type") ?? "" };
 }
 
 /** Signing out also empties the apps' vaults. */
@@ -191,8 +193,23 @@ export function extra<T>(itemId: string, asked: Promise<T>): Promise<T | null> {
     .then(({ value }) => value, () => null);
 }
 
-export function comicManifest(itemId: string): Promise<ComicManifestResponse> {
-  return orHere(itemId, prismClient.getComicManifest(itemId), ({ comic }) => comic ? { ...comic, delivery: "client_ranged" } : null);
+const isComic = (detail: MediaItemDetailDto) =>
+  detail.files.some((file) => ["cbz", "cbr", "cb7"].includes(file.container ?? ""));
+
+type ReaderManifest = ComicManifestResponse & { localSession?: PlaybackSessionResponse };
+
+export function comicManifest(itemId: string): Promise<ReaderManifest> {
+  return orHere<ReaderManifest>(itemId, prismClient.getComicManifest(itemId), (entry) => {
+    const { comic } = entry;
+    const copy = comic && copyFor(entry, comic.media_file_id);
+    if (!comic || !copy) return null;
+    // The worker packages RAR and 7z as ZIP. A reconnect here mustn't swap in the original.
+    const page = entry.detail.summary.progress?.ebook_locator?.page_number;
+    return {
+      ...comic, format: "zip", delivery: "client_ranged", localSession: localSession(entry, copy),
+      progress_page: page ? page - 1 : comic.progress_page,
+    };
+  });
 }
 
 /** The apps' loopback players look for the file on this device first, so it needs no address or key. */
@@ -209,20 +226,23 @@ function copyFor(entry: Download, fileId: string | null | undefined): NativeVaul
   return [...entry.files].sort((a, b) => order.indexOf(a.mediaFileId) - order.indexOf(b.mediaFileId))[0];
 }
 
+function localSession(download: Download, copy: NativeVaultEntry): PlaybackSessionResponse {
+  // A book in several files gives each one's length in its chapters.
+  const part = download.detail.chapters?.filter((chapter) => chapter.media_file_id === copy.mediaFileId) ?? [];
+  const length = part.reduce((total, chapter) => total + chapter.end_ms - chapter.start_ms, 0);
+  return {
+    session_id: randomId(), media_file_id: copy.mediaFileId, delivery: "s3_direct", stream_url: "",
+    decision_reason: "playing the copy on this device", decryption: hereAs(copy), subtitles: [],
+    duration_ms: length || (download.detail.summary.duration_ms ?? null),
+  };
+}
+
 /** Opens a title with the worker, or from this device's copy when the worker is away. */
 export async function openSession(request: CreatePlaybackSessionRequest): Promise<PlaybackSessionResponse> {
   const entry = await findDownload(request.item_id);
   const session = await orHere(request.item_id, prismClient.createPlaybackSession(request), (download): PlaybackSessionResponse | null => {
     const copy = copyFor(download, request.media_file_id);
-    if (!copy) return null;
-    // A book in several files gives each one's length in its chapters.
-    const part = download.detail.chapters?.filter((chapter) => chapter.media_file_id === copy.mediaFileId) ?? [];
-    const length = part.reduce((total, chapter) => total + chapter.end_ms - chapter.start_ms, 0);
-    return {
-      session_id: randomId(), media_file_id: copy.mediaFileId, delivery: "s3_direct", stream_url: "",
-      decision_reason: "playing the copy on this device", decryption: hereAs(copy), subtitles: [],
-      duration_ms: length || (download.detail.summary.duration_ms ?? null),
-    };
+    return copy ? localSession(download, copy) : null;
   });
   // The original plays as it is, so read the copy here instead of streaming it.
   const copy = entry && session.delivery === "worker_stream" && copyFor(entry, session.media_file_id);

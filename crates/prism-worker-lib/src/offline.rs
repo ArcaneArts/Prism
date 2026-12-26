@@ -415,7 +415,7 @@ pub async fn download(
     let purpose = PlaybackPurpose::Offline {
         device_id: &device_id,
     };
-    if !file.is_encrypted_s3 {
+    if !file.is_encrypted_s3 || crate::comics::needs_zip(file.container.as_deref()) {
         // The relay carries one request at a time, so a film would block everything else.
         if auth.via_relay {
             return Err(PrismError::BadRequest(format!(
@@ -664,7 +664,12 @@ pub async fn plan(
         .filter(|i| i.allowed)
         .map(|i| i.item_id)
         .collect();
-    let files = repo::plan_files(pool, &ids).await?;
+    let mut files = repo::plan_files(pool, &ids).await?;
+    for file in &mut files {
+        if crate::comics::needs_zip(file.container.as_deref()) {
+            crate::comics::plan_zip(&state, file).await?;
+        }
+    }
     Ok(Json(assemble(
         &device.device_id,
         device.budget_bytes,
@@ -694,6 +699,7 @@ mod tests {
             size_bytes: bytes,
             container: Some("mp4".into()),
             is_encrypted_s3: false,
+            comic_pages: None,
         }
     }
 

@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use prism_media::comic::{read_entry, scan_comic, sniff_file, ArchiveFormat};
+use prism_media::comic::{cbz_size, read_entry, scan_comic, sniff_file, write_cbz, ArchiveFormat};
 use prism_media::ebook::scan_ebook_name;
 use prism_media::scan_ebook_file;
 
@@ -60,10 +60,36 @@ fn cbz_pages_in_natural_order_with_comic_info() {
     );
 }
 
+fn check_offline_archive(path: &Path) {
+    let scan = scan_comic(path).unwrap();
+    let pages = scan.stored_pages();
+    let copy = path.with_extension("cbz");
+    let make_copy = || {
+        write_cbz(&copy, &pages, |i| {
+            read_entry(path, scan.format, &pages[i].name)
+        })
+        .unwrap();
+        std::fs::read(&copy).unwrap()
+    };
+    let bytes = make_copy();
+    assert_eq!(cbz_size(&pages), Some(bytes.len() as u64));
+    assert_eq!(make_copy(), bytes);
+    assert_eq!(scan_comic(&copy).unwrap().pages, scan.pages);
+    for page in &pages {
+        let original = read_entry(path, scan.format, &page.name).unwrap();
+        assert_eq!(page.size, Some(original.len() as u64));
+        assert_eq!(
+            read_entry(&copy, ArchiveFormat::Zip, &page.name).unwrap(),
+            original
+        );
+    }
+}
+
 #[test]
 fn cbr_is_read_with_unrar_and_is_right_to_left() {
     let (_d, dir) = fixtures();
     let path = dir.join("Moon Garden v01.cbr");
+    check_offline_archive(&path);
     assert_eq!(sniff_file(&path).unwrap(), ArchiveFormat::Rar);
     let scan = scan_ebook_file(&path).unwrap();
     assert_eq!(scan.format, "cbr");
@@ -143,6 +169,7 @@ fn cb7_pages_and_entries() {
     }
     let path = dir.join("Tide Pool 003.cb7");
     sevenz_rust2::compress_to_path(&src, &path).unwrap();
+    check_offline_archive(&path);
     assert_eq!(sniff_file(&path).unwrap(), ArchiveFormat::SevenZ);
     let scan = scan_comic(&path).unwrap();
     assert_eq!(scan.pages, ["page1.png", "page2.png", "page10.png"]);

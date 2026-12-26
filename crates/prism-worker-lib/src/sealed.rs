@@ -1,4 +1,4 @@
-//! Downloads of files that aren't encrypted in storage.
+//! Downloads of unencrypted originals and worker-generated comic archives.
 //!
 //! A device's download code takes PrismCrypt files: it checks every chunk and continues an
 //! interrupted transfer. So the worker seals other originals on the way out, with a key only the
@@ -47,6 +47,19 @@ pub(crate) struct SealedFile {
 
 impl SealedFile {
     pub(crate) async fn open(state: &WorkerState, file: &MediaFileJoinedRow) -> Result<Self> {
+        if crate::comics::needs_zip(file.container.as_deref()) {
+            let archive = crate::comics::offline_archive(state, file).await?;
+            // The ZIP and its source must never share a sealing key. Bind retries to the
+            // exact bytes, even if a future packer changes the archive layout.
+            let version = format!("cbz\n{}\n{}", file.source_object_id, archive.digest);
+            return Self::new(
+                state,
+                ResolvedDriver::Local(prism_storage::LocalFsDriver::new(archive.dir)?),
+                RelPath::parse(crate::comics::OFFLINE_ZIP)?,
+                archive.size,
+                &version,
+            );
+        }
         let source = storage_repo::get_source(state.db.pool(), file.source_id)
             .await?
             .ok_or_else(|| PrismError::NotFound("source not found".into()))?;
@@ -64,6 +77,16 @@ impl SealedFile {
             current.size_bytes,
             current.etag_or_mtime.unwrap_or_default()
         );
+        Self::new(state, driver, path, current.size_bytes, &version)
+    }
+
+    fn new(
+        state: &WorkerState,
+        driver: ResolvedDriver,
+        path: RelPath,
+        size: u64,
+        version: &str,
+    ) -> Result<Self> {
         let key = state
             .kek
             .derive_file_key(version.as_bytes(), PRISM_CRYPT_DEFAULT_CHUNK_SIZE)?;
@@ -72,7 +95,7 @@ impl SealedFile {
             path,
             header: key.header(),
             key,
-            size: current.size_bytes,
+            size,
         })
     }
 

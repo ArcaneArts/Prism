@@ -34,8 +34,12 @@ function place(summary: MediaItemSummaryDto): string | null {
   return progress.completed ? "Finished" : `${Math.max(1, Math.round(progress.percent_complete * 100))}%`;
 }
 
-function Cover({ cover, title, square }: { cover?: Blob; title: string; square: boolean }) {
-  const url = useMemo(() => cover && URL.createObjectURL(cover), [cover]);
+function Cover({ cover, title, square }: { cover: Download["cover"]; title: string; square: boolean }) {
+  const url = useMemo(() => {
+    if (!cover) return undefined;
+    const image = cover instanceof Blob ? cover : new Blob([cover.bytes], { type: cover.type });
+    return URL.createObjectURL(image);
+  }, [cover]);
   useEffect(() => () => { if (url) URL.revokeObjectURL(url); }, [url]);
   return (
     <div className={cn("w-10 shrink-0 overflow-hidden rounded", square ? "h-10" : "h-14")}>

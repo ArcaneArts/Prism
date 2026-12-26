@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use base64::{engine::general_purpose::STANDARD, Engine};
 use common::Harness;
-use prism_crypto::{encrypt_all, PrismCryptFileKey};
+use prism_crypto::{decrypt_all, encrypt_all, PrismCryptFileKey};
 use prism_media::comic::read_entry;
 use prism_media::ArchiveFormat;
 use prism_protocol::{
@@ -29,6 +29,18 @@ fn make_fixtures(dir: &Path) {
         .status()
         .unwrap()
         .success());
+    let pages = tempfile::tempdir().unwrap();
+    for i in [1, 2, 10] {
+        let name = format!("page{i}.png");
+        let page = read_entry(
+            &dir.join("Starfall Rangers 001.cbz"),
+            ArchiveFormat::Zip,
+            &name,
+        )
+        .unwrap();
+        std::fs::write(pages.path().join(name), page).unwrap();
+    }
+    sevenz_rust2::compress_to_path(pages.path(), dir.join("Tide Pool 003.cb7")).unwrap();
 }
 
 async fn wait_items(h: &Harness, titles: &[&str]) -> Vec<MediaItemSummaryDto> {
@@ -168,6 +180,11 @@ async fn comics_scan_into_read_and_serve_pages() {
     let cache = h.worker.state.config.data_dir.join("tmp/comics");
     // One extraction per file read through the worker (the CBZ page above, and this CBR).
     assert_eq!(std::fs::read_dir(&cache).unwrap().count(), 2);
+
+    check_download(&h, &m, &rar, true).await;
+    let tide = wait_items(&h, &["Tide Pool #3"]).await;
+    let seven = h.get(&format!("/api/v1/items/{}/comic", tide[0].id)).await;
+    check_download(&h, &seven, &comics.join("Tide Pool 003.cb7"), false).await;
 
     // Progress: page 4 (1-based) comes back as index 3.
     let resp = h
@@ -340,6 +357,19 @@ async fn encrypted_s3(h: &Harness, minio: &str, comics: &Path) {
         .unwrap()
     );
 
+    check_download(h, &m, &comics.join("Moon Garden v01.cbr"), false).await;
+    let path = comics.join("Tide Pool 003.cb7");
+    upload_encrypted(
+        h,
+        &src["id"],
+        "Tide Pool 003.cb7",
+        &std::fs::read(&path).unwrap(),
+    )
+    .await;
+    let tide = wait_items(h, &["Tide Pool #3"]).await;
+    let seven = h.get(&format!("/api/v1/items/{}/comic", tide[0].id)).await;
+    check_download(h, &seven, &path, true).await;
+
     // CBZ on encrypted S3: the client gets a direct, encrypted S3 session and reads pages itself.
     let m: ComicManifestResponse = h.get(&format!("/api/v1/items/{}/comic", enc_cbz.id)).await;
     assert_eq!(m.delivery, "client_ranged");
@@ -360,4 +390,103 @@ async fn encrypted_s3(h: &Harness, minio: &str, comics: &Path) {
         s["decryption"]["plaintext_size_bytes"].as_u64(),
         Some(cbz_bytes.len() as u64)
     );
+}
+
+/// Plan one book, continue a sealed download with a fresh grant and read the device's ZIP.
+async fn check_download(h: &Harness, comic: &ComicManifestResponse, original: &Path, legacy: bool) {
+    let id = comic.item_id;
+    let file = comic.media_file_id;
+    let shelf = h.post("/api/v1/bookshelves", json!({"name": id})).await;
+    h.post(
+        &format!(
+            "/api/v1/bookshelves/{}/items",
+            shelf["id"].as_str().unwrap()
+        ),
+        json!({"item_id": id}),
+    )
+    .await;
+    let device = format!("/api/v1/offline/devices/{id}");
+    let plan = format!("/api/v1/offline/plan?device_id={id}");
+    let registration = |budget: Option<u64>| json!({"device_name": "Tablet", "platform": "ios", "budget_bytes": budget});
+    h.put(&device, registration(None)).await;
+    h.post(
+        &format!("{device}/rules"),
+        json!({"kind":"bookshelf","target_id":shelf["id"]}),
+    )
+    .await;
+    let planned: Value = h.get(&plan).await;
+    assert_eq!(
+        planned["files"][0]["media_file_id"],
+        json!(file),
+        "{planned}"
+    );
+    assert_eq!(planned["files"][0]["content_type"], "cbz");
+    let size = planned["total_bytes"].as_u64().unwrap();
+    assert_eq!(planned["files"][0]["size_bytes"], size);
+    if legacy {
+        // Simulate an installation upgraded without rescanning its library.
+        sqlx::query(
+            "UPDATE ebook_details SET comic_pages =
+            (SELECT jsonb_agg(page - 'size' ORDER BY i)
+             FROM jsonb_array_elements(comic_pages) WITH ORDINALITY AS p(page,i))
+             WHERE item_id = $1",
+        )
+        .bind(id)
+        .execute(h.worker.state.db.pool())
+        .await
+        .unwrap();
+    }
+    h.put(&device, registration(Some(size - 1))).await;
+    let small: Value = h.get(&plan).await;
+    assert_eq!(small["skipped"][0]["reason"], "budget", "{small}");
+    h.put(&device, registration(Some(size))).await;
+    let exact: Value = h.get(&plan).await;
+    assert_eq!(exact["files"], planned["files"]);
+
+    let url = format!("{device}/download");
+    let grant = || h.post(&url, json!({"item_id":id,"media_file_id":file}));
+    let first = grant().await;
+    assert_eq!(first["delivery"], "worker_stream");
+    let params = &first["decryption"];
+    assert_eq!(params["plaintext_size_bytes"], size);
+    let second = grant().await;
+    assert_eq!(&second["decryption"], params);
+    let mut sealed = Vec::new();
+    for (link, range) in [(&first, "bytes=0-99"), (&second, "bytes=100-")] {
+        let reply = h
+            .http
+            .get(link["stream_url"].as_str().unwrap())
+            .header("Range", range)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(reply.status(), 206);
+        sealed.extend_from_slice(&reply.bytes().await.unwrap());
+    }
+    let decode = |field: &str| {
+        STANDARD
+            .decode(params[field].as_str().unwrap())
+            .unwrap()
+            .try_into()
+            .unwrap()
+    };
+    let key = PrismCryptFileKey::from_parts(
+        decode("file_key_b64"),
+        decode("file_salt_b64"),
+        params["chunk_size_bytes"].as_u64().unwrap() as u32,
+    )
+    .unwrap();
+    let bytes = decrypt_all(&key, &sealed).unwrap();
+    assert_eq!(bytes.len() as u64, size);
+    let output = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(output.path(), bytes).unwrap();
+    let format = prism_media::comic::sniff_file(original).unwrap();
+    for page in &comic.pages {
+        let image = read_entry(original, format, &page.name).unwrap();
+        assert_eq!(page.size_bytes, Some(image.len() as i64));
+        assert_eq!(
+            read_entry(output.path(), ArchiveFormat::Zip, &page.name).unwrap(),
+            image
+        );
+    }
 }
