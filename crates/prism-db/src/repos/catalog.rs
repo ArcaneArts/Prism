@@ -1138,7 +1138,7 @@ async fn list_child_rows(
 }
 
 /// `e` can play now: one of its files is there, on a source attached to its library.
-const PLAYABLE: &str = "EXISTS (SELECT 1 FROM attached_media_files f WHERE f.item_id = e.id \
+pub(super) const PLAYABLE: &str = "EXISTS (SELECT 1 FROM attached_media_files f WHERE f.item_id = e.id \
      AND f.role IN ('primary', 'version') AND NOT f.is_missing)";
 
 /// The show of each episode `e`, whether it is filed under a season or the show itself.
@@ -1148,7 +1148,7 @@ const EPISODE_SHOW: &str =
 
 /// `e` belongs to the show with id `show`, filed under one of its seasons or the show itself. One
 /// list of parents, because an `OR` of the two would read every episode there is.
-fn episode_of(show: &str) -> String {
+pub(super) fn episode_of(show: &str) -> String {
     format!(
         "e.parent_id = ANY (ARRAY(SELECT s.id FROM media_items s \
          WHERE s.parent_id = {show} AND s.item_kind = 'season') || {show})"

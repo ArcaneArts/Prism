@@ -7,6 +7,7 @@ use prism_core::{PrismError, Result};
 use sqlx::{FromRow, PgPool};
 use uuid::Uuid;
 
+use super::catalog::{episode_of, PLAYABLE};
 use super::db_err;
 use super::profiles::{visibility_predicate, ContentRestrictions, ProfileScope};
 
@@ -280,35 +281,48 @@ fn candidate_cols(subtitle: &str) -> String {
 /// the profile key whose progress counts.
 fn rule_sql(kind: &str) -> Option<String> {
     let sql = match kind {
-        // The next unwatched episodes of each show in progress (most recently watched first),
-        // or of the target show.
+        // The next unfinished episodes of each show in progress (most recently watched first), or of
+        // the target show. They start where Up Next does: at the episode watched last if it isn't
+        // finished, else after it. Never a special, or an episode whose file is gone.
         "next_episodes" => format!(
             "WITH shows AS (
-                 SELECT s.id, MAX(pp.last_played_at) AS last_played
-                 FROM media_items s
-                 JOIN media_items e ON e.item_kind = 'episode'
-                      AND (e.parent_id = s.id OR e.parent_id IN (SELECT id FROM media_items WHERE parent_id = s.id))
+                 SELECT show.id, MAX(pp.last_played_at) AS last_played
+                 FROM media_items show
+                 JOIN media_items e ON e.item_kind = 'episode' AND {of_show}
                  LEFT JOIN playback_progress pp ON pp.item_id = e.id AND pp.profile_key = $9
-                 WHERE s.item_kind = 'series' AND s.library_id = ANY($1) AND e.library_id = s.library_id
-                   AND (s.id = $7 OR ($7::uuid IS NULL AND pp.item_id IS NOT NULL))
-                 GROUP BY s.id
+                 WHERE show.item_kind = 'series' AND show.library_id = ANY($1) AND e.library_id = show.library_id
+                   AND (show.id = $7 OR ($7::uuid IS NULL AND pp.item_id IS NOT NULL))
+                 GROUP BY show.id
              ),
              eps AS (
-                 SELECT e.id, sh.id AS show_id, sh.last_played,
-                        ROW_NUMBER() OVER (PARTITION BY sh.id ORDER BY ed.season_number, ed.episode_number, e.sort_title) AS n
-                 FROM shows sh
-                 JOIN media_items e ON e.item_kind = 'episode'
-                      AND (e.parent_id = sh.id OR e.parent_id IN (SELECT id FROM media_items WHERE parent_id = sh.id))
-                 LEFT JOIN episode_details ed ON ed.item_id = e.id
+                 SELECT e.id, e.sort_title, show.id AS show_id, show.last_played,
+                        ed.season_number AS season, ed.episode_number AS number,
+                        COALESCE(pp.completed, FALSE) AS done, COALESCE(pp.position_ms, 0) > 0 AS started,
+                        pp.last_played_at
+                 FROM shows show
+                 JOIN media_items e ON e.item_kind = 'episode' AND {of_show}
+                 JOIN episode_details ed ON ed.item_id = e.id
                  LEFT JOIN playback_progress pp ON pp.item_id = e.id AND pp.profile_key = $9
-                 WHERE e.library_id = ANY($1) AND COALESCE(pp.completed, FALSE) = FALSE
+                 WHERE e.library_id = ANY($1) AND ed.season_number > 0
+             ),
+             place AS (
+                 SELECT DISTINCT ON (show_id) show_id, season, number FROM eps WHERE done OR started
+                 ORDER BY show_id, last_played_at DESC, season DESC, number DESC
+             ),
+             next AS (
+                 SELECT e.id, e.show_id, e.last_played,
+                        ROW_NUMBER() OVER (PARTITION BY e.show_id ORDER BY e.season, e.number, e.sort_title) AS n
+                 FROM eps e LEFT JOIN place ON place.show_id = e.show_id
+                 WHERE NOT e.done AND {PLAYABLE}
+                   AND (place.show_id IS NULL OR (e.season, e.number) >= (place.season, place.number))
              )
-             SELECT {} FROM eps JOIN media_items mi ON mi.id = eps.id
-             JOIN media_items show ON show.id = eps.show_id
+             SELECT {} FROM next JOIN media_items mi ON mi.id = next.id
+             JOIN media_items show ON show.id = next.show_id
              LEFT JOIN episode_details ed ON ed.item_id = mi.id
-             WHERE eps.n <= $8
-             ORDER BY eps.last_played DESC NULLS LAST, eps.show_id, eps.n",
-            candidate_cols("show.title || COALESCE(' · S' || ed.season_number || 'E' || ed.episode_number, '')")
+             WHERE next.n <= $8
+             ORDER BY next.last_played DESC NULLS LAST, next.show_id, next.n",
+            candidate_cols("show.title || COALESCE(' · S' || ed.season_number || 'E' || ed.episode_number, '')"),
+            of_show = episode_of("show.id"),
         ),
         // Audiobooks in progress, most recent first (or the target book).
         "audiobook_in_progress" => format!(

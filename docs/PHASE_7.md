@@ -5537,3 +5537,15 @@ measured. A song that needs converting still opens when it is due.
 Repeat one never started a song over: it stopped at the end while the bar still
 showed it playing. It starts over in both engines now. The suite also covers a
 pause and a seek with the next song ready, and turning repeat off near the end.
+
+## Cycle 251: download the next episodes, not the specials
+
+The offline rule **Next episodes** began with the first unfinished episode in
+order. Season 0 comes first, so a phone downloaded specials. It also went back to
+an unwatched first season and planned episodes whose file was gone. It now starts
+where Up Next does: at the last episode if it is only partly watched, else after
+it. `offline_test` covers a show left in its second season, with a special, a
+missing file and a finished season.
+
+The worker also finds PostgreSQL 18, after 14 to 17, because 18 can't open a
+database that an older version made.

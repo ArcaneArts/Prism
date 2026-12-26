@@ -637,6 +637,83 @@ async fn download_grants_follow_the_library_not_the_shared_file_or_write_access(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn next_episodes_go_on_where_the_show_was_left() {
+    let media = tempfile::tempdir().unwrap();
+    let h = Harness::start(media.path(), None).await;
+    let pool = h.worker.state.db.pool().clone();
+    let me: Value = ok(&h, Method::GET, &h.token, "/api/v1/auth/me", None).await;
+    let user = Uuid::parse_str(me["id"].as_str().unwrap()).unwrap();
+    let seed = Seed {
+        pool: &pool,
+        library: h.library.id,
+        source: h.source.id,
+    };
+    // A special, a first season nobody watched and a second one.
+    let (_, eps, files) = seed.show("Harbor", "TV-G", 7, 1_000).await;
+    for (ep, (season, number)) in
+        eps.iter()
+            .zip([(0, 1), (1, 1), (1, 2), (2, 1), (2, 2), (2, 3), (2, 4)])
+    {
+        sqlx::query(
+            "UPDATE episode_details SET season_number = $2, episode_number = $3 WHERE item_id = $1",
+        )
+        .bind(ep)
+        .bind(season)
+        .bind(number)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    seed.progress(user, eps[3], true, 30).await;
+    seed.progress(user, eps[0], false, 5).await;
+    sqlx::query("UPDATE source_objects SET is_missing = TRUE WHERE id = (SELECT source_object_id FROM media_files WHERE id = $1)")
+        .bind(files[4])
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let dev = "/api/v1/offline/devices/laptop";
+    let _: OfflineDeviceDto = ok(
+        &h,
+        Method::PUT,
+        &h.token,
+        dev,
+        Some(json!({"device_name": "Laptop", "platform": "desktop", "budget_bytes": null})),
+    )
+    .await;
+    let _: OfflineDeviceDto = ok(
+        &h,
+        Method::POST,
+        &h.token,
+        &format!("{dev}/rules"),
+        Some(json!({"kind": "next_episodes", "item_count": 2})),
+    )
+    .await;
+    let plan = || {
+        ok::<OfflinePlanResponse>(
+            &h,
+            Method::GET,
+            &h.token,
+            "/api/v1/offline/plan?device_id=laptop",
+            None,
+        )
+    };
+    let subtitles = |plan: &OfflinePlanResponse| -> Vec<String> {
+        plan.files
+            .iter()
+            .filter_map(|f| f.subtitle.clone())
+            .collect()
+    };
+    // Not the special, the first season or the episode whose file is gone.
+    assert_eq!(subtitles(&plan().await), ["Harbor · S2E3", "Harbor · S2E4"]);
+    // An episode that was only started stays.
+    seed.progress(user, eps[5], false, 2).await;
+    assert_eq!(subtitles(&plan().await), ["Harbor · S2E3", "Harbor · S2E4"]);
+    seed.progress(user, eps[6], true, 1).await;
+    assert!(plan().await.files.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn offline_plans_follow_rules_budget_and_profiles() {
     let media = tempfile::tempdir().unwrap();
     let h = Harness::start(media.path(), None).await;

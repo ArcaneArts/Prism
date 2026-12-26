@@ -333,7 +333,8 @@ pub fn find_postgres_bin_dir() -> Result<PathBuf> {
 
     candidates.push(PathBuf::from("/opt/homebrew/bin"));
     candidates.push(PathBuf::from("/usr/local/bin"));
-    for ver in ["17", "16", "15", "14"] {
+    // 18 comes last. Where an older one is installed too, that one made the database, and 18 can't open it.
+    for ver in ["17", "16", "15", "14", "18"] {
         candidates.push(PathBuf::from(format!(
             "/opt/homebrew/opt/postgresql@{ver}/bin"
         )));
