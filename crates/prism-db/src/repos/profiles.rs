@@ -492,10 +492,12 @@ pub fn visibility_for_kind(item_col: &str, rank_param: usize, kind: Option<&str>
     }
 }
 
+/// Passes when the item's files aren't all gone and its rating fits the restrictions.
 pub fn rating_predicate(item_col: &str, rank_param: usize) -> String {
     let unrated_param = rank_param + 1;
     format!(
-        "(${rank_param}::int IS NULL OR EXISTS (SELECT 1 FROM media_item_effective_ratings er WHERE er.item_id = {item_col} \
+        "NOT EXISTS (SELECT 1 FROM missing_items gone WHERE gone.item_id = {item_col}) \
+         AND (${rank_param}::int IS NULL OR EXISTS (SELECT 1 FROM media_item_effective_ratings er WHERE er.item_id = {item_col} \
          AND CASE WHEN prism_rating_rank(er.effective_rating) >= 1000 THEN ${unrated_param}::bool \
          ELSE prism_rating_rank(er.effective_rating) <= ${rank_param}::int END))"
     )

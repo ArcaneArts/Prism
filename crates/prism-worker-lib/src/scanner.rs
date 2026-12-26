@@ -1,8 +1,8 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, LazyLock, Mutex};
 
 use prism_core::{DetectedKind, JobType, PrismError, RelPath, Result};
-use prism_db::repos::catalog::{Discovery, ItemLinkState};
+use prism_db::repos::catalog::{Discovery, ItemLinkState, KnownObject};
 use prism_db::repos::{catalog as catalog_repo, jobs as jobs_repo, storage as storage_repo};
 use prism_protocol::ServerEvent;
 use prism_storage::ObjectMeta;
@@ -125,6 +125,77 @@ async fn list_objects(
     }
 }
 
+fn gone_objects<'a>(known: &'a [KnownObject], listed: &[ObjectMeta]) -> Vec<&'a KnownObject> {
+    let listed: HashSet<&str> = listed
+        .iter()
+        .map(|object| object.relative_path.as_str())
+        .collect();
+    known
+        .iter()
+        .filter(|object| !listed.contains(object.storage_key.as_str()))
+        .collect()
+}
+
+/// A renamed or moved file keeps its size and its modification time or ETag. When exactly one file
+/// is gone and exactly one is new with the same ones, it is that file under a new name.
+async fn follow_renames<'a>(
+    state: &WorkerState,
+    known: &[KnownObject],
+    gone: &mut Vec<&KnownObject>,
+    listed: impl Iterator<Item = &'a ObjectMeta>,
+) -> Result<()> {
+    if gone.is_empty() {
+        return Ok(());
+    }
+    let mut candidates: HashMap<(i64, &str), Option<&KnownObject>> = HashMap::new();
+    for object in gone.iter().copied().filter(|object| object.size_bytes > 0) {
+        if let Some(version) = object.etag_or_mtime.as_deref() {
+            candidates
+                .entry((object.size_bytes, version))
+                .and_modify(|entry| *entry = None)
+                .or_insert(Some(object));
+        }
+    }
+    let known: HashSet<&str> = known
+        .iter()
+        .map(|object| object.storage_key.as_str())
+        .collect();
+    let mut arrivals: HashMap<(i64, &str), Option<&ObjectMeta>> = HashMap::new();
+    for object in listed.filter(|object| !known.contains(object.relative_path.as_str())) {
+        if let Some(version) = object.etag_or_mtime.as_deref() {
+            arrivals
+                .entry((object.size_bytes as i64, version))
+                .and_modify(|entry| *entry = None)
+                .or_insert(Some(object));
+        }
+    }
+    for (version, arrival) in arrivals {
+        let (Some(arrival), Some(Some(object))) = (arrival, candidates.get(&version)) else {
+            continue;
+        };
+        let path = arrival.relative_path.as_str();
+        let filename = path.rsplit('/').next().unwrap_or(path);
+        if DetectedKind::from_file_name(filename).as_str() != object.detected_kind
+            || !catalog_repo::rename_object(state.db.pool(), object.id, path, filename).await?
+        {
+            continue;
+        }
+        gone.retain(|other| other.id != object.id);
+        if DetectedKind::from_file_name(filename).needs_probe() {
+            // The new name may say something else about the title.
+            jobs_repo::enqueue_debounced_job(
+                state.db.pool(),
+                JobType::ProbeObject,
+                serde_json::json!({ "source_object_id": object.id, "renamed": true }),
+                "source_object_id",
+                0,
+            )
+            .await?;
+        }
+    }
+    Ok(())
+}
+
 async fn has_explicit_nfo(driver: &ResolvedDriver, storage_key: &str) -> Result<bool> {
     let ResolvedDriver::Local(local) = driver else {
         return Ok(false);
@@ -160,6 +231,8 @@ async fn scan_source_into(
         .ok_or_else(|| PrismError::NotFound(format!("source {source_id} not found")))?;
 
     crate::activity::step(Some("Listing files"));
+    // Before listing, so a file that arrives meanwhile can't look like a missing one.
+    let known = catalog_repo::known_objects(state.db.pool(), source_id).await?;
     let (driver, objects) = list_objects(state, &source).await?;
 
     let attached_libs = storage_repo::list_libraries_for_source(state.db.pool(), source_id).await?;
@@ -174,6 +247,14 @@ async fn scan_source_into(
         } else {
             uploads.entry(entry.storage_key).or_insert(None);
         }
+    }
+
+    let mut gone = gone_objects(&known, &objects);
+    if !source.encrypt_s3 {
+        let new = objects
+            .iter()
+            .filter(|object| !uploads.contains_key(object.relative_path.as_str()));
+        follow_renames(state, &known, &mut gone, new).await?;
     }
 
     let total = objects.len();
@@ -300,6 +381,15 @@ async fn scan_source_into(
             if detected_kind == DetectedKind::Video {
                 videos.push(so_row);
             }
+        }
+    }
+
+    // An empty folder is more likely an unmounted drive than a deleted library.
+    if !objects.is_empty() && !gone.is_empty() {
+        let ids: Vec<Uuid> = gone.iter().map(|object| object.id).collect();
+        let missing = catalog_repo::mark_missing(state.db.pool(), &ids).await?;
+        if missing > 0 {
+            info!(source_id = %source_id, missing, "files are gone from this storage; their titles are hidden until they return");
         }
     }
 

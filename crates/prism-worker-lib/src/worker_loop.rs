@@ -306,7 +306,12 @@ async fn execute_job(state: &WorkerState, job: &jobs_repo::JobRow) -> prism_core
         "probe_object" | "identify_item" => {
             if let Some(id_str) = job.payload.get("source_object_id").and_then(|v| v.as_str()) {
                 if let Ok(so_id) = Uuid::parse_str(id_str) {
-                    crate::identifier::probe_and_identify_object(state, so_id).await?;
+                    let renamed = job.payload.get("renamed").and_then(|v| v.as_bool());
+                    if renamed == Some(true) {
+                        crate::identifier::reidentify_object(state, so_id).await?;
+                    } else {
+                        crate::identifier::probe_and_identify_object(state, so_id).await?;
+                    }
                 }
             }
             Ok(())

@@ -10,7 +10,9 @@ use sqlx::{FromRow, PgExecutor, PgPool};
 use uuid::Uuid;
 
 mod completion;
+mod missing;
 pub use completion::UploadCompletion;
+pub use missing::{known_objects, mark_missing, rename_object, KnownObject};
 
 #[derive(Debug, Clone, FromRow)]
 pub struct SourceObjectRow {

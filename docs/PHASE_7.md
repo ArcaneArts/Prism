@@ -5388,3 +5388,17 @@ over at once, as before.
   without the worker. Before, it stopped or reopened the film paused, because
   mpv reports the end before it confirms Play.
 - A conversion paused before a two-minute sleep stayed closed until Play.
+
+## Cycle 241: follow renamed files and hide deleted ones
+
+Scans never noticed that a file was gone. A renamed film became a second, dead
+version of itself, and a renamed song a second song. A file with the same size
+and modification time or ETag is now the same title under a new name, if
+exactly one is gone and one is new. Titles without a file leave the lists and
+return with their progress when the file does.
+
+- `missing_files_test` renames a film and a song and keeps their IDs, progress
+  and playlist entry. It deletes the film's default version, then the last one,
+  removes a show's only season, adds another and brings everything back.
+- An empty folder hides nothing, because it is more likely an unmounted drive.
+- Renames on encrypted storage are not followed.

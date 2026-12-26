@@ -105,6 +105,25 @@ Removing a key from Prism does not revoke it at TMDB.
   on shutdown. The worker can stop while the provider is unavailable and
   retry the lookup after restart without spending a retry attempt.
 
+### New, renamed and deleted files
+
+Storage finds new files by itself. Prism scans it when the worker starts and once an hour. It also
+watches local folders and scans them a few seconds after a copy has finished, or after ten minutes
+if files keep arriving. A drive that comes back is scanned within seconds. S3, network shares and
+cloud folders may report no changes, so there the interval decides.
+
+- To change the interval or turn automatic scans off, open the library and use the menu next to its
+  storage: every 15 minutes, 6 hours or day, or **Scans only on request**. The API takes any
+  interval from a minute to a week as `scanning.interval_secs`.
+- Migration 0029 turns automatic scans on for existing S3 storage. Each scan of a bucket costs one
+  list request per 1,000 files.
+- **Renamed or moved files** keep their title, progress and place in playlists. Prism recognizes one
+  by its size and its modification time or ETag. If two files match, or the storage encrypts its
+  files, the file under the new name is a new title.
+- **Deleted files** hide their title from lists, search and Up next. Nothing is removed. When the
+  file returns, so does the title, with its progress. A title with another version plays that one.
+- An empty folder hides nothing, because it is more likely an unmounted drive.
+
 ## 2. Collections
 
 - **Who sees what.** Every collection is visible to everyone on the server. Each viewer only sees
