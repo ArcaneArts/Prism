@@ -753,7 +753,7 @@ pub async fn search(
     let scope = auth.scope(&state).await?;
     let lib_ids = state.accessible_library_ids(&auth.user).await?;
     let restrictions = auth.restrictions(&state).await?;
-    let rows = catalog_repo::search_items(
+    let found = catalog_repo::search_items(
         state.db.pool(),
         &lib_ids,
         &query.q,
@@ -761,7 +761,16 @@ pub async fn search(
         &restrictions,
     )
     .await?;
-    Ok(Json(enrich_summaries(&state, scope, &rows).await?))
+    let (rows, shows): (Vec<_>, Vec<_>) = found
+        .into_iter()
+        .map(|hit| (hit.item, hit.show_title))
+        .unzip();
+    let mut items = enrich_summaries(&state, scope, &rows).await?;
+    for (item, show) in items.iter_mut().zip(shows) {
+        // An episode's own title rarely says which show it belongs to.
+        item.subtitle = show.or(item.subtitle.take());
+    }
+    Ok(Json(items))
 }
 
 pub async fn get_item_detail(

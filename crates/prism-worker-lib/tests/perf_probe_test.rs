@@ -153,6 +153,8 @@ async fn perf_probe_hot_paths() {
         "/api/v1/read/home",
         "/api/v1/search?q=starlight",
         "/api/v1/search?q=ep",
+        "/api/v1/search?q=artist%207",
+        "/api/v1/search?q=harbor",
         "/api/v1/car/browse?node=root",
         "/api/v1/car/browse?node=recent",
         "/api/v1/car/browse?node=albums",

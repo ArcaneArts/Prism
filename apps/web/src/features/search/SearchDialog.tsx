@@ -115,7 +115,9 @@ export function SearchDialog({
   const groups = useMemo(() => {
     const out: { tab: string; label: string; items: { item: MediaItemSummaryDto; flatIndex: number }[] }[] = [];
     let flatIndex = 0;
-    for (const meta of GROUP_META) {
+    // Results come best first: the section holding the best match leads, so Enter opens it.
+    const best = (tab: string) => results.findIndex((r) => r.client_tab === tab);
+    for (const meta of [...GROUP_META].sort((a, b) => best(a.tab) - best(b.tab))) {
       const matched = results.filter((r) => r.client_tab === meta.tab);
       if (matched.length === 0) continue;
       out.push({
@@ -213,7 +215,7 @@ export function SearchDialog({
       <div ref={listRef} className="min-h-40 space-y-5" role="listbox" aria-label="Search results" data-testid="global-search-results">
         {!debounced ? (
           <p className="py-10 text-center text-sm text-muted-foreground" data-testid="global-search-hint">
-            Type a title to search across Watch, Listen and Read. Use ↑ ↓ and Enter to open.
+            Type a title, artist, author, narrator or show. Use ↑ ↓ and Enter to open.
           </p>
         ) : searchQuery.isPending ? (
           <div className="space-y-2 py-2">

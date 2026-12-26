@@ -1135,42 +1135,117 @@ async fn list_child_rows(
     .map_err(|e| PrismError::Database(format!("list_children_items failed: {e}")))
 }
 
+/// A search result. An episode carries its show's name when the profile may see the show.
+#[derive(Debug, Clone, FromRow)]
+pub struct SearchRow {
+    #[sqlx(flatten)]
+    pub item: MediaItemRow,
+    pub show_title: Option<String>,
+}
+
+/// Titles matching `query`, or whose artist, author, narrator or show does. Best first: the exact
+/// title, titles starting with it, people, then titles containing it, shows and overviews; newest
+/// first within each, with an album ahead of its songs.
 pub async fn search_items(
     pool: &PgPool,
     library_ids: &[Uuid],
     query: &str,
     tab: Option<&str>,
     restrictions: &ContentRestrictions,
-) -> Result<Vec<MediaItemRow>> {
-    if library_ids.is_empty() || query.trim().is_empty() {
+) -> Result<Vec<SearchRow>> {
+    let query = query.split_whitespace().collect::<Vec<_>>().join(" ");
+    if library_ids.is_empty() || query.is_empty() {
         return Ok(Vec::new());
     }
-    let pattern = format!("%{}%", query.trim());
+    let mut pattern = String::from("%");
+    for c in query.chars() {
+        if matches!(c, '%' | '_' | '\\') {
+            pattern.push('\\');
+        }
+        pattern.push(c);
+    }
+    pattern.push('%');
     let (rank, unrated) = restrictions.sql_binds();
-    sqlx::query_as::<_, MediaItemRow>(&format!(
+    let has = |column: &str| format!("prism_search_key({column}) LIKE prism_search_key($4)");
+    // Every match is ranked before the profile's limits are checked, which only the best ones need:
+    // `ranked` is read in order until 50 pass. A detail row counts only for its own kind.
+    sqlx::query_as::<_, SearchRow>(&format!(
         r#"
-        SELECT id, library_id, parent_id, item_kind, client_tab, identification_state,
-               title, sort_title, original_title, overview, release_date, year, duration_ms,
-               rating_community, content_rating, external_ids, poster_artifact_id,
-               backdrop_artifact_id, trickplay_vtt_artifact_id, trickplay_sprite_artifact_id,
-               metadata_locked, added_at, updated_at
-        FROM media_items
-        WHERE library_id = ANY($1)
-          AND ($2::text IS NULL OR client_tab = $2)
-          AND item_kind <> 'extra'
-          AND (
-              search_tsv @@ plainto_tsquery('simple', $3)
-              OR title ILIKE $4
-          )
-          AND {}
-        ORDER BY added_at DESC
+        WITH titles AS (
+            SELECT id, item_kind,
+                   CASE WHEN prism_search_key($3) IN (name, original) THEN 0
+                        WHEN starts_with(name, prism_search_key($3))
+                          OR starts_with(original, prism_search_key($3)) THEN 1
+                        ELSE 3 END AS rank
+            FROM (SELECT id, item_kind, prism_search_key(title) AS name,
+                         prism_search_key(original_title) AS original
+                  FROM media_items
+                  WHERE library_id = ANY($1) AND ({title} OR {original_title})
+                  OFFSET 0) named
+        ),
+        shows AS (
+            SELECT id FROM titles WHERE item_kind = 'series' AND {visible_show}
+        ),
+        hits (item_id, kind, rank) AS (
+            SELECT id, item_kind, rank FROM titles
+            UNION ALL
+            SELECT item_id, 'album', 2 FROM music_album_details WHERE {artist_name}
+            UNION ALL
+            SELECT item_id, 'track', 2 FROM music_track_details WHERE {artist_name} OR {album_artist}
+            UNION ALL
+            SELECT item_id, 'audiobook', 2 FROM audiobook_details WHERE {author} OR {narrator}
+            UNION ALL
+            SELECT item_id, 'ebook', 2 FROM ebook_details WHERE {author}
+            UNION ALL
+            SELECT item_id, 'podcast_episode', 4 FROM podcast_episode_details WHERE {show_name}
+            UNION ALL
+            SELECT e.id, 'episode', 4 FROM shows JOIN media_items e ON e.parent_id = shows.id
+            UNION ALL
+            SELECT e.id, 'episode', 4 FROM shows
+            JOIN media_items season ON season.parent_id = shows.id
+            JOIN media_items e ON e.parent_id = season.id
+            UNION ALL
+            SELECT id, item_kind, 5 FROM media_items
+            WHERE search_tsv @@ plainto_tsquery('simple', $3)
+        ),
+        ranked AS (
+            SELECT mi.id, MIN(hits.rank) AS rank,
+                   mi.item_kind IN ('season', 'episode', 'track') AS part, mi.added_at
+            FROM hits JOIN media_items mi ON mi.id = hits.item_id AND mi.item_kind = hits.kind
+            WHERE mi.library_id = ANY($1)
+              AND ($2::text IS NULL OR mi.client_tab = $2)
+              AND mi.item_kind <> 'extra'
+            GROUP BY mi.id
+            ORDER BY rank, part, mi.added_at DESC, mi.id
+        )
+        SELECT mi.id, mi.library_id, mi.parent_id, mi.item_kind, mi.client_tab, mi.identification_state,
+               mi.title, mi.sort_title, mi.original_title, mi.overview, mi.release_date, mi.year, mi.duration_ms,
+               mi.rating_community, mi.content_rating, mi.external_ids, mi.poster_artifact_id,
+               mi.backdrop_artifact_id, mi.trickplay_vtt_artifact_id, mi.trickplay_sprite_artifact_id,
+               mi.metadata_locked, mi.added_at, mi.updated_at,
+               (SELECT show.title FROM media_items parent
+                JOIN media_items show ON show.id IN (parent.id, parent.parent_id)
+                WHERE mi.item_kind = 'episode' AND parent.id = mi.parent_id
+                  AND show.item_kind = 'series' AND {visible_parent}) AS show_title
+        FROM ranked JOIN media_items mi ON mi.id = ranked.id
+        WHERE {visible}
+        ORDER BY ranked.rank, ranked.part, ranked.added_at DESC, ranked.id
         LIMIT 50
         "#,
-        visibility_predicate("media_items.id", 5)
+        title = has("title"),
+        original_title = has("original_title"),
+        artist_name = has("artist_name"),
+        album_artist = has("album_artist"),
+        author = has("author"),
+        narrator = has("narrator"),
+        show_name = has("show_name"),
+        visible_show = rating_predicate("titles.id", 5),
+        visible_parent = rating_predicate("show.id", 5),
+        visible = visibility_predicate("mi.id", 5),
     ))
     .bind(library_ids)
     .bind(tab)
-    .bind(query.trim())
+    .bind(&query)
     .bind(&pattern)
     .bind(rank)
     .bind(unrated)

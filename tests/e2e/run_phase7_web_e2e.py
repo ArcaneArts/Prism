@@ -9,6 +9,7 @@ sys.dont_write_bytecode = True
 
 from playwright.sync_api import expect, sync_playwright
 
+from run_phase3_web_e2e import make_pdf
 from run_phase4_web_e2e import Api, go, wait_until
 from run_phase6_web_e2e import ADMIN_PASSWORD, audio, listen_item, play_until, reopened_at, sign_in, start_worker, stop_worker
 
@@ -85,6 +86,8 @@ def private_views(ctx, root):
     audio(folder / "Music" / tags["artist"] / tags["album"] / "01 Private Tone.mp3", 40, 440, tags=tags)
     audio(folder / "Music" / tags["artist"] / tags["album"] / "02 Second Tone.mp3", 40, 660,
           tags={**tags, "title": "Second Tone", "track": "2"})
+    (folder / "Books").mkdir()
+    make_pdf(folder / "Books" / f"{tags['artist']}.pdf", tags["artist"], 1)
     source = api("POST", "/api/v1/admin/sources", {
         "name": "Private audio", "driver_kind": "local_fs", "root_path_or_prefix": str(folder),
         "access_mode": "read_only", "watch_enabled": False,
@@ -192,6 +195,21 @@ def private_search(ctx):
         expect(results).to_contain_text("Orchid Hall · Private Record")
         expect(results).not_to_contain_text("%")
         capture(page, page.get_by_test_id("global-search-dialog"), "private-search")
+        wait_until(lambda: any(book["title"] == "Orchid Hall" for book in api("GET", "/api/v1/read/home")["all_books"]),
+                   60, "the book named like the band")
+        options = results.get_by_role("option")
+        for typed in ("orc", "ORCHID HÁLL"):
+            with page.expect_response("**/api/v1/search?*"):
+                field.fill(typed)
+            expect(options).to_have_count(4)
+        order = options.evaluate_all("rows => rows.map(row => row.dataset.title)")
+        assert order[:2] == ["Orchid Hall", "Private Record"] and sorted(order[2:]) == ["Private Tone", "Second Tone"], order
+        expect(options.first).to_have_attribute("aria-selected", "true")
+        expect(results.locator("[data-testid^=search-group-]").first).to_have_attribute("data-testid", "search-group-read")
+        capture(page, page.get_by_test_id("global-search-dialog"), "artist-search")
+        print("[ok] A band's name found its album and songs, below the book with exactly that title")
+        field.fill("Private Tone")
+        expect(options).to_have_count(1)
         with page.expect_request("**/api/v1/playback/session") as play:
             page.get_by_test_id(f"search-play-{song['id']}").click()
         assert not play.value.post_data_json["start_position_ms"]
@@ -229,6 +247,9 @@ def private_search(ctx):
         with page.expect_response("**/api/v1/search?*") as reply:
             field.fill("Second Tone")
         assert "tab=" not in reply.value.url and reply.value.json() == []
+        with page.expect_response("**/api/v1/search?*") as reply:
+            field.fill("orchid")
+        assert reply.value.json() == [], "the band's name gave away hidden titles"
         expect(page.get_by_test_id("global-search-empty")).to_be_visible()
         expect(results.get_by_role("option")).to_have_count(0)
         print("[ok] Kids search starts blank, drops a delayed main reply and returns no unrated songs")

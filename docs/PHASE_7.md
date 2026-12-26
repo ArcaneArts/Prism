@@ -5221,3 +5221,18 @@ once with its reason.
 - `embedded_lifecycle_test` makes PostgreSQL wait one second before it answers
   a connection. The previous code failed with the same message after 30 s. The
   new one started, and the other four lifecycle tests passed.
+
+## Cycle 229: search by artist, author, narrator and show
+
+Search read titles and overviews only and returned the 50 newest matches. A
+band, writer or narrator found nothing, and an exact title could lose its
+place to 50 newer partial ones. A query now also matches those people and an
+episode's show. The exact title comes first, then titles that start with the
+query, then people, then the rest. Accents and curly quotes no longer matter.
+
+- Library access and profile limits apply before the 50 are counted. A show's
+  name finds its episodes only for profiles that may see the show.
+- In Chromium, the search dialog found the same titles by artist, author and
+  narrator, and a kids profile found none of the restricted ones. It was
+  checked at 390 px in dark and at 1280 px in light.
+- Migration 0028 adds indexes without rewriting a table.
