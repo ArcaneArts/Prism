@@ -5249,3 +5249,16 @@ minute left, or 5 % of an episode shorter than 20 minutes, counted over the
 whole book. Films and episodes stay at 92 % and songs at 95 %. A finished title
 starts at 0:00 wherever Play is pressed. Migration 0028 reopens audiobooks and
 podcasts that the old rule had closed with more than a minute left.
+
+## Cycle 231: recover films on Apple TV
+
+In muted AVPlayer runs a plain file recovered by itself from a 15 s outage, but
+stayed frozen after 30 s or a refused link, without an error. A growing
+conversion recovered after about 20 s and failed after about 30 s. The app now
+asks the worker for up to a minute, then reopens the film at its last position,
+at most once without progress. A failure that arrives during a status check is
+no longer dropped, and a paused film stays paused when its conversion reopens.
+
+- Nine new `swift test` cases cover this. Eight fail on the old code.
+- Not tried on an Apple TV or a simulator. Files played directly from S3 have
+  no recovery test.

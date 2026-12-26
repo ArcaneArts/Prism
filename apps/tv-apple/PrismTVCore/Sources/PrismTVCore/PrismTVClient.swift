@@ -106,7 +106,17 @@ public final class PrismTVClient: @unchecked Sendable {
     /// Whether the worker still has a conversion, by its private playlist. Nil when it can't be reached.
     func conversionStatus(_ path: String) async -> Int? {
         guard let url = URL(string: "\(baseURL.absoluteString)\(path)") else { return nil }
-        let request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 5)
+        return await status(URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 5))
+    }
+
+    /// Whether a playing file can still be read, by its first byte. Nil when its server can't be reached.
+    func fileStatus(_ url: URL) async -> Int? {
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 5)
+        request.setValue("bytes=0-0", forHTTPHeaderField: "Range")
+        return await status(request)
+    }
+
+    private func status(_ request: URLRequest) async -> Int? {
         let response = try? await session.data(for: request).1
         return (response as? HTTPURLResponse)?.statusCode
     }

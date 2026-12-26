@@ -15,13 +15,23 @@ public final class TVPlayback: ObservableObject {
     private let loopback: LoopbackDecryptServer
     private let itemId: String
     private(set) var session: TVPlaybackSession?
+    private var streamURL: URL?
     private var loopbackURL: URL?
     private var status: NSKeyValueObservation?
     private var observers: [NSObjectProtocol] = []
     private var transport: NSKeyValueObservation?
+    /// Since when the viewer has the film paused.
     private var pausedSince: Date?
     private var lastPositionMs: Int64 = 0
-    private var resuming = false
+    /// The current item ended with an error, so only reopening continues it.
+    private var failed = false
+    private var recovery: Task<Void, Never>?
+    /// Where a broken stream was last reopened.
+    private var reopenedMs: Int64?
+    /// How long to ask a worker that doesn't answer.
+    var patience: Duration = .seconds(60)
+    /// How long a file may wait without loading anything from a worker that does answer.
+    var silence: Duration = .seconds(10)
     private var clock: Any?
     private var lastSavedMs: Int64?
     private var closed = false
@@ -66,6 +76,8 @@ public final class TVPlayback: ObservableObject {
                 )
             }.value
             session = opened
+            lastPositionMs = startMs
+            pausedSince = autoplay ? nil : Date()
             guard !closed, !Task.isCancelled else {
                 await stop().value
                 return
@@ -73,6 +85,7 @@ public final class TVPlayback: ObservableObject {
             let url = try await PrismTVPlaybackResolver.resolvePlayableURL(
                 session: opened, baseURL: client.baseURL, accessToken: client.accessToken, loopback: loopback
             )
+            streamURL = url
             if opened.delivery == "s3_direct", opened.decryption != nil { loopbackURL = url }
             guard !closed, !Task.isCancelled else {
                 await stop().value
@@ -104,7 +117,7 @@ public final class TVPlayback: ObservableObject {
                 NotificationCenter.default.addObserver(
                     forName: .AVPlayerItemPlaybackStalled, object: item, queue: .main
                 ) { [weak self] _ in
-                    MainActor.assumeIsolated { _ = Task { await self?.resumeIfCleared() } }
+                    MainActor.assumeIsolated { self?.recover() }
                 },
             ]
             // After a long pause AVPlayer plays what it has buffered before it misses the rest.
@@ -167,38 +180,113 @@ public final class TVPlayback: ObservableObject {
     }
 
     private func fail() {
-        Task {
-            if await resumeIfCleared() { return }
-            guard !closed, !resuming else { return }
-            errorMessage = "The video couldn't be played. Close the player and try again."
-            stop()
-        }
+        failed = true
+        recover()
     }
 
     private func transportChanged() {
-        if player.timeControlStatus == .paused {
-            pausedSince = pausedSince ?? Date()
-        } else if let since = pausedSince {
+        guard let item = player.currentItem else { return }
+        switch player.timeControlStatus {
+        case .paused:
+            // A failure pauses the player too, right after reporting it, but the viewer didn't.
+            if !failed, item.status != .failed { pausedSince = pausedSince ?? Date() }
+        case .waitingToPlayAtSpecifiedRate where !isConversion:
+            pausedSince = nil
+            recover()
+        default:
+            let since = pausedSince
             pausedSince = nil
             // The worker keeps an unread conversion for at least a minute.
-            if Date().timeIntervalSince(since) > 50 { Task { await resumeIfCleared() } }
+            if isConversion, let since, Date().timeIntervalSince(since) > 50 { recover() }
         }
+    }
+
+    private var isConversion: Bool { session?.delivery == "worker_hls" }
+
+    /// Finds out why the stream stopped, then continues it or says that it can't be played. One
+    /// check runs at a time: a failure that arrives during it is settled by its answer.
+    private func recover() {
+        guard !closed, recovery == nil else { return }
+        recovery = Task {
+            repeat {
+                if let session {
+                    if isConversion { await checkConversion(session) } else { await checkFile(session) }
+                } else {
+                    failed = false
+                }
+            } while failed && !closed
+            recovery = nil
+        }
+    }
+
+    private func isCurrent(_ checked: TVPlaybackSession) -> Bool {
+        !closed && session?.sessionId == checked.sessionId
     }
 
     /// Continues in a new conversion if the worker cleared this one during a long pause (410) or
     /// no longer knows it after a restart (401). One that somebody stopped (404) stays stopped.
-    @discardableResult
-    private func resumeIfCleared() async -> Bool {
-        guard !closed, !resuming, let current = session, current.delivery == "worker_hls",
-              let path = current.nativeHlsUrl else { return false }
-        resuming = true
-        defer { resuming = false }
-        let status = await client.conversionStatus(path)
-        guard status == 410 || status == 401, !closed, session?.sessionId == current.sessionId else { return false }
+    private func checkConversion(_ current: TVPlaybackSession) async {
+        let began = ContinuousClock.now
+        while true {
+            let status = await client.conversionStatus(current.nativeHlsUrl ?? "")
+            guard isCurrent(current) else { return }
+            if status == 410 || status == 401 { return await reopen(current) }
+            // AVPlayer keeps asking for a playlist by itself, and reports when it gives up.
+            guard failed else { return }
+            if status == 404 { return giveUp() }
+            if let status, status < 500 { return await reopenOnce(current) }
+            if ContinuousClock.now - began > patience { return giveUp() }
+            try? await Task.sleep(for: .seconds(1))
+        }
+    }
+
+    /// AVPlayer asks for the rest of a lost file once more, then waits forever without an error.
+    /// Reopen it when its server is back or refuses the old link.
+    private func checkFile(_ current: TVPlaybackSession) async {
+        guard let url = streamURL else { return giveUp() }
+        let clock = ContinuousClock()
+        let began = clock.now
+        var loaded = loadedSeconds, loadedAt = began, lost = false
+        while true {
+            // Most waits are only buffering and end by themselves.
+            if !failed || lost { try? await Task.sleep(for: .seconds(1)) }
+            guard isCurrent(current), failed || waiting else { return }
+            let status = await client.fileStatus(url)
+            guard isCurrent(current), failed || waiting else { return }
+            guard let status, status < 500 else {
+                if clock.now - began > patience { return giveUp() }
+                lost = true
+                continue
+            }
+            if loadedSeconds != loaded { (loaded, loadedAt) = (loadedSeconds, clock.now) }
+            guard failed || lost || status >= 400 || clock.now - loadedAt > silence else { continue }
+            return await reopenOnce(current)
+        }
+    }
+
+    private var waiting: Bool { player.timeControlStatus == .waitingToPlayAtSpecifiedRate }
+
+    private var loadedSeconds: Double {
+        player.currentItem?.loadedTimeRanges.reduce(0) { $0 + $1.timeRangeValue.duration.seconds } ?? 0
+    }
+
+    /// Reopening where that has already failed would only repeat it.
+    private func reopenOnce(_ current: TVPlaybackSession) async {
+        if let reopenedMs, abs(lastPositionMs - reopenedMs) < 1_000 { return giveUp() }
+        reopenedMs = lastPositionMs
+        await reopen(current)
+    }
+
+    private func reopen(_ current: TVPlaybackSession) async {
         let position = lastPositionMs
+        let paused = pausedSince != nil
         await release(saveProgress: false).value
-        await open(at: position, mediaFileId: current.mediaFileId, autoplay: true)
-        return true
+        await open(at: position, mediaFileId: current.mediaFileId, autoplay: !paused)
+    }
+
+    private func giveUp() {
+        errorMessage = "The video couldn't be played. Close the player and try again."
+        stop()
     }
 
     @discardableResult
@@ -213,6 +301,7 @@ public final class TVPlayback: ObservableObject {
         observers = []
         transport = nil
         pausedSince = nil
+        failed = false
         if let clock { player.removeTimeObserver(clock) }
         clock = nil
         player.pause()
@@ -225,6 +314,7 @@ public final class TVPlayback: ObservableObject {
         player.replaceCurrentItem(with: nil)
         if let loopbackURL { loopback.unregister(loopbackURL) }
         loopbackURL = nil
+        streamURL = nil
         let opened = session
         session = nil
         return Task { [client, itemId] in
