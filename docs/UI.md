@@ -346,13 +346,16 @@ Listen's audio bookmarks reuse Read's `AnnotationsPanel`, the one cross-feature 
   taps pause while zoomed so they don't fight panning.
 - The next two views and the previous one load ahead. The bar's badge says where pages come
   from: Worker Stream, Direct S3 or Direct Encrypted S3 (ranged zip), or Worker Pages for CBR
-  and CB7.
+  and CB7. When reading the copy on this device, the badge says **Downloaded ZIP**.
 
 ### Offline rules
 
 - `lib/downloads.ts` keeps the details of downloaded titles in IndexedDB. Players and readers open titles
   through its `openSession`, `itemDetail` and `comicManifest`, which ask the worker and use the copy on
   the device when it doesn't answer. `lib/connection.ts` says whether it is away.
+- A downloaded CBR or CB7 contains the pages as a ZIP. The space budget uses the size
+  of that ZIP. The reader keeps the original page order, reading direction, cover and
+  last page, even if the worker reconnects while the comic is opening.
 - Settings → Offline lists the account's registered offline devices (or just the active
   sub-profile's devices). Each device has a space budget (optional GB cap) and ordered rules:
   next episodes of shows in progress (or one show), audiobooks in progress, latest podcast
