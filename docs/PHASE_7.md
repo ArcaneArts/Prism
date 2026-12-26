@@ -21,7 +21,44 @@ flow, **partial** means work or proof remains, **unbuilt** means the feature is 
 | Device picker and transfer | Verified: Cycle 112 lists live players for the current account and profile. Cycle 115 verified remote transport, redelivery and expiry. Cycle 116 verified fresh destination authorization, paused queue and track continuity, readiness gating, exact position preservation, denied-destination recovery and source withdrawal with two live clients. Cycle 216 verified retry during a stalled refresh and timeout before readiness. | Test native clients and physical-device handoff separately; keep the web flow in integrated acceptance. |
 | Native and Part B | Partial: see Phases 3–5 §4. Cycles 40–41 and 43 covered simulated receivers. Cycles 55–59 verified real libmpv decode, tracks, seeks, recovery, replay, sidecars and macOS pixels with timed ASS subtitles. Cycles 122–125 and 127 verified CarPlay's AVPlayer engine on macOS and Android Auto's Media3 engine under Robolectric with HLS, local MP3, encrypted MinIO, renewal and synced files. Cycles 126, 128 and 130 verified first sync, repairs, removal and session loss against MinIO. Cycle 132 tested delayed companion linking with a bridge double. Cycle 135 checked raw MinIO ranges and revoked renewal on both clients. Cycle 142 verified desktop command routing using bridge doubles and real headless mpv. Cycle 183 verified the car engines again with local and MinIO audio. Cycle 214 verified macOS video windows and controls without shell library paths. Cycle 244 checked the Mac's sleep assertions with real libmpv. | Test physical media keys, native room drift under 300 ms, PIN fallback, background transfers, packaged mpv controls and sound, TVs, Cast, AirPlay and closed-app car playback on hardware. |
 | Usability and performance | Partial: Phase 6 captured setup and player screens. Cycles 65–66 verified mpv menu contrast and separate HTML5 skip and seek targets at 390/820/1280/1920 px. Cycles 86, 161 and 179 measured catalog latency on 21,200 items. Cycle 179 compared four playback paths through 36 rescans with no stalls. Cycle 219 measured HLS buffering separately from seeks. Cycle 180 reduced Watch, Listen and Read home latency and restored episode numbers. | Check touch, focus and reduced motion across screens and longer play under load. |
-| Integrated acceptance | Verified on `85f4e6a`. The unskipped Phase 1–7 chain passed all 37 Phase 7 suite invocations and 12 cleanup audits. | On `9af55ce` Phases 1–6 passed with clean audits. Phase 7 stopped at its fixture self-test, whose 30 s encoder finished before the script could stop it on a busy host. Repeat the full chain with nothing else running. |
+| Integrated acceptance | Verified on `85f4e6a`, 228 cycles in: the unskipped Phase 1–7 chain passed all 37 Phase 7 suite invocations and 12 cleanup audits. | No complete chain has passed since. Cycles 229–249 passed all Rust tests and, over several runs, all 42 Phase 7 suites. With Cycles 250–255 the browser suites of Phases 2–6 passed one by one, but the two chains tried stopped in Phases 1 and 2 on test timing, fixed since. Repeat the full chain on the newest commit with nothing else running. |
+
+## Open work
+
+Paused on December 26, 2026. In this order:
+
+1. **Full acceptance chain** on the newest commit: `bash tests/e2e/run_phase7_acceptance.sh`,
+   unskipped, in a clean checkout, with `PRISM_TEST_LIBMPV_PATH` set (without it the mpv
+   tests only check the loader error). On Xcode 27.3 `strip` damages Rust macro libraries.
+   Until that is fixed, set `CARGO_PROFILE_DEV_STRIP=none` and
+   `CARGO_PROFILE_DEV_BUILD_OVERRIDE_STRIP=none`. `run_suites.py` runs the Phase 7 suites
+   side by side, but needs `cargo build --example mpv_bridge` in the desktop crate first.
+2. **CBR and CB7 offline.** Branch `wip/offline-comics` has the first half, not compiled
+   yet: comic scans record each page's unpacked size, and `write_cbz` packs pages into a
+   plain zip whose size is known beforehand. Still to do: `SealedFile::open` serves that
+   zip for RAR and 7z comics, also from encrypted S3, and the offline plan reports its
+   size. All clients refuse a download of another size. Comics scanned before need their
+   sizes measured first. The web app keeps the page list of `cbr` and `cb7` as well.
+3. **mpv guard.** Branch `wip/mpv-replaced-file` drops events of a file that mpv is
+   already replacing. No test has failed without it, so find out whether it is needed.
+
+Needs a real device or system:
+
+- iPhone and Android: uploads that go on in the background (Cycle 253), the question before
+  downloads are removed (Cycle 252), downloads without the worker (Cycle 248), and gaps
+  between songs. The head start of 0.46 s was measured in WebKit on a Mac (Cycle 250).
+- Chromecast: queues, reconnecting and captions (Cycles 242 and 245). Apple TV, AirPlay,
+  CarPlay and Android Auto: see Phases 4 and 5, §4.
+- NVENC, QSV, VAAPI and AMF, and the desktop app on Windows and Linux.
+- A computer with only PostgreSQL 18 (Cycle 251).
+
+Known limits, not planned yet:
+
+- A song that is converted, also because of a lower streaming quality, starts after a short
+  pause. The streaming quality doesn't apply to casts or the Apple TV app.
+- Files renamed on encrypted storage are not followed (Cycle 241).
+- Lists on a car screen show up to 100 titles.
+- Four films in the benchmark can't be dated without a TMDB key.
 
 ## Cycle 1: private HLS sessions
 
