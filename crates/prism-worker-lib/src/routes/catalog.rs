@@ -346,7 +346,8 @@ pub async fn watch_home(
           AND mi.library_id = ANY($2)
           AND pp.completed = FALSE
           AND pp.position_ms > 0
-          AND mi.item_kind IN ('movie', 'episode', 'unclassified_video')
+          AND mi.client_tab = 'watch'
+          AND mi.item_kind IN ('movie', 'episode', 'unclassified_video', 'podcast_episode')
           AND {vis}
         ORDER BY pp.last_played_at DESC
         LIMIT 20

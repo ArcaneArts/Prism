@@ -188,3 +188,23 @@ async fn each_kind_of_title_has_its_own_end() {
     assert_eq!(resumed.progress.as_ref().unwrap().position_ms, 30 * MINUTE);
     h.worker.shutdown().await;
 }
+
+#[tokio::test]
+async fn a_video_podcast_goes_on_in_watch() {
+    let media = tempfile::tempdir().unwrap();
+    let h = Harness::start(media.path(), None).await;
+    let talk = item(&h, "podcast_episode", "On Camera", Some(HOUR), 1).await;
+    sqlx::query("UPDATE media_items SET client_tab = 'watch' WHERE id = $1")
+        .bind(talk)
+        .execute(h.worker.state.db.pool())
+        .await
+        .unwrap();
+    for (position, shown) in [(10 * MINUTE, vec![talk]), (HOUR, vec![])] {
+        report(&h, talk, spot(position, HOUR, None)).await;
+        let home: WatchHomeResponse = h.get("/api/v1/watch/home").await;
+        let ids: Vec<Uuid> = home.continue_watching.iter().map(|i| i.id).collect();
+        assert_eq!(ids, shown);
+        assert!(continue_listening(&h).await.is_empty());
+    }
+    h.worker.shutdown().await;
+}
