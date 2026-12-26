@@ -547,6 +547,7 @@ typedef struct {
     int eof_sent;
     int step;
     int paused;
+    int64_t starting_id;
     int64_t aid;
     int64_t sid;
     int extra_subs;
@@ -628,7 +629,7 @@ int mpv_command(void *p, const char **args) {
             }
         }
         c->loaded = 1;
-        c->step = 1;
+        c->step = -3;
         pthread_cond_broadcast(&c->cv);
     } else if (strcmp(args[0], "sub-add") == 0 && args[1]) {
         /* Like mpv: no file loaded yet, no sub-add. A "bad:" URL fails to open. */
@@ -665,6 +666,10 @@ int mpv_set_property_string(void *p, const char *k, const char *v) {
 
 int mpv_get_property(void *p, const char *k, int fmt, void *out) {
     shim_ctx *c = (shim_ctx *)p;
+    if (strcmp(k, "playlist/0/id") == 0 && fmt == 4) {
+        *(int64_t *)out = 42;
+        return 0;
+    }
     if (strcmp(k, "track-list/count") == 0 && fmt == 4) {
         *(int64_t *)out = 3 + c->extra_subs;
         return 0;
@@ -710,6 +715,32 @@ mpv_event *mpv_wait_event(void *p, double timeout) {
     shim_ctx *c = (shim_ctx *)p;
     pthread_mutex_lock(&c->mu);
     memset(&c->ev, 0, sizeof(c->ev));
+    /* The player accepted entry 42 while 41 was still opening. The event
+       thread hasn't read 41's start, final position or end yet. */
+    if (c->loaded && c->step <= 0) {
+        switch (c->step++) {
+        case -3:
+        case 0:
+            c->starting_id = c->step == 1 ? 42 : 41;
+            c->ev.event_id = 6; /* START_FILE */
+            c->ev.data = &c->starting_id;
+            break;
+        case -2:
+            c->prop.name = "time-pos";
+            c->prop.format = 5;
+            c->prop.data = &c->duration;
+            c->ev.event_id = 22;
+            c->ev.data = &c->prop;
+            break;
+        case -1:
+            c->endf.reason = 0;
+            c->ev.event_id = 7;
+            c->ev.data = &c->endf;
+            break;
+        }
+        pthread_mutex_unlock(&c->mu);
+        return &c->ev;
+    }
     if (c->loaded && c->step == 1) {
         c->step = 2;
         c->ev.event_id = 8; /* FILE_LOADED */
@@ -873,6 +904,13 @@ mpv_event *mpv_wait_event(void *p, double timeout) {
             })
             .is_some(),
             "expected Duration(4200)"
+        );
+        assert!(
+            !events.lock().unwrap().iter().any(|e| matches!(
+                e,
+                MpvEvent::Position { .. } | MpvEvent::Eof
+            )),
+            "the replaced entry must not supply the new file's position or end"
         );
         assert!(
             wait_for_event(&events, Duration::from_secs(3), |e| {

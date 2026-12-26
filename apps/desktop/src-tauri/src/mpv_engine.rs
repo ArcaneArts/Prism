@@ -30,6 +30,7 @@ const MPV_FORMAT_DOUBLE: c_int = 5;
 
 const MPV_EVENT_NONE: c_int = 0;
 const MPV_EVENT_SHUTDOWN: c_int = 1;
+const MPV_EVENT_START_FILE: c_int = 6;
 const MPV_EVENT_END_FILE: c_int = 7;
 const MPV_EVENT_FILE_LOADED: c_int = 8;
 const MPV_EVENT_PLAYBACK_RESTART: c_int = 21;
@@ -61,6 +62,11 @@ struct MpvRawEventProperty {
     name: *const c_char,
     format: c_int,
     data: *mut c_void,
+}
+
+#[repr(C)]
+struct MpvRawEventStartFile {
+    playlist_entry_id: i64,
 }
 
 #[repr(C)]
@@ -135,6 +141,8 @@ struct MpvHandle {
     ctx: *mut c_void,
     syms: MpvSymbols,
     file_tracks: Mutex<Arc<tracks::FileTracks>>,
+    /// Until START_FILE for this playlist entry, queued file events belong to an older load.
+    pending_entry: Mutex<Option<i64>>,
     _library: Library,
 }
 
@@ -353,6 +361,7 @@ impl MpvEngine {
             ctx,
             syms,
             file_tracks: Mutex::default(),
+            pending_entry: Mutex::default(),
             _library: lib,
         });
 
@@ -442,6 +451,9 @@ impl MpvEngine {
         subtitles: Vec<MpvSidecar>,
         mode: MpvLoadMode,
     ) -> Result<(), String> {
+        // Keep the event thread from consuming START_FILE before we know which entry
+        // loadfile selected. IDs distinguish even two opens of the same URL.
+        let mut pending = self.handle.pending_entry.lock().unwrap();
         self.handle
             .prepare_tracks(stream_start_ms, subtitles, mode)?;
         self.handle.finish_preroll()?;
@@ -461,7 +473,9 @@ impl MpvEngine {
         } else {
             self.handle.set_prop_str("start", "none")?;
         }
-        self.handle.run_cmd(&["loadfile", url, "replace"])
+        self.handle.run_cmd(&["loadfile", url, "replace"])?;
+        *pending = self.handle.get_prop_i64("playlist/0/id");
+        Ok(())
     }
 
     pub fn play(&self) -> Result<(), String> {
@@ -555,11 +569,32 @@ fn event_loop(
             continue;
         }
         let ev = unsafe { &*ev_ptr };
+        if ev.event_id == MPV_EVENT_SHUTDOWN {
+            break;
+        }
+        let replacing = {
+            let mut pending = handle.pending_entry.lock().unwrap();
+            if ev.event_id == MPV_EVENT_START_FILE && !ev.data.is_null() {
+                // libmpv 2 supplies the playlist entry ID with each START_FILE.
+                let start = unsafe { &*ev.data.cast::<MpvRawEventStartFile>() };
+                if *pending == Some(start.playlist_entry_id) {
+                    *pending = None;
+                    loaded = false;
+                    waiting_for_keyframe = false;
+                }
+            }
+            pending.is_some()
+        };
+        // Pause belongs to the player, so it can change even before the new file starts.
+        if replacing && ev.event_id != MPV_EVENT_PROPERTY_CHANGE {
+            continue;
+        }
         if ev.event_id == MPV_EVENT_FILE_LOADED {
             waiting_for_keyframe =
                 handle.get_prop_str("demuxer-cache-wait").as_deref() == Some("yes");
         }
         if waiting_for_keyframe
+            && !replacing
             && (handle.get_prop_str("duration").is_none()
                 || handle
                     .demuxer_cache()
@@ -572,7 +607,6 @@ fn event_loop(
         }
         match ev.event_id {
             MPV_EVENT_NONE => continue,
-            MPV_EVENT_SHUTDOWN => break,
             #[cfg(target_os = "macos")]
             macos::MPV_EVENT_VIDEO_RECONFIG => {
                 if let Some(picture) = &picture {
@@ -618,6 +652,9 @@ fn event_loop(
                     continue;
                 }
                 let name = unsafe { CStr::from_ptr(prop.name).to_string_lossy() };
+                if replacing && name != "pause" {
+                    continue;
+                }
                 match name.as_ref() {
                     "eof-reached" if prop.format == MPV_FORMAT_FLAG && !prop.data.is_null() => {
                         let reached = unsafe { *prop.data.cast::<c_int>() } != 0;
