@@ -236,7 +236,7 @@ fn headless_mpv_hevc_av1_mkv_or_reports_real_dlopen_error() {
                         Some(500),
                         None,
                         subtitles.clone(),
-                        MpvLoadMode::Play,
+                        MpvLoadMode::Paused,
                     )
                     .unwrap_or_else(|e| panic!("{label}: load failed: {e}"));
 
@@ -266,7 +266,15 @@ fn headless_mpv_hevc_av1_mkv_or_reports_real_dlopen_error() {
                             position_ms: 450..=900
                         })
                     ),
-                    "{label}: expected playback from 500 ms, got {first_position:?}"
+                    "{label}: expected to start at 500 ms, got {first_position:?}"
+                );
+                engine.play().unwrap();
+                assert!(
+                    wait_for_event(&events, Duration::from_secs(10), |event| {
+                        matches!(event, MpvEvent::Position { position_ms } if *position_ms > 950)
+                    })
+                    .is_some(),
+                    "{label}: expected playback to move on"
                 );
                 engine.pause().unwrap();
                 if expect_subs {
