@@ -66,7 +66,9 @@ fn decode(path: &Path) {
         Command::new("ffmpeg")
             .args(["-nostdin", "-v", "error", "-xerror", "-i"])
             .arg(path)
-            .args(["-map", "0:v:0", "-map", "0:a:0", "-f", "null", "-"]),
+            // Decode every rendition. With only the first selected, FFmpeg 9.1
+            // discards the low rendition mid-packet and -xerror aborts the read.
+            .args(["-map", "0:v", "-map", "0:a", "-f", "null", "-"]),
     );
 }
 
