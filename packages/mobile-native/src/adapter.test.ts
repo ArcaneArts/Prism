@@ -223,6 +223,15 @@ describe("createMobilePlatformAdapter", () => {
     expect(secrets.size).toBe(0);
   });
 
+  it("keeps secure storage while other logins need it", async () => {
+    const { plugin, calls, secrets } = recordingPlugin();
+    const adapter = createMobilePlatformAdapter(plugin);
+    await adapter.setSecret("relay", "key");
+    await adapter.onLogout!({ keepSecrets: true });
+    expect(calls.map((c) => c.method).slice(-2)).toEqual(["clearCarSession", "wipeOfflineVault"]);
+    expect(secrets.size).toBe(1);
+  });
+
   it("still wipes secrets and downloads when the audio and car services fail", async () => {
     const { plugin, calls, secrets } = recordingPlugin();
     const adapter = createMobilePlatformAdapter(plugin);

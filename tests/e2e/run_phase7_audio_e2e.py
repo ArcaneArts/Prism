@@ -100,10 +100,10 @@ def expect_captions(video, language, text, start=None, end=None):
     print(f"[ok] {language or 'Off'}: {text or 'no active cue'} at {video.evaluate('video => video.currentTime'):.3f} s")
 
 
-def add_library(api, media, s3_host=None):
+def add_library(api, media, s3_host=None, name="Phase 7 E2E"):
     auth = api("POST", "/api/v1/auth/bootstrap", {
         "setup_token": None, "username": "admin", "display_name": "Admin",
-        "password": ADMIN_PASSWORD, "worker_display_name": "Phase 7 E2E",
+        "password": ADMIN_PASSWORD, "worker_display_name": name,
     })
     api.token = auth["access_token"]
     if s3_host:

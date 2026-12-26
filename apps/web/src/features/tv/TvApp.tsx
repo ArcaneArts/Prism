@@ -397,7 +397,7 @@ function TvSignedIn() {
                 variant="ghost"
                 className={cn("h-12 rounded-full px-5 text-base", TV_FOCUS_RING)}
                 data-testid="tv-sign-out"
-                onClick={signOut}
+                onClick={() => void signOut()}
               >
                 <LogOut className="size-5" />
                 Sign out

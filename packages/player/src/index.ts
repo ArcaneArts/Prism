@@ -117,8 +117,11 @@ export interface PlatformAdapter {
   mpv?: NativeMpvBridge;
   /** Phone shells: the native offline sync that also runs in the background (WorkManager / BGTaskScheduler). */
   offlineSync?: NativeOfflineSync;
-  /** Called on sign-out: wipe decrypted offline caches, cached file keys, and secure tokens. */
-  onLogout?(): Promise<void>;
+  /**
+   * Called on sign-out and on a switch to another server: wipes decrypted offline caches, cached
+   * file keys, and secure tokens unless `keepSecrets`.
+   */
+  onLogout?(options?: { keepSecrets?: boolean }): Promise<void>;
 }
 
 export * from "./epubCfi";

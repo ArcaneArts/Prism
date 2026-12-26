@@ -536,4 +536,95 @@ describe("session ownership", () => {
     await expect(first).resolves.toEqual(fresh.user);
     expect(send.mock.calls.filter(([url]) => String(url).endsWith("/auth/refresh"))).toHaveLength(1);
   });
+
+  describe("with several servers", () => {
+    const others = () => JSON.parse(saved.get("prism_servers_v1") ?? "[]").map((login: { serverUrl: string }) => login.serverUrl);
+
+    async function twoServers() {
+      const tab = await signedIn();
+      await tab.state().addServer();
+      tab.state().setServerUrl("http://cabin");
+      tab.state().setAuth(auth("bo"), "cabin", "Cabin");
+      return tab;
+    }
+
+    it("stays signed in to the first one and comes back to it", async () => {
+      const { state, client } = await twoServers();
+      expect(state()).toMatchObject({ serverUrl: "http://cabin", user: { id: "bo" } });
+      expect(others()).toEqual(["http://worker"]);
+      await state().switchServer(state().others[0]!);
+      expect(state()).toMatchObject({ serverUrl: "http://worker", refreshToken: "ana-refresh", workerId: "home", offerOthers: undefined });
+      expect(state().others).toMatchObject([{ serverUrl: "http://cabin", serverName: "Cabin" }]);
+      send.mockResolvedValueOnce(Response.json(auth("ana").user));
+      await client.me();
+      expect(send.mock.calls.at(-1)?.[0]).toBe("http://worker/api/v1/auth/me");
+      expect(persisted().user.id).toBe("ana");
+      expect(onLogout).toHaveBeenLastCalledWith({ keepSecrets: true });
+    });
+
+    it("signs out of the current one only", async () => {
+      const { state } = await twoServers();
+      send.mockResolvedValue(new Response(null, { status: 204 }));
+      await state().signOut({ offerOthers: true });
+      expect(send.mock.calls.map(([url]) => url)).toEqual(["http://cabin/api/v1/auth/logout"]);
+      expect(state()).toMatchObject({ user: null, offerOthers: true });
+      expect(others()).toEqual(["http://worker"]);
+      await state().switchServer(state().others[0]!);
+      expect(state().user?.id).toBe("ana");
+      expect(others()).toEqual([]);
+      await state().signOut();
+      expect(state().offerOthers).toBeUndefined();
+      expect(onLogout).toHaveBeenLastCalledWith({ keepSecrets: false });
+    });
+
+    it("keeps one login per account", async () => {
+      const { state } = await twoServers();
+      await state().addServer();
+      state().setServerUrl("http://worker");
+      state().setAuth(auth("ana", "again"), "home");
+      expect(others()).toEqual(["http://cabin"]);
+    });
+
+    it("waits for a refresh under way, or the login would be lost", async () => {
+      const { state, client } = await signedIn();
+      const refresh = heldResponse();
+      send.mockResolvedValueOnce(denied()).mockReturnValueOnce(refresh.pending).mockResolvedValue(Response.json(auth("ana").user));
+      const request = client.me();
+      await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(2));
+      const leaving = state().addServer();
+      refresh.release(Response.json(auth("ana", "fresh")));
+      await Promise.allSettled([request, leaving]);
+      expect(state().others).toMatchObject([{ serverUrl: "http://worker", refreshToken: "fresh-refresh" }]);
+    });
+
+    it("keeps the relay key of a login it leaves, in every tab, until that login ends", async () => {
+      const secrets = new Map<string, string>();
+      vi.stubGlobal("window", { location: window.location, __PRISM_PLATFORM__: {
+        runtime: "mobile", onLogout,
+        setSecret: async (name: string, key: string) => { secrets.set(name, key); },
+        getSecret: async (name: string) => secrets.get(name) ?? null,
+        deleteSecret: async (name: string) => { secrets.delete(name); },
+      } });
+      const { state, client } = await signedIn();
+      state().setAuth(linked, "home");
+      await vi.waitFor(() => expect(secrets.size).toBe(1));
+      const { followSavedSession, useAuthStore } = await import("./store");
+      const second = await openTab();
+      const { followSavedSession: follow } = await import("./store");
+      await state().addServer();
+      follow();
+      expect(second.state().serverUrl).toBe("");
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(secrets.size).toBe(1);
+      await second.state().switchServer(second.state().others[0]!);
+      followSavedSession();
+      expect(useAuthStore.getState().user?.id).toBe("ana");
+      send.mockRejectedValueOnce(new TypeError("offline"))
+        .mockResolvedValueOnce(challenge()).mockResolvedValueOnce(verified())
+        .mockResolvedValueOnce(Response.json(linked.user));
+      expect(await client.me()).toEqual(linked.user);
+      state().clearAuth();
+      await vi.waitFor(() => expect(secrets.size).toBe(0));
+    });
+  });
 });

@@ -218,11 +218,12 @@ function mobileSessions(plugin: PrismNativePlugin) {
       }
       return true;
     },
-    onLogout() {
+    onLogout({ keepSecrets = false } = {}) {
       browsing = null;
       return write(async () => {
         const results = await Promise.allSettled([
-          plugin.clearNowPlaying(), plugin.clearCarSession(), plugin.wipeOfflineVault(), plugin.secureClear(),
+          plugin.clearNowPlaying(), plugin.clearCarSession(), plugin.wipeOfflineVault(),
+          ...(keepSecrets ? [] : [plugin.secureClear()]),
         ]);
         const failure = results.find((result) => result.status === "rejected");
         if (failure) throw failure.reason;

@@ -62,7 +62,8 @@ interface Owner {
   relay?: SavedRelay;
 }
 
-export function relayCredential(owner: Owner, lifetime: AbortSignal, secret?: string) {
+/** The key ends with the session, unless `kept` says the login stays on this device. */
+export function relayCredential(owner: Owner, lifetime: AbortSignal, kept: () => boolean, secret?: string) {
   const { serverUrl, workerId, user, relay, refreshToken } = owner;
   if (!workerId || !user || !refreshToken || !relay) return;
   const name = "relay:" + JSON.stringify([serverUrl, workerId, user.id, relay.url, relay.keyId]);
@@ -98,6 +99,7 @@ export function relayCredential(owner: Owner, lifetime: AbortSignal, secret?: st
   if (secret) persist(refreshToken);
   lifetime.addEventListener("abort", () => {
     secret = undefined;
+    if (kept()) return;
     void pending.then(async () => {
       if (mobile) await mobile.deleteSecret(name);
       else await withKeys("readwrite", keys => keys.delete(name));
@@ -110,5 +112,7 @@ export function relayCredential(owner: Owner, lifetime: AbortSignal, secret?: st
       if (!secret) tokens.unshift(token);
       persist(token);
     },
+    /** Resolves once the key opens with the newest token. */
+    saved: () => pending,
   };
 }

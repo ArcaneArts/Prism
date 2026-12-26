@@ -5549,3 +5549,18 @@ missing file and a finished season.
 
 The worker also finds PostgreSQL 18, after 14 to 17, because 18 can't open a
 database that an older version made.
+
+## Cycle 252: use several servers from one app
+
+The plan asks for a switch between workers with separate tokens and relay keys.
+The app kept one login, so visiting another server meant signing out and typing
+the password again on the way back. The account menu now has **Add a server** and
+lists the logins this device holds elsewhere. Switching waits for a token refresh
+under way, takes every open tab along and keeps the relay key of the login it
+leaves. Signing out ends the current login only.
+
+Another login opens without a password, so kids and limited profiles don't see
+them, not even after signing out. A phone keeps downloads from one server at a
+time and asks before it removes them. The new `servers` suite uses two real
+workers, two tabs and a kids profile. The phone question has not been tried on a
+device.

@@ -11,3 +11,7 @@ export function formatBytes(bytes: number): string {
   return `${unit === 0 ? value : value.toFixed(1)} ${UNITS[unit]}`;
 }
 
+/** What a server is called, or its address if it was saved without a name. */
+export function serverLabel({ serverName, serverUrl }: { serverName?: string; serverUrl: string }): string {
+  return serverName || (URL.canParse(serverUrl) ? new URL(serverUrl).host : serverUrl);
+}

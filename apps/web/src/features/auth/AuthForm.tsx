@@ -40,7 +40,7 @@ export function AuthForm({ info, disabled }: { info: ServerInfoResponse | undefi
             password,
             ...signInDevice(),
           });
-      setAuth(res, info?.worker_id);
+      setAuth(res, info?.worker_id, firstRun ? workerName : info?.display_name);
     } catch (err) {
       setError(errorText(err));
     } finally {

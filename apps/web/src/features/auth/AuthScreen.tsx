@@ -1,5 +1,8 @@
-import { Card } from "@prism/ui";
+import { useState } from "react";
+import { Server } from "lucide-react";
+import { Card, List, ListRow, errorText } from "@prism/ui";
 import { AmbientWaves } from "../../effects";
+import { serverLabel } from "../../lib/format";
 import { useMediaQuery } from "../../lib/navigation";
 import { useServerInfo } from "../../lib/queries";
 import { useAuthStore } from "../../lib/store";
@@ -11,7 +14,8 @@ import { ServerField } from "./ServerField";
  * WebGL chunk lazily and shows a static glow under reduced motion or without WebGL.
  */
 export function AuthScreen() {
-  const { serverUrl, setServerUrl } = useAuthStore();
+  const { serverUrl, setServerUrl, others, offerOthers, switchServer } = useAuthStore();
+  const [error, setError] = useState<string | null>(null);
   const info = useServerInfo(serverUrl);
   const firstRun = info.data ? !info.data.initialized : false;
   // The shader squeezes its field by the aspect ratio; on a tall screen turn it 90° so light reaches the top and bottom.
@@ -29,7 +33,22 @@ export function AuthScreen() {
           {info.data && <p className="text-sm text-muted-foreground">{firstRun ? "Create the owner account" : info.data.display_name}</p>}
         </div>
         <ServerField key={serverUrl} serverUrl={serverUrl} unreachable={info.isError} onConnect={setServerUrl} />
-        <AuthForm info={info.data} disabled={info.isError} />
+        <AuthForm info={info.data} disabled={!info.data} />
+        {offerOthers && others.length > 0 && (
+          <List title="Already signed in">
+            {others.map((login) => (
+              <ListRow
+                key={`${login.serverUrl} ${login.user.id}`}
+                icon={Server}
+                title={serverLabel(login)}
+                detail={login.user.display_name}
+                onClick={() => void switchServer(login).catch((failure) => setError(errorText(failure)))}
+                data-testid="other-server"
+              />
+            ))}
+          </List>
+        )}
+        {error && <p role="alert" className="text-sm text-red-400">{error}</p>}
       </Card>
     </div>
   );

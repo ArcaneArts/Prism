@@ -1,17 +1,20 @@
 import { useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { ChevronsUpDown, Lock, LogOut, MonitorSmartphone, Settings, UserRound, Users } from "lucide-react";
+import { ChevronsUpDown, Lock, LogOut, MonitorSmartphone, Plus, Server, Settings, UserRound, Users } from "lucide-react";
 import type { ProfileDto, UserDto } from "@prism/api-client";
-import { Menu, MenuItem, MenuLabel, MenuSeparator, cn, errorText } from "@prism/ui";
+import { Menu, MenuItem, MenuLabel, MenuSeparator, cn, errorText, toast } from "@prism/ui";
 import { useAudioStore } from "../../lib/audioStore";
 import { openMyProfile } from "../../lib/detailStore";
+import { serverLabel } from "../../lib/format";
 import { relinkCarAccount } from "../../lib/mobileBridge";
 import { queryKeys, useProfiles } from "../../lib/queries";
 import { notifyProfileSwitch } from "../../lib/sessionView";
-import { prismClient } from "../../lib/store";
+import { prismClient, useAuthStore, type OtherLogin } from "../../lib/store";
 import { artUrl } from "../detail/parts";
+import { useDownloads } from "../offline";
 import { ManageProfilesDialog } from "./ManageProfilesDialog";
 import { ProfileAvatar, profileKind } from "./ProfileAvatar";
+import { LeaveServerDialog } from "./LeaveServerDialog";
 import { UnlockDialog } from "./UnlockDialog";
 import { isRestricted, type UnlockTarget } from "./shared";
 import { rememberProgressProfile } from "../../lib/progressSync";
@@ -23,7 +26,8 @@ interface ProfileSwitcherProps {
   onSwitched: () => void;
   onOpenSettings: () => void;
   onOpenPlayers: () => void;
-  onSignOut: () => void;
+  /** `offerOthers`: the sign-in screen may offer this device's other logins. */
+  onSignOut: (options: { offerOthers: boolean }) => void;
   /**
    * `row`: avatar, name and profile kind across the sidebar footer (the menu opens from its left
    * edge). `avatar`: just the avatar, for the phone header (the menu lines up with its right edge).
@@ -92,6 +96,20 @@ export function ProfileSwitcher({ user, onSwitched, onOpenSettings, onOpenPlayer
   // The profiles one could switch to: everyone but whoever is browsing now.
   const others = profiles.filter((p) => p.id !== activeId);
   const canSwitchToMain = activeId !== null;
+
+  // Another login needs no password, so a restricted profile isn't offered one.
+  const free = profilesQuery.isSuccess && !isRestricted(active);
+  const { others: servers, addServer, switchServer } = useAuthStore();
+  const [leaving, setLeaving] = useState<{ to: OtherLogin | null } | null>(null);
+  const downloads = useDownloads();
+  const leave = (to: OtherLogin | null) => {
+    setLeaving(null);
+    (to ? switchServer(to) : addServer()).catch((failure) => toast(errorText(failure), "error"));
+  };
+  // A phone keeps downloads for one login at a time.
+  const goToServer = window.__PRISM_PLATFORM__?.runtime === "mobile" && downloads.data?.length
+    ? (to: OtherLogin | null) => setLeaving({ to })
+    : leave;
 
   return (
     <>
@@ -182,8 +200,27 @@ export function ProfileSwitcher({ user, onSwitched, onOpenSettings, onOpenPlayer
             Manage profiles
           </MenuItem>
         )}
+        {free && (
+          <>
+            <MenuSeparator />
+            {servers.map((login) => (
+              <MenuItem
+                key={`${login.serverUrl} ${login.user.id}`}
+                icon={Server}
+                onSelect={() => goToServer(login)}
+                trailing={<span className="max-w-24 truncate text-[11px] text-muted-foreground">{login.user.display_name}</span>}
+                data-testid="switch-server"
+              >
+                {serverLabel(login)}
+              </MenuItem>
+            ))}
+            <MenuItem icon={Plus} onSelect={() => goToServer(null)} data-testid="add-server">
+              Add a server
+            </MenuItem>
+          </>
+        )}
         <MenuSeparator />
-        <MenuItem icon={LogOut} tone="danger" onSelect={onSignOut} data-testid="sign-out-btn">
+        <MenuItem icon={LogOut} tone="danger" onSelect={() => onSignOut({ offerOthers: free })} data-testid="sign-out-btn">
           Sign out
         </MenuItem>
       </Menu>
@@ -205,6 +242,7 @@ export function ProfileSwitcher({ user, onSwitched, onOpenSettings, onOpenPlayer
       />
 
       {manage && <ManageProfilesDialog profiles={profiles} onClose={() => setManage(false)} />}
+      {leaving && <LeaveServerDialog onLeave={() => leave(leaving.to)} onClose={() => setLeaving(null)} />}
     </>
   );
 }

@@ -231,6 +231,7 @@ export function useServerInfo(serverUrl: string) {
   return useQuery({
     queryKey: queryKeys.serverInfo(serverUrl),
     queryFn: () => prismClient.getInfo(),
+    enabled: Boolean(serverUrl),
     retry: false,
   });
 }
