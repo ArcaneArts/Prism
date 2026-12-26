@@ -159,7 +159,7 @@ public final class LoopbackDecryptServer: @unchecked Sendable {
     /// Starts listening (idempotent) and returns the bound loopback port.
     @discardableResult
     public func start() async throws -> UInt16 {
-        if let existing = lock.sync({ listener }), existing.state == .ready { return port }
+        if let existing = lock.sync({ self.listener }), existing.state == .ready { return port }
         let params = NWParameters.tcp
         params.requiredLocalEndpoint = NWEndpoint.hostPort(host: .ipv4(.loopback), port: .any)
         params.allowLocalEndpointReuse = true
