@@ -1,7 +1,7 @@
 # Prism — Phase 6 Implementation Guide & Checklist
 
 > **Scope:** identification, sync and UI polish on hardware we already have: an identification benchmark with numbers, a private and self-healing event socket, progress and preferences per profile with newest-wins conflict handling, video name parsing v2, S3 video probing, extras and missing episodes, audiobook, podcast and lyrics metadata, a metadata editor, resume on launch (issue #1), presigned-link renewal, one scrub bar for every player, and the fixes from a fresh UI audit.
-> **Not in scope:** Part B hardware testing ([PHASE_4.md §4](./PHASE_4.md#4-deferred-to-part-b-after-hardware-testing), [PHASE_5.md §4](./PHASE_5.md#4-deferred-to-part-b-after-hardware-testing)), store submissions, entitlements and app IDs. A Spotify Connect-style remote control (see and steer playback on other devices) is deferred; Cycle 7 builds resume on launch only.
+> **Not in scope:** Part B hardware testing ([PHASE_4.md §4](./PHASE_4.md#4-deferred-to-part-b-after-hardware-testing), [PHASE_5.md §4](./PHASE_5.md#4-deferred-to-part-b-after-hardware-testing)), store submissions, entitlements and app IDs. Cycle 7 builds resume on launch only. Seeing and steering playback on other devices came in [Phase 7](./PHASE_7.md), Cycles 112, 115 and 116.
 > **Parent Blueprint:** [`docs/PLAN.md`](./PLAN.md) | **Prior Phases:** [`PHASE_1.md`](./PHASE_1.md) … [`PHASE_5.md`](./PHASE_5.md)
 
 ---
@@ -446,7 +446,7 @@ One migration per cycle that needs one. Migrations 0001–0012 are never edited.
   - The video header says Paused rather than Playing while it is paused.
 - Decisions:
   - The worker stores the state as the client gives it. Only the client reads it, and the client checks it on load and drops what it doesn't understand.
-  - A device with its own copy never takes another device's newer one: each device opens where it was. Remote control of other devices stays deferred.
+  - A device with its own copy never takes another device's newer one: each device opens where it was. Remote control of other devices came in [Phase 7](./PHASE_7.md).
   - A restored video or song doesn't start by itself.
   - Readers renew on demand rather than on a timer: they read only when a page is turned.
 
@@ -611,7 +611,7 @@ for the later WebKit failure.
 
 ## 4. Deferred
 - Everything already on Part B ([PHASE_4.md §4](./PHASE_4.md#4-deferred-to-part-b-after-hardware-testing), [PHASE_5.md §4](./PHASE_5.md#4-deferred-to-part-b-after-hardware-testing)).
-- Remote control across devices (see what plays elsewhere, steer it, move playback here). Cycle 7's server-side resume state is the groundwork.
+- ~~Remote control across devices (see what plays elsewhere, steer it, move playback here).~~ Built in [Phase 7](./PHASE_7.md), Cycles 112, 115 and 116.
 
 ---
 

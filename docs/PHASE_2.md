@@ -34,7 +34,7 @@
 - **Commit:** `feat(worker,media): add EPUB/PDF scanners, Listen/Read APIs, and 6-type identification`
 
 ### Cycle 4 — `Listen` Tab UI, Persistent Mini-Player & Video Podcast Background Audio
-- Global Zustand audio player store, `packages/player` WebCrypto direct encrypted S3 audio loader + gapless queue, full `ListenTab` (`Music`, `Audiobooks`, `Audio Podcasts`, `Queue`), persistent bottom `MiniPlayer` + expandable `NowPlayingSheet` (album art, `.lrc` lyrics, chapters, `0.75x`–`3.0x` speed, sleep timer, 15s/30s skip, WS progress sync), and Video Podcast "Minimize to Audio" handoff from `WatchTab`.
+- Global Zustand audio player store, `packages/player` WebCrypto direct encrypted S3 audio loader + queue (songs follow each other without a pause since [Phase 7, Cycle 250](./PHASE_7.md#cycle-250-albums-without-pauses-and-repeat-one)), full `ListenTab` (`Music`, `Audiobooks`, `Audio Podcasts`, `Queue`), persistent bottom `MiniPlayer` + expandable `NowPlayingSheet` (album art, `.lrc` lyrics, chapters, `0.75x`–`3.0x` speed, sleep timer, 15s/30s skip, WS progress sync), and Video Podcast "Minimize to Audio" handoff from `WatchTab`.
 - **Verification:** Vitest unit tests (queue, speed, sleep timer, multi-file audiobook timeline), `pnpm typecheck && pnpm test && pnpm build`.
 - **Commit:** `feat(web,player): build Listen tab, persistent mini-player, and video podcast audio handoff`
 

@@ -245,7 +245,7 @@ The web build (minified / gzip):
 
 ## 4. Deferred to Part B (after hardware testing)
 - Everything in [PHASE_4.md §4](./PHASE_4.md#4-deferred-to-part-b-after-hardware-testing) that this phase doesn't replace.
-- mpv's picture inside the desktop window and a real libmpv run (Cycle 5): libmpv isn't installed on this Mac, and loading it fails with the `dlopen` error quoted in Cycle 5.
+- ~~mpv's picture inside the desktop window and a real libmpv run (Cycle 5)~~: verified on macOS in [Phase 7](./PHASE_7.md), Cycles 55–59 and 214.
 - Background offline sync woken by the OS on a phone, on real Wi-Fi and cellular (Cycle 4).
 
 ---
