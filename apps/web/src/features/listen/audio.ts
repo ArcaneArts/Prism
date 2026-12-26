@@ -1,6 +1,7 @@
 import type { MediaItemSummaryDto } from "@prism/api-client";
 import type { AudioQueueItem } from "@prism/player";
 import { useAudioStore } from "../../lib/audioStore";
+import { resumeAtMs } from "../../lib/resume";
 import { prismClient } from "../../lib/store";
 
 /** Starting a title from the catalog resumes long-form media. Songs and albums start at zero. */
@@ -17,7 +18,7 @@ export function toQueueItem(item: MediaItemSummaryDto): AudioQueueItem {
     itemKind: item.item_kind,
     posterArtifactId: item.poster_artifact_id,
     durationMs: item.duration_ms,
-    startPositionMs: resumeProgress(item)?.position_ms ?? 0,
+    startPositionMs: resumeProgress(item) ? resumeAtMs(item) : 0,
   };
 }
 

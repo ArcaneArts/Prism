@@ -621,7 +621,6 @@ export function VideoPlayerModal({
         position_ms: posMs,
         percent_complete: pct,
         playback_rate: rate,
-        completed: pct >= 0.92,
         selected_audio_stream: resume.audioIndex,
         selected_subtitle_stream: null,
       });

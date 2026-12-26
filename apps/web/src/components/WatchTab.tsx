@@ -6,6 +6,7 @@ import { MoviesView } from "../features/watch/movies/MoviesView";
 import { Grid, Row } from "../features/watch/shelves";
 import { openTitle } from "../lib/detailStore";
 import { useWatchHome } from "../lib/queries";
+import { resumeAtMs, resumeShare } from "../lib/resume";
 import { prismClient } from "../lib/store";
 import { AddToCollection, CollectionCard, CollectionsView } from "../features/watch/collections";
 import { LibraryFilter } from "./LibraryFilter";
@@ -65,7 +66,7 @@ export function WatchTab({ section, onPlayItem, onGoPending }: WatchTabProps) {
   const cardSubtitle = (item: MediaItemSummaryDto) =>
     item.item_kind === "podcast_episode" ? item.author_or_artist?.trim() || "Podcast" : (item.year ?? undefined);
   const play = (item: MediaItemSummaryDto) =>
-    onPlayItem({ id: item.id, title: item.title, startPositionMs: item.progress?.position_ms });
+    onPlayItem({ id: item.id, title: item.title, startPositionMs: resumeAtMs(item) });
   const openSeries = openTitle;
   /** A tap opens the title's page; the play bubble plays (resumes) it. Shows only open. */
   const card = (item: MediaItemSummaryDto, where?: "rail") => (
@@ -76,7 +77,7 @@ export function WatchTab({ section, onPlayItem, onGoPending }: WatchTabProps) {
       meta={item.rating_community ? `★ ${item.rating_community.toFixed(1)}` : undefined}
       art={posterUrl(item)}
       placeholderIcon={item.item_kind === "series" ? Tv : item.item_kind === "podcast_episode" ? Mic : Film}
-      progress={item.progress?.percent_complete}
+      progress={resumeShare(item)}
       onClick={() => openTitle(item)}
       playable={item.item_kind !== "series"}
       onPlay={item.item_kind === "series" ? undefined : () => play(item)}

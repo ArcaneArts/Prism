@@ -2,6 +2,7 @@ import { AlertTriangle, BookOpen, FileText, Library, X } from "lucide-react";
 import type { BookshelfDto, MediaItemSummaryDto } from "@prism/api-client";
 import { Badge, IconButton, Menu, MenuItem, PosterCard } from "@prism/ui";
 import { runAction } from "../../lib/queries";
+import { resumeShare } from "../../lib/resume";
 import { TitleMenu } from "../detail/edit/TitleMenu";
 import { prismClient } from "../../lib/store";
 import { bookFormat, coverUrl, useRefreshShelves } from "./read";
@@ -33,7 +34,7 @@ export function BookCard({
       meta={pct > 0 ? `${pct}%` : undefined}
       art={coverUrl(book)}
       placeholderIcon={fmt === "PDF" ? FileText : BookOpen}
-      progress={book.progress?.percent_complete}
+      progress={resumeShare(book)}
       onClick={onOpen}
       badge={
         <div className="flex gap-1">

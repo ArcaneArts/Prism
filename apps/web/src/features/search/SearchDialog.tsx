@@ -5,6 +5,7 @@ import { ArtworkImage, Dialog, IconButton, Input, List, ListRow, Segmented, Skel
 import { useAudioStore } from "../../lib/audioStore";
 import { openTitle } from "../../lib/detailStore";
 import { useSearch } from "../../lib/queries";
+import { resumeAtMs } from "../../lib/resume";
 import { artUrl } from "../detail/parts";
 import { resumeProgress, toQueueItem } from "../listen/audio";
 
@@ -161,7 +162,7 @@ export function SearchDialog({
   const playNow = (item: MediaItemSummaryDto) => {
     onClose();
     if (isVideoPlayable(item)) {
-      onPlayVideo({ id: item.id, title: item.title, startPositionMs: item.progress?.position_ms ?? 0 });
+      onPlayVideo({ id: item.id, title: item.title, startPositionMs: resumeAtMs(item) });
       return;
     }
     if (isAudioPlayable(item)) {

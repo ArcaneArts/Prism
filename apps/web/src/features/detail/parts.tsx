@@ -4,6 +4,7 @@ import type { MediaItemSummaryDto, MissingEpisodeDto } from "@prism/api-client";
 import { formatDurationMs } from "@prism/player";
 import { ArtworkImage, ArtPlaceholder, List, ListRow, cn } from "@prism/ui";
 import { useAudioStore } from "../../lib/audioStore";
+import { resumeAtMs, resumeShare } from "../../lib/resume";
 import { prismClient } from "../../lib/store";
 
 export const artUrl = (id?: string | null) => (id ? prismClient.absoluteUrl(`/api/v1/artifacts/${id}`) : null);
@@ -21,10 +22,7 @@ export function runtime(ms?: number | null): string | null {
 }
 
 /** Partly watched or listened to (not finished, not untouched). */
-export const inProgress = (item: MediaItemSummaryDto) => {
-  const p = item.progress;
-  return Boolean(p && !p.completed && p.position_ms > 0 && p.percent_complete < 0.95);
-};
+export const inProgress = (item: MediaItemSummaryDto) => resumeAtMs(item) > 0;
 
 /** Where "Play" should start: the one in progress, else the first unfinished, else the first. */
 export function nextUp<T extends MediaItemSummaryDto>(items: T[] | undefined): T | undefined {
@@ -149,7 +147,7 @@ export function EpisodeRow({
 }) {
   const [failed, setFailed] = useState(false);
   const art = artUrl(episode.backdrop_artifact_id ?? episode.poster_artifact_id) ?? fallbackArt ?? null;
-  const pct = episode.progress?.percent_complete ?? 0;
+  const pct = resumeShare(episode);
   return (
     <button
       type="button"
@@ -168,7 +166,7 @@ export function EpisodeRow({
             <Play className="ml-0.5 h-4 w-4 fill-current" />
           </span>
         </span>
-        {pct > 0 && pct < 0.95 && (
+        {pct > 0 && pct < 1 && (
           <span className="absolute inset-x-2 bottom-2 h-1 overflow-hidden rounded-full bg-white/25">
             <span className="block h-full rounded-full bg-primary" style={{ width: `${pct * 100}%` }} />
           </span>

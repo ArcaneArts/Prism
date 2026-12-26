@@ -72,6 +72,18 @@ function publishNowPlaying(item: AudioQueueItem, playing: boolean, fallbackDurat
   });
 }
 
+/** The worker decides whether this finishes the title. */
+function saveSpot(itemId: string, positionMs: number, { durationMs, playbackRate }: { durationMs: number; playbackRate: number }) {
+  saveProgress(itemId, {
+    position_ms: Math.floor(positionMs),
+    percent_complete: Math.min(1, positionMs / durationMs),
+    playback_rate: playbackRate,
+    selected_audio_stream: null,
+    selected_subtitle_stream: null,
+    ebook_locator: null,
+  });
+}
+
 /**
  * Drives the single `<audio>` element from the audio store: negotiates the playback session
  * (worker stream, direct S3, or direct encrypted S3 decrypted in the browser), loudness
@@ -485,16 +497,7 @@ export function usePlayerEngine({ videoActive }: { videoActive: boolean }) {
         state.setSleepTimerMinutes(null);
       }
       if (state.isPlaying && state.durationMs > 0) {
-        const pct = Math.min(1, state.positionMs / state.durationMs);
-        saveProgress(currentItem.id, {
-          position_ms: Math.floor(state.positionMs),
-          percent_complete: pct,
-          playback_rate: state.playbackRate,
-          completed: pct >= 0.95,
-          selected_audio_stream: null,
-          selected_subtitle_stream: null,
-          ebook_locator: null,
-        });
+        saveSpot(currentItem.id, state.positionMs, state);
       }
     }, 5000);
     return () => window.clearInterval(timer);
@@ -542,7 +545,13 @@ export function usePlayerEngine({ videoActive }: { videoActive: boolean }) {
           return;
         }
       }
-      next();
+      if (!isSpokenWord) {
+        next();
+        return;
+      }
+      const state = useAudioStore.getState();
+      if (state.durationMs > 0) saveSpot(currentItem.id, state.durationMs, state);
+      state.finish();
     },
   };
 

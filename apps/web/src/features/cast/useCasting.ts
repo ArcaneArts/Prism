@@ -94,7 +94,6 @@ export function useCasting(opts: {
         position_ms: posMs,
         percent_complete: pct,
         playback_rate: 1,
-        completed: pct >= 0.92,
         selected_audio_stream: audioStreamIndex ?? null,
         selected_subtitle_stream: null,
       });

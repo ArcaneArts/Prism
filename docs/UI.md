@@ -233,6 +233,13 @@ Listen's audio bookmarks reuse Read's `AnnotationsPanel`, the one cross-feature 
 - A song always starts from 0:00 when it becomes current (next, previous, picking it). Audiobooks
   and episodes resume from their saved position, and remember their own playback speed and
   `Skip silence` toggle (`GET / PUT /api/v1/items/{id}/prefs`) independently per book or episode.
+- The worker decides when a title is finished (`finished_at` in `routes/catalog.rs`). An audiobook
+  or podcast episode is finished with a minute left, or 5 % of an episode shorter than 20 minutes.
+  The time left is that of the whole book, so the end of one part or chapter doesn't finish it.
+  Films and episodes are finished at 92 % and songs at 95 %.
+- A finished title starts from 0:00 wherever Play is pressed (`resumeAtMs` in `lib/resume.ts`).
+  Stop it partway and it can be resumed again. A book or episode that ends the queue goes back to
+  0:00 and waits there.
 - Opening a video pauses local audio. Closing the video leaves the queue paused at the same
   spot. Press **Play** to resume. **Audio only** instead puts the video in the audio bar at
   its current position. A song sent to a separate WebKit AirPlay receiver keeps playing.

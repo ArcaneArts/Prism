@@ -1,16 +1,19 @@
 """Play converted songs and audiobook parts, recover failures and switch to direct play."""
 
+import subprocess
 import sys
 from urllib.parse import urlsplit
 
 sys.dont_write_bytecode = True
 
-from run_phase6_web_e2e import audio, go, listen_item, sign_in, wait_until
+from run_phase6_web_e2e import audio, go, listen_item, media_state, sign_in, wait_until
 from run_phase7_audio_e2e import hear, remote_seek, run_media_test, take_request
 
 
 SONGS = [("Night Tide", 440, "256k"), ("Harbor Lights", 880, "64k")]
 BOOK = "Through the Narrows"
+LONG_BOOK, LONG_BOOK_SECONDS = "Quiet Hours", 7200
+FILM, FILM_SECONDS = "Still Water", 300
 PLAYER = "document.querySelector('[data-testid=prism-audio-element]')"
 SESSION = "**/api/v1/playback/session"
 
@@ -302,6 +305,140 @@ def resume_shelves(ctx, prepared):
         browser.close()
 
 
+def silent_library(media):
+    """Two hours of silence as a book, and a still, silent film."""
+    book = media / "Audiobooks" / LONG_BOOK / f"{LONG_BOOK}.m4b"
+    film = media / "Movies" / f"{FILM} (2024)" / f"{FILM} (2024).mp4"
+    silence = ["-f", "lavfi", "-i", "anullsrc=r=8000:cl=mono"]
+    for path, inputs, seconds, output in [
+        (book, silence, LONG_BOOK_SECONDS, [
+            "-c:a", "aac", "-b:a", "8k", "-metadata", f"title={LONG_BOOK}", "-metadata", f"album={LONG_BOOK}",
+            "-metadata", "artist=Casey Glass", "-metadata", "genre=Audiobook"]),
+        (film, ["-f", "lavfi", "-i", "color=c=navy:size=160x90:rate=5", *silence], FILM_SECONDS, [
+            "-c:v", "libx264", "-preset", "ultrafast", "-g", "10", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest"]),
+    ]:
+        path.parent.mkdir(parents=True)
+        subprocess.run(["ffmpeg", "-nostdin", "-v", "error", *inputs, "-t", str(seconds), *output,
+                        "-movflags", "+faststart", str(path)], check=True)
+
+
+def long_titles(api):
+    book = wait_until(lambda: listen_item(api, "audiobook", LONG_BOOK), 90, "the long book")
+    film = wait_until(lambda: next((item for item in api("GET", "/api/v1/watch/home")["recent_movies"]
+                                    if item["title"] == FILM), None), 90, "the film")
+    assert abs(book["duration_ms"] - LONG_BOOK_SECONDS * 1000) < 2000, book["duration_ms"]
+    return book, film
+
+
+def finished_titles(ctx, prepared):
+    """A long book is finished at its end, not at 95 %, and a finished title plays from the top."""
+    api = ctx["api"]
+    book, film = prepared
+    browser, page, _ = sign_in(ctx, "finished-titles")
+    heading = page.get_by_role("heading", name="Continue listening", exact=True)
+    audio_player = page.get_by_test_id("prism-audio-element")
+    stream = {"start": 0}
+
+    def leave_at(item, seconds, completed=None):
+        return api("PUT", f"/api/v1/progress/{item['id']}", {
+            "position_ms": seconds * 1000, "percent_complete": seconds * 1000 / item["duration_ms"],
+            "completed": completed,
+        })
+
+    def progress(item):
+        return api("GET", f"/api/v1/items/{item['id']}")["summary"]["progress"]
+
+    def session_from(button):
+        with page.expect_response(SESSION, timeout=60000) as opened:
+            button.press("Enter")
+        request = opened.value.request.post_data_json
+        assert opened.value.ok, opened.value.status
+        stream["start"] = (opened.value.json().get("stream_start_ms") or 0) / 1000
+        return request["item_id"], request["start_position_ms"] or 0
+
+    def plays_near(seconds):
+        """The player moves on from `seconds`, within a minute of it."""
+        def spot():
+            page.wait_for_timeout(100)
+            state = media_state(page, "prism-audio-element")
+            return state and not state["paused"] and seconds + 0.5 < stream["start"] + state["t"] < seconds + 60
+
+        wait_until(spot, 90, f"the book to play from {seconds} s", interval_s=0)
+
+    def open_books():
+        page.reload()
+        go(page, "listen", "music")
+        page.get_by_test_id("browse-tile-audiobooks").click()
+        page.get_by_test_id(f"audio-card-{LONG_BOOK}").last.wait_for()
+
+    def stop_audio():
+        page.get_by_test_id("mini-player").get_by_role("button", name="Stop", exact=True).click()
+        page.get_by_test_id("mini-player").wait_for(state="hidden")
+
+    def search_play(item):
+        page.keyboard.press("Control+k")
+        page.get_by_test_id("global-search-input").fill(item["title"])
+        return page.get_by_test_id(f"search-play-{item['id']}")
+
+    try:
+        # 96 % in, with almost five minutes left. An older player calls that finished.
+        left_at = 6912
+        assert not leave_at(book, left_at, True)["completed"]
+        open_books()
+        heading.wait_for()
+        card = heading.locator("../..").get_by_test_id(f"audio-card-{LONG_BOOK}-play")
+        assert session_from(card) == (book["id"], left_at * 1000)
+        plays_near(left_at)
+        audio_player.evaluate("audio => { audio.currentTime = audio.duration - 2; }")
+        done = wait_until(lambda: (lambda p: p if p["completed"] else None)(progress(book)), 60, "the end of the book")
+        assert done["play_count"] == 1, done
+        # The player goes back to the start and waits there.
+        wait_until(lambda: page.wait_for_timeout(100) or audio_player.evaluate(
+            "audio => audio.readyState > 0 && audio.paused && audio.currentTime < 1"), 60, "the start of the book", interval_s=0)
+        page.get_by_test_id("mini-player-toggle").click()
+        stream["start"] = 0
+        plays_near(0)
+        again = wait_until(lambda: (lambda p: p if not p["completed"] else None)(progress(book)), 60, "the second listen")
+        assert 0 < again["position_ms"] < 60_000 and again["play_count"] == 1, again
+        stop_audio()
+        print(f"[ok] {LONG_BOOK} resumed at {left_at} s, was finished at its end and started over at {again['position_ms']} ms")
+
+        for name, start in [
+            ("its card", lambda: page.get_by_test_id(f"audio-card-{LONG_BOOK}-play").last),
+            ("its page", lambda: page.get_by_test_id(f"audio-card-{LONG_BOOK}").last.click(position={"x": 12, "y": 12})
+             or page.get_by_test_id("play-audiobook-btn")),
+            ("search", lambda: search_play(book)),
+        ]:
+            assert leave_at(book, LONG_BOOK_SECONDS - 20)["completed"]
+            open_books()
+            assert not heading.count(), "a finished book is still under Continue listening"
+            assert session_from(start()) == (book["id"], 0), name
+            stop_audio()
+        assert not leave_at(book, 3600)["completed"]
+        open_books()
+        heading.wait_for()
+        assert session_from(card) == (book["id"], 3_600_000)
+        stop_audio()
+        print("[ok] The finished book started at 0:00 from its card, its page and search, then resumed at 3600 s")
+
+        for name, start in [
+            ("its card", lambda: page.get_by_test_id(f"media-card-{FILM}-play").first),
+            ("search", lambda: search_play(film)),
+        ]:
+            for seconds, expected in ((290, 0), (120, 120_000)):
+                assert leave_at(film, seconds)["completed"] == (expected == 0)
+                go(page, "watch")
+                page.reload()
+                page.get_by_test_id(f"media-card-{FILM}").first.wait_for()
+                assert session_from(start()) == (film["id"], expected), (name, seconds)
+                page.get_by_test_id("close-player-btn").press("Enter")
+                page.get_by_test_id("close-player-btn").wait_for(state="detached")
+        print("[ok] The finished film started at 0:00 from its card and search, and an unfinished one where it was left")
+    finally:
+        browser.close()
+
+
 if __name__ == "__main__":
+    run_media_test(silent_library, long_titles, finished_titles)
     run_media_test(mixed_library, mixed_progress, resume_shelves)
     run_media_test(library, tracks, listen, pace_hls=True)

@@ -34,6 +34,7 @@ interface AudioPlayerState {
   setPlaying: (playing: boolean) => void;
   togglePlay: () => void;
   next: () => void;
+  finish: () => void;
   prev: () => void;
   selectIndex: (index: number) => void;
   setPositionMs: (ms: number) => void;
@@ -158,6 +159,15 @@ export const useAudioStore = create<AudioPlayerState>((set, get) => ({
       lyricsSource: null,
       seekRequestMs: null,
     });
+  },
+
+  /** The current title played to its end: it starts over when the queue, or Play, comes back to it. */
+  finish() {
+    set((s) => ({
+      queue: s.queue.map((item, i) => (i === s.currentIndex ? { ...item, startPositionMs: 0 } : item)),
+      positionMs: 0,
+    }));
+    get().next();
   },
 
   prev() {

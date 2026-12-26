@@ -93,7 +93,7 @@ export interface PosterCardProps {
   placeholder?: React.ReactNode;
   shape?: Shape;
   placeholderIcon?: React.ComponentType<{ className?: string }>;
-  /** 0..1; shown as a bar while between 0 and 0.95. */
+  /** 0..1; shown as a bar in between. Pass 0 once the title is finished. */
   progress?: number;
   onClick?: () => void;
   /** Top-left overlay (format badge). */
@@ -120,7 +120,7 @@ const BUBBLE = "flex h-11 w-11 translate-y-2 items-center justify-center rounded
 const FG_75 = "text-[color-mix(in_oklab,var(--color-foreground)_75%,transparent)]";
 
 function ProgressBar({ pct, className, track }: { pct: number; className?: string; track: string }) {
-  if (!(pct > 0 && pct < 0.95)) return null;
+  if (!(pct > 0 && pct < 1)) return null;
   return (
     <div className={cn("h-1 overflow-hidden rounded-full", track, className)} data-progress={pct}>
       <div className="h-full rounded-full bg-primary" style={{ width: `${pct * 100}%` }} />

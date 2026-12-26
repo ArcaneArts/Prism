@@ -44,7 +44,7 @@ describe("PosterCard details overlay", () => {
   });
 
   it("omits the details row and progress when there is nothing to show", () => {
-    const { container } = render(<PosterCard title="X" progress={0.97} />);
+    const { container } = render(<PosterCard title="X" progress={0} />);
     expect(container.querySelector("[data-card-details]")).toBeNull();
     expect(container.querySelector("[data-progress]")).toBeNull();
   });

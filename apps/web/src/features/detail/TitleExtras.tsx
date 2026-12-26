@@ -5,6 +5,7 @@ import { ArtworkImage, ArtPlaceholder, List, ListRow, PosterCard, cn } from "@pr
 import { openCollection, openTitle } from "../../lib/detailStore";
 import { formatBytes } from "../../lib/format";
 import { useItemCollections } from "../../lib/queries";
+import { resumeShare } from "../../lib/resume";
 import { Row } from "../watch/shelves";
 import { DetailSection, artUrl, runtime, type PlayVideo } from "./parts";
 
@@ -42,7 +43,7 @@ export function PartOf({ item }: { item: MediaItemSummaryDto }) {
                 subtitle={o.year ?? undefined}
                 art={artUrl(o.poster_artifact_id)}
                 placeholderIcon={o.item_kind === "series" ? Tv : Film}
-                progress={o.progress?.percent_complete}
+                progress={resumeShare(o)}
                 playable={false}
                 onClick={() => openTitle(o)}
                 testid={`part-of-item-${o.title}`}
@@ -188,7 +189,7 @@ function ExtraCard({ extra, fallbackArt, onPlay }: { extra: MediaItemSummaryDto;
   const [failed, setFailed] = useState(false);
   const own = artUrl(extra.backdrop_artifact_id ?? extra.poster_artifact_id);
   const art = own ?? fallbackArt ?? null;
-  const pct = extra.progress?.percent_complete ?? 0;
+  const pct = resumeShare(extra);
   // A `Title-trailer` file is titled by its kind already.
   const kind = extra.subtitle && extra.subtitle.toLowerCase() !== extra.title.toLowerCase() ? extra.subtitle : null;
   return (
@@ -212,7 +213,7 @@ function ExtraCard({ extra, fallbackArt, onPlay }: { extra: MediaItemSummaryDto;
         {runtime(extra.duration_ms) && (
           <span className="absolute bottom-2 right-2 rounded-md bg-black/60 px-1.5 py-0.5 text-[11px] font-medium text-white">{runtime(extra.duration_ms)}</span>
         )}
-        {pct > 0 && pct < 0.95 && (
+        {pct > 0 && pct < 1 && (
           <span className="absolute inset-x-2 bottom-1 h-1 overflow-hidden rounded-full bg-white/25">
             <span className="block h-full rounded-full bg-primary" style={{ width: `${pct * 100}%` }} />
           </span>

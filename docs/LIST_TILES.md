@@ -201,7 +201,7 @@ text below the card and no box.
 | Shapes | `poster` (2:3; movies, shows, books), `square` (albums, podcasts), `wide` (16:9; episodes, video podcasts) |
 | Scrim | `ProgressiveBlur` up from the bottom edge: full blur behind the text, then a 3rem taper back to sharp art. `CARD_BLUR_LAYERS` (5) layers, tint `CARD_SCRIM` (the app background at 45%, so it dims the art in the dark theme and would lighten it in a light one). |
 | At rest | Title only (14px medium, one line, truncates), plus the progress bar when there is one. As short as possible. |
-| Progress | 4px bar under the title, accent fill on a 20% foreground track, shown while 0 < progress < 0.95 |
+| Progress | 4px bar under the title, accent fill on a 20% foreground track, shown while 0 < progress < 1. A finished title passes 0 (`resumeShare`) |
 | On hover or keyboard focus | Card lifts 4px, art zooms 5%, accent glow and ring, play bubble rises in the middle. The details row (`subtitle` left, `meta` right, 12px at 75%) unfolds under the title. |
 | Unfold motion | The row's height animates (`grid-template-rows` 0fr → 1fr, 300ms, `cubic-bezier(0.2, 0.9, 0.3, 1)`), so the title, progress bar and scrim rise to make room instead of jumping. The text inside slides up 6px and fades in 75ms behind. On leave it folds back with no delay. |
 | Touch screens | `@media (hover: none)`: details are always shown, since there is no hover. |

@@ -6,6 +6,7 @@ import { ArtworkImage, EmptyState, Field, IconButton, List, ListRow, PosterCard,
 import { AppearanceDialog } from "../../../components/AppearanceDialog";
 import { goBack, openTitle } from "../../../lib/detailStore";
 import { invalidateCollections, runAction, useCollection } from "../../../lib/queries";
+import { resumeShare } from "../../../lib/resume";
 import { prismClient } from "../../../lib/store";
 import { RemoveDialog } from "../../admin/shared";
 import { DetailFrame, DetailHero, HeroSkeleton } from "../../detail/DetailHero";
@@ -100,7 +101,7 @@ function CollectionView({ collection: c, items, onPlayVideo }: { collection: Col
                   meta={item.rating_community ? `★ ${item.rating_community.toFixed(1)}` : undefined}
                   art={artUrl(item.poster_artifact_id)}
                   placeholderIcon={item.item_kind === "series" ? Tv : Film}
-                  progress={item.progress?.percent_complete}
+                  progress={resumeShare(item)}
                   onClick={() => openTitle(item)}
                   playable={item.item_kind !== "series"}
                   onPlay={item.item_kind === "series" ? undefined : () => play(item)}

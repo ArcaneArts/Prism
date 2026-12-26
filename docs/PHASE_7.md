@@ -5236,3 +5236,16 @@ query, then people, then the rest. Accents and curly quotes no longer matter.
   narrator, and a kids profile found none of the restricted ones. It was
   checked at 390 px in dark and at 1280 px in light.
 - Migration 0028 adds indexes without rewriting a table.
+
+## Cycle 230: finish long titles at their end
+
+Each player decided for itself when a title was finished. Listen used 95 %, so
+a 20-hour audiobook left Continue listening with an hour to go, and the next
+offline sync removed its download. Search, movie cards and Listen also started
+a finished title where it had ended, so a film opened at its credits.
+
+The worker now decides. An audiobook or podcast episode is finished with a
+minute left, or 5 % of an episode shorter than 20 minutes, counted over the
+whole book. Films and episodes stay at 92 % and songs at 95 %. A finished title
+starts at 0:00 wherever Play is pressed. Migration 0028 reopens audiobooks and
+podcasts that the old rule had closed with more than a minute left.

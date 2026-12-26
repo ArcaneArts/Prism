@@ -999,6 +999,33 @@ pub async fn get_missing_episodes(
     ))
 }
 
+/// Spoken word is finished with this much left: enough for the closing credits, too little to lose
+/// a place in the story.
+const SPOKEN_END_MS: i64 = 60_000;
+
+/// How far through `item` a player is, and whether that finishes it.
+///
+/// Spoken word goes by the time left in the whole book or episode, whatever the player says: 5 % of
+/// a 20-hour book is an hour, and a player may know only the part it is on. Everything else keeps
+/// the player's word, or its share played.
+fn finished_at(item: &catalog_repo::MediaItemRow, req: &UpdateProgressRequest) -> (f32, bool) {
+    let percent = req.percent_complete;
+    match item.item_kind.as_str() {
+        "audiobook" | "podcast_episode" => {
+            let played = req.position_ms.max(0) as f64;
+            let length = match item.duration_ms {
+                Some(known) if known > 0 => known as f64,
+                _ if percent > 0.0 && played > 0.0 => played / f64::from(percent),
+                _ => return (percent, false),
+            };
+            let end = (length * 0.05).min(SPOKEN_END_MS as f64);
+            ((played / length).min(1.0) as f32, length - played <= end)
+        }
+        "track" | "unclassified_audio" => (percent, req.completed.unwrap_or(percent >= 0.95)),
+        _ => (percent, req.completed.unwrap_or(percent >= 0.92)),
+    }
+}
+
 pub async fn update_progress(
     State(state): State<WorkerState>,
     auth: AuthUser,
@@ -1018,7 +1045,7 @@ pub async fn update_progress(
         return Err(PrismError::Forbidden("no access to library".into()).into());
     }
     ensure_item_allowed_for_scope(&state, scope, item_id).await?;
-    let completed = req.completed.unwrap_or(req.percent_complete >= 0.92);
+    let (percent_complete, completed) = finished_at(&item, &req);
     let previous_position = catalog_repo::get_progress(state.db.pool(), scope, item_id)
         .await?
         .map(|p| p.position_ms);
@@ -1032,7 +1059,7 @@ pub async fn update_progress(
         item_id,
         &catalog_repo::ProgressWrite {
             position_ms: req.position_ms,
-            percent_complete: req.percent_complete,
+            percent_complete,
             playback_rate: req.playback_rate.unwrap_or(1.0),
             completed,
             selected_audio_stream: req.selected_audio_stream,
