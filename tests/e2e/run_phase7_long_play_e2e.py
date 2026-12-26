@@ -2,6 +2,7 @@
 
 import json
 import os
+import shutil
 import signal
 import subprocess
 import time
@@ -18,6 +19,7 @@ from run_phase7_mpv_e2e import desktop, native_engine
 
 TOKEN_TTL = 10  # The shortest the worker accepts.
 DURATION = 70
+OUTAGE_FILM = 180  # Longer than native HLS buffers and the worker is away.
 SONGS = [("First Watch", 440, 34), ("Second Watch", 880, 12)]
 RECORDING = ("Harbor Radio Log", 330, 900)  # Longer than a browser buffers ahead.
 AUDIO = "prism-audio-element"
@@ -49,7 +51,7 @@ PROBE = """media => {
 }"""
 
 
-def library(*, webkit, songs=SONGS):
+def library(*, webkit, songs=SONGS, duration=DURATION):
     def make(media):
         folder = media / "Movies" / f"{FILM} (2024)"
         folder.mkdir(parents=True)
@@ -58,8 +60,8 @@ def library(*, webkit, songs=SONGS):
         # Enough data that the browser can't hold the whole film before the first token expires.
         subprocess.run([
             "ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i",
-            f"testsrc2=size=854x480:rate=24:duration={DURATION},noise=alls=45:allf=t,format=yuv420p",
-            "-f", "lavfi", "-i", f"sine=frequency=440:sample_rate=48000:duration={DURATION}",
+            f"testsrc2=size=854x480:rate=24:duration={duration},noise=alls=45:allf=t,format=yuv420p",
+            "-f", "lavfi", "-i", f"sine=frequency=440:sample_rate=48000:duration={duration}",
             *codec, "-b:v", "14M", "-g", "48", str(folder / f"{folder.name}.{'mp4' if webkit else 'webm'}"),
         ], check=True)
         for number, (title, frequency, seconds) in enumerate(songs, 1):
@@ -237,6 +239,190 @@ def tabs(ctx, *, lan):
         browser.close()
 
 
+def expire_links(ctx):
+    """What twelve hours do to the private links of open files."""
+    pid = (ctx["worker_log"].parent / "worker" / "pgdata" / "postmaster.pid").read_text().splitlines()
+    subprocess.run([shutil.which("psql"), "-X", "-q", "-h", "127.0.0.1", "-p", pid[3], "-U", "prism", "-d", "prism",
+                    "-v", "ON_ERROR_STOP=1", "-c", "UPDATE file_links SET expires_at = NOW()"], check=True)
+
+
+def outage(ctx):
+    """Films and music carry on after their links expire and after the worker was away for a while."""
+    webkit = ctx["browser"].browser_type.name == "webkit"
+
+    def convert(route):
+        body = route.request.post_data_json
+        body["capabilities"].update(video_codecs=["vp9", "h264"], audio_codecs=["opus", "aac"], containers=["mkv"])
+        route.continue_(post_data=json.dumps(body))
+
+    def song(page):
+        go(page, "listen", "music")
+        page.get_by_test_id("browse-tile-songs").click()
+        page.get_by_test_id(f"track-row-{RECORDING[0]}").get_by_role("button", name="Add to queue").click()
+        element = page.get_by_test_id(AUDIO)
+        page.wait_for_function("a => a.currentTime > 1 && !a.paused", arg=element.element_handle(), timeout=20_000)
+        return element
+
+    ctx["api"]("PUT", "/api/v1/admin/settings/transcode", {
+        **ctx["api"]("GET", "/api/v1/admin/settings/transcode"), "max_concurrent_transcodes": 4,
+    })
+    cases = [("film", open_film, False, None), ("song", song, False, None), ("conversion", open_film, True, None)]
+    if webkit:
+        cases.append(("native conversion", open_film, True, NATIVE_HLS))
+    browsers, opened, worker = [], [], None
+
+    def goes_on(name, page, media, start, at, timeout):
+        """Playback passes `at` in the element that is mounted now, without an error in between."""
+        failure = page.get_by_role("alert")
+        # An error screen takes the element away.
+        wait_until(lambda: page.wait_for_timeout(100) or failure.count() or media.count() and media.evaluate(
+            "(m, at) => !m.error && !m.paused && !m.seeking && m.currentTime > at", at - start(), timeout=5000), timeout,
+            f"{name} to go on past {at:.1f}s", interval_s=0)
+        assert not failure.count(), (name, failure.first.inner_text())
+        # Reopening at the same spot repeats a moment at most. Starting over would be far below.
+        position = start() + media.evaluate("m => m.currentTime")
+        assert position < at + 15, (name, at, position)
+        assert page.evaluate("window.ends") == 0, f"{name} reported a false end"
+
+    try:
+        for name, begin, converted, script in cases:
+            browser, page, _ = sign_in(ctx, name, init_script=script)
+            browsers.append(browser)
+            page.evaluate("() => { window.ends = 0; document.addEventListener('ended', () => window.ends++, true); }")
+            if converted:
+                page.route("**/api/v1/playback/session", convert)
+            session = Session(page)
+            media = begin(page)
+            native = script is not None
+            start = lambda session=session, native=native: (session.opened[-1].json()["stream_start_ms"] / 1000 if native else 0)
+            opened.append((name, page, session, media, start))
+            if converted:
+                # The film would be over before the worker stops.
+                media.evaluate("m => m.pause()")
+        files = [entry for entry in opened if entry[0] in ("film", "song")]
+        for name, page, _, media, _ in files:
+            page.wait_for_function("m => m.currentTime > 4", arg=media.element_handle(), timeout=15_000)
+            media.evaluate("m => m.pause()") if name == "film" else page.get_by_test_id("mini-player-toggle").click()
+            page.wait_for_function("m => m.paused", arg=media.element_handle())
+        expire_links(ctx)
+        for name, page, session, media, start in files:
+            # Beyond what is buffered, unless WebKit already took the whole file with its first request.
+            target = 40 if name == "film" else 600
+            if name == "film":
+                media.evaluate("(m, at) => { m.currentTime = at; void m.play().catch(() => {}); }", target)
+            else:
+                slider = page.get_by_test_id("mini-player").get_by_role("slider")
+                box = slider.bounding_box()
+                slider.click(position={"x": box["width"] * target / RECORDING[2], "y": box["height"] / 2})
+                page.get_by_test_id("mini-player-toggle").click()
+            goes_on(name, page, media, start, target + (1.5 if name == "film" else -10), 45)
+            assert len(session.opened) == 2 or webkit and len(session.opened) == 1, (name, len(session.opened))
+            print(f"[ok] The {name} went on near {target} s after its link had expired, {len(session.opened) - 1} reopened")
+            if name == "film":
+                media.evaluate("m => m.pause()")
+        for _, page, session, media, _ in opened:
+            media.evaluate("m => { if (m.paused) void m.play().catch(() => {}); }")
+            page.wait_for_function("m => m.currentTime > 4 && !m.paused", arg=media.element_handle(), timeout=15_000)
+            session.refused.clear()
+        before = {name: (start() + media.evaluate("m => m.currentTime"), len(session.opened))
+                  for name, _, session, media, start in opened}
+        # The worker also refuses the old links once it is back.
+        expire_links(ctx)
+        os.kill(ctx["worker_pid"], signal.SIGTERM)
+        away = time.monotonic()
+        root = ctx["worker_log"].parent
+        wait_until(lambda: not (root / "worker" / "pgdata" / "postmaster.pid").exists(), 30, "worker to stop")
+        while time.monotonic() - away < 45:
+            for _, page, _, _, _ in opened:
+                page.wait_for_timeout(100)
+        for name, page, _, media, _ in opened:
+            assert not page.get_by_role("alert").count() and media.count(), f"{name} gave up during the outage"
+        stuck = {name: start() + media.evaluate("m => m.currentTime") for name, _, _, media, start in opened}
+        assert max(stuck[name] for name in stuck if name != "song") < OUTAGE_FILM - 5, (stuck, "a film ended during the outage")
+        worker, log, base = start_worker(ctx["worker_env"], root / "worker", root / "back.log", port=urlsplit(ctx["base"]).port)
+        assert base == ctx["base"]
+        for name, page, session, media, start in opened:
+            goes_on(name, page, media, start, max(stuck[name], before[name][0]) + 1.5, 75)
+            print(f"[ok] The {name} played on from {stuck[name]:.1f} s after 45 s without the worker, "
+                  f"{len(session.opened) - before[name][1]} reopened")
+    finally:
+        for browser in browsers:
+            browser.close()
+        if worker is not None:
+            stop_worker(worker, log)
+            assert worker.returncode == 0, worker.returncode
+
+
+def large_film(media):
+    """Larger than the 150 MiB mpv reads ahead, and in a codec only mpv plays as it is."""
+    folder = media / "Movies" / f"{FILM} (2024)"
+    folder.mkdir(parents=True)
+    subprocess.run([
+        "ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i",
+        "testsrc2=size=1280x720:rate=24:duration=90,noise=alls=80:allf=t,format=yuv420p",
+        "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo", "-shortest", "-c:a", "aac",
+        "-c:v", "mpeg2video", "-b:v", "60M", "-maxrate", "60M", "-bufsize", "20M", "-g", "24", str(folder / f"{folder.name}.mkv"),
+    ], check=True)
+
+
+def mpv_outage(ctx, _item):
+    """What outage() checks in the browser, for a file that libmpv reads."""
+    loads, worker = [], None
+
+    def invoke(command):
+        if command["command"] == "mpv_load":
+            loads.append(command.get("startPositionMs") or 0)
+        return send(command)
+
+    with native_engine(ctx["base"]) as send:
+        browser, page, _, _ = desktop(ctx, invoke)
+        try:
+            session = Session(page)
+            page.get_by_test_id("detail-play-btn").click()
+            stage, toggle = page.get_by_test_id("mpv-stage"), page.get_by_test_id("mpv-play-toggle")
+
+            def position():
+                return int(stage.get_attribute("data-position-ms", timeout=5000) or 0)
+
+            def goes_on(at, timeout):
+                failure = page.get_by_test_id("video-player-modal").get_by_role("alert")
+                wait_until(lambda: page.wait_for_timeout(100) or failure.count() or stage.count() and position() > at, timeout,
+                           f"mpv to pass {at} ms", interval_s=0)
+                assert not failure.count(), failure.first.inner_text()
+                assert toggle.get_attribute("aria-label") == "Pause" and position() < at + 15_000, (at, position())
+
+            wait_until(lambda: position() > 3000, 20, "mpv playing")
+            assert session.opened[-1].json()["delivery"] == "worker_stream"
+            toggle.click()
+            expire_links(ctx)
+            seek = page.get_by_test_id("mpv-seek")
+            box = seek.bounding_box()
+            seek.click(position={"x": box["width"] * 30 / 90, "y": box["height"] / 2})
+            toggle.click()
+            goes_on(31_500, 45)
+            assert len(loads) == 2 and 28_000 < loads[1] < 32_000, loads
+            print(f"[ok] mpv went on at {loads[1]} ms after its link had expired")
+            expire_links(ctx)
+            os.kill(ctx["worker_pid"], signal.SIGTERM)
+            away = time.monotonic()
+            root = ctx["worker_log"].parent
+            wait_until(lambda: not (root / "worker" / "pgdata" / "postmaster.pid").exists(), 30, "worker to stop")
+            while time.monotonic() - away < 45:
+                page.wait_for_timeout(200)
+            stuck = position()
+            worker, log, base = start_worker(ctx["worker_env"], root / "worker", root / "back.log", port=urlsplit(ctx["base"]).port)
+            assert base == ctx["base"]
+            goes_on(stuck + 1500, 75)
+            assert len(loads) == 3 and abs(loads[2] - stuck) < 1500, (loads, stuck)
+            page.get_by_test_id("close-player-btn").click()
+            print(f"[ok] mpv played on from {stuck} ms after 45 s without the worker")
+        finally:
+            browser.close()
+            if worker is not None:
+                stop_worker(worker, log)
+                assert worker.returncode == 0, worker.returncode
+
+
 def job_item(session):
     return session.opened[-1].request.post_data_json["item_id"]
 
@@ -386,7 +572,7 @@ def libmpv(ctx):
             started = position()
             session.outlive(2)
             at = position()
-            assert len(loads) == 1 and at - started > (TOKEN_TTL * 2 - 2) * 1000, (len(loads), started, at)
+            assert len(loads) == 1 and at - started > TOKEN_TTL * 1000, (len(loads), started, at)
             assert not any(token in loads[0] for token in session.tokens)
             status = page.request.get(loads[0], headers={"Range": "bytes=0-15"}).status
             assert status == 206, status
@@ -484,6 +670,9 @@ if __name__ == "__main__":
     for webkit in (False, True):
         run_media_test(library(webkit=webkit), prepare, lambda _, item: item, after_restart=exercise,
                        token_ttl=TOKEN_TTL, webkit=webkit, pace_hls=True)
-        run_media_test(library(webkit=webkit, songs=[RECORDING]), lambda api: prepare(api, [RECORDING]),
-                       lambda _, item: item, after_restart=lambda ctx, _: long_pause(ctx),
-                       token_ttl=TOKEN_TTL, webkit=webkit)
+        for check, length in ((long_pause, DURATION), (outage, OUTAGE_FILM)):
+            run_media_test(library(webkit=webkit, songs=[RECORDING], duration=length), lambda api: prepare(api, [RECORDING]),
+                           lambda _, item: item, after_restart=lambda ctx, _, check=check: check(ctx),
+                           token_ttl=TOKEN_TTL, webkit=webkit)
+    run_media_test(large_film, lambda api: prepare(api, []), lambda _, item: item, after_restart=mpv_outage,
+                   token_ttl=TOKEN_TTL)

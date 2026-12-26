@@ -6,6 +6,7 @@ import { prismClient } from "./store";
 vi.mock("./store", () => ({ prismClient: { renewPlaybackSession: vi.fn() } }));
 
 const renew = vi.mocked(prismClient.renewPlaybackSession);
+const reopen = vi.fn(() => false);
 const link = () => ({ session_id: "song", expires_at: new Date(Date.now() + 20_000).toISOString() });
 
 describe("direct link lifetime", () => {
@@ -14,6 +15,7 @@ describe("direct link lifetime", () => {
     vi.stubGlobal("window", globalThis);
     vi.stubGlobal("document", Object.assign(new EventTarget(), { visibilityState: "visible" }));
     renew.mockReset();
+    reopen.mockClear();
   });
 
   afterEach(() => {
@@ -31,7 +33,7 @@ describe("direct link lifetime", () => {
     const apply = vi.fn(async () => { media.dispatchEvent(new Event("loadstart")); });
     const onFailed = vi.fn();
     renew.mockImplementation(async () => ({ ...session, stream_url: "fresh" }));
-    keepLinkFresh({ session, media: media as unknown as HTMLMediaElement, signal: playback.signal, apply, onFailed });
+    keepLinkFresh({ session, media: media as unknown as HTMLMediaElement, signal: playback.signal, apply, onFailed, reopen });
     return { playback, media, apply, onFailed };
   }
 
@@ -100,7 +102,7 @@ describe("direct link lifetime", () => {
     renew.mockImplementation(() => new Promise((resolve) => {
       setTimeout(() => resolve({ ...link(), stream_url: "new-song-link" }), 100);
     }));
-    keepLinkFresh({ session: link(), signal: playback.signal, apply, onFailed });
+    keepLinkFresh({ session: link(), signal: playback.signal, apply, onFailed, reopen });
     await vi.advanceTimersByTimeAsync(17_000);
     document.dispatchEvent(new Event("visibilitychange"));
     expect(renew).toHaveBeenCalledExactlyOnceWith("song");
@@ -118,12 +120,24 @@ describe("direct link lifetime", () => {
     const apply = vi.fn();
     const onFailed = vi.fn();
     renew.mockRejectedValue(new PrismApiError(status, "no_session", "Reopen this title"));
-    keepLinkFresh({ session: link(), signal: playback.signal, apply, onFailed });
+    keepLinkFresh({ session: link(), signal: playback.signal, apply, onFailed, reopen });
     await vi.advanceTimersByTimeAsync(17_100);
     document.dispatchEvent(new Event("visibilitychange"));
     expect(renew).toHaveBeenCalledTimes(1);
     expect(apply).not.toHaveBeenCalled();
     expect(onFailed).toHaveBeenCalledExactlyOnceWith("Couldn't renew the stream link: Reopen this title");
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("reopens playback that a restarted worker no longer knows", async () => {
+    const onFailed = vi.fn();
+    renew.mockRejectedValue(new PrismApiError(404, "not_found", "start a new one"));
+    reopen.mockReturnValueOnce(true);
+    keepLinkFresh({ session: link(), signal: new AbortController().signal, apply: vi.fn(), onFailed, reopen });
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(renew).toHaveBeenCalledTimes(1);
+    expect(reopen).toHaveBeenCalledOnce();
+    expect(onFailed).not.toHaveBeenCalled();
     expect(vi.getTimerCount()).toBe(0);
   });
 
@@ -134,7 +148,7 @@ describe("direct link lifetime", () => {
     renew.mockRejectedValueOnce(new TypeError("offline"))
       .mockRejectedValueOnce(new PrismApiError(503, "unavailable", "Try again"))
       .mockImplementation(async () => ({ ...link(), stream_url: "new-song-link" }));
-    keepLinkFresh({ session: link(), signal: playback.signal, apply, onFailed });
+    keepLinkFresh({ session: link(), signal: playback.signal, apply, onFailed, reopen });
     await vi.advanceTimersByTimeAsync(17_999);
     document.dispatchEvent(new Event("visibilitychange"));
     expect(renew).toHaveBeenCalledTimes(1);
@@ -154,7 +168,7 @@ describe("direct link lifetime", () => {
     const playback = new AbortController();
     const onFailed = vi.fn();
     renew.mockRejectedValue(new PrismApiError(503, "unavailable", "Try again"));
-    keepLinkFresh({ session: link(), signal: playback.signal, apply: vi.fn(), onFailed });
+    keepLinkFresh({ session: link(), signal: playback.signal, apply: vi.fn(), onFailed, reopen });
     await vi.advanceTimersByTimeAsync(23_999);
     expect(renew).toHaveBeenCalledTimes(3);
     expect(onFailed).not.toHaveBeenCalled();
@@ -168,7 +182,7 @@ describe("direct link lifetime", () => {
     const playback = new AbortController();
     const onFailed = vi.fn();
     renew.mockRejectedValue(new PrismApiError(429, "busy", "Try later"));
-    keepLinkFresh({ session: link(), signal: playback.signal, apply: vi.fn(), onFailed });
+    keepLinkFresh({ session: link(), signal: playback.signal, apply: vi.fn(), onFailed, reopen });
     await vi.advanceTimersByTimeAsync(17_500);
     playback.abort();
     expect(vi.getTimerCount()).toBe(0);
@@ -185,7 +199,7 @@ describe("direct link lifetime", () => {
       if (closed) playback.abort();
       throw new Error("Playback stopped");
     });
-    keepLinkFresh({ session: link(), signal: playback.signal, apply, onFailed });
+    keepLinkFresh({ session: link(), signal: playback.signal, apply, onFailed, reopen });
     await vi.advanceTimersByTimeAsync(60_000);
     document.dispatchEvent(new Event("visibilitychange"));
     expect(renew).toHaveBeenCalledTimes(1);
@@ -199,7 +213,7 @@ describe("direct link lifetime", () => {
     const playback = new AbortController();
     const apply = vi.fn();
     renew.mockImplementation(async () => ({ ...link(), expires_at: new Date().toISOString(), stream_url: "fresh" }));
-    keepLinkFresh({ session: link(), signal: playback.signal, apply, onFailed: vi.fn() });
+    keepLinkFresh({ session: link(), signal: playback.signal, apply, onFailed: vi.fn(), reopen });
     await vi.advanceTimersByTimeAsync(19_999);
     document.dispatchEvent(new Event("visibilitychange"));
     expect(renew).toHaveBeenCalledTimes(1);

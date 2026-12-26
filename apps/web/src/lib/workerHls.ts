@@ -1,6 +1,7 @@
 import type { PlaybackSessionResponse } from "@prism/api-client";
 import { bindNativeHlsTimeline, EARLY_END_MS, mediaPositionMs } from "@prism/player";
 import { prismClient } from "./store";
+import { CONNECTION_LOST, MAX_FAILURE_BYTES, askWorker, awaitWorker, cleared, unreachable, watchQuietPlayer } from "./workerStream";
 
 interface WorkerHlsOptions {
   media: HTMLMediaElement;
@@ -15,12 +16,6 @@ interface WorkerHlsOptions {
   fail: (message: string) => void;
   onNativeError: () => void;
 }
-
-const MAX_FAILURE_BYTES = 1024;
-// The worker keeps an unread conversion for at least a minute.
-const LONG_PAUSE_MS = 50_000;
-const STALL_CHECK_MS = 4_000;
-const LOW_BUFFER_S = 10;
 
 function conversionFailure(request: unknown) {
   if (!(request instanceof XMLHttpRequest)) return null;
@@ -42,7 +37,7 @@ function conversionFailure(request: unknown) {
   return null;
 }
 
-function streamFailure(status: number | undefined) {
+export function streamFailure(status: number | undefined) {
   switch (status) {
     case 401: return "This playback link expired.";
     case 403: return "You no longer have access to this stream.";
@@ -55,45 +50,6 @@ function streamFailure(status: number | undefined) {
 export function nativeHlsUrl(session: PlaybackSessionResponse) {
   if (!session.native_hls_url) throw new Error("Update the worker to play converted media in this player.");
   return prismClient.absoluteUrl(session.native_hls_url);
-}
-
-function secondsAhead(media: HTMLMediaElement): number {
-  const { buffered, currentTime } = media;
-  for (let i = 0; i < buffered.length; i++) {
-    if (buffered.start(i) <= currentTime && currentTime <= buffered.end(i)) return buffered.end(i) - currentTime;
-  }
-  return 0;
-}
-
-/** Requests a conversion's playlist to learn whether it still exists. Status 0 means no answer. */
-function askWorker(url: string, signal: AbortSignal): Promise<XMLHttpRequest> {
-  return new Promise((resolve) => {
-    const request = new XMLHttpRequest();
-    request.open("GET", url);
-    const cancel = () => request.abort();
-    const timeout = window.setTimeout(cancel, 3000);
-    signal.addEventListener("abort", cancel, { once: true });
-    request.onprogress = (event) => {
-      if (event.loaded > MAX_FAILURE_BYTES) cancel();
-    };
-    request.onloadend = () => {
-      window.clearTimeout(timeout);
-      signal.removeEventListener("abort", cancel);
-      resolve(request);
-    };
-    request.send();
-  });
-}
-
-/** The worker cleared this conversion (410), or restarted and no longer knows it (401). */
-function cleared(status: number | undefined): boolean {
-  return status === 410 || status === 401;
-}
-
-/** Why a player that hides network errors reported the end of a conversion too early. */
-export async function earlyEnd(session: PlaybackSessionResponse, signal: AbortSignal): Promise<"cleared" | "stopped" | null> {
-  const { status } = await askWorker(nativeHlsUrl(session), signal);
-  return cleared(status) ? "cleared" : status === 404 ? "stopped" : null;
 }
 
 export async function attachWorkerHls({
@@ -128,43 +84,18 @@ export async function attachWorkerHls({
   if (!HlsPlayer.isSupported()) {
     // The browser's player hides why a stream failed, so ask the worker.
     const diagnose = (unexplained: () => void) => {
-      void askWorker(url, signal).then((request) => {
-        if (!signal.aborted && !handleFailure(request.status, request, true)) unexplained();
+      void askWorker(url, signal).then(({ status, request }) => {
+        if (!signal.aborted && !handleFailure(status, request, true)) unexplained();
       });
     };
     media.addEventListener("error", () => {
-      if (media.error && media.error.code !== MediaError.MEDIA_ERR_ABORTED) diagnose(onNativeError);
+      if (!media.error || media.error.code === MediaError.MEDIA_ERR_ABORTED) return;
+      void awaitWorker(url, signal).then((answer) => {
+        if (!answer) fail(CONNECTION_LOST);
+        else if (!handleFailure(answer.status, answer.request, true)) onNativeError();
+      }).catch(() => undefined);
     }, { once: true, signal });
-    // A lost segment raises no error. The player plays out its buffer and freezes. All it reports
-    // is `stalled`, which a slow connection and a finished download also cause. So ask only when
-    // the buffer is nearly gone short of the end. Never ask while paused: reopening would start a
-    // conversion nobody is watching.
-    let watch: number | undefined;
-    const stopWatching = () => {
-      window.clearInterval(watch);
-      watch = undefined;
-    };
-    media.addEventListener("stalled", () => {
-      watch ??= window.setInterval(() => {
-        const ahead = secondsAhead(media);
-        const complete = durationMs > 0 && mediaPositionMs(media) + ahead * 1000 > durationMs - EARLY_END_MS;
-        if (!media.paused && ahead < LOW_BUFFER_S && !complete) diagnose(() => {});
-      }, STALL_CHECK_MS);
-    }, { signal });
-    media.addEventListener("progress", stopWatching, { signal });
-    signal.addEventListener("abort", stopWatching, { once: true });
-    // After a long pause this player keeps its buffer and says nothing about a cleared stream. A
-    // seek then drops its clock to zero. Ask as playback resumes, without holding it up.
-    let pausedSince: number | null = Date.now();
-    media.addEventListener("pause", () => { pausedSince = Date.now(); }, { signal });
-    const checkAfterPause = () => {
-      if (pausedSince === null) return;
-      const paused = Date.now() - pausedSince;
-      pausedSince = media.paused ? Date.now() : null;
-      if (paused > LONG_PAUSE_MS) diagnose(() => {});
-    };
-    media.addEventListener("play", checkAfterPause, { signal });
-    media.addEventListener("seeking", checkAfterPause, { signal });
+    watchQuietPlayer({ media, durationMs, signal, check: () => diagnose(() => {}) });
     // WebKit also reports a stream that lost its remaining segments as ended. Catch that before
     // the queue or Up Next hears it, and pass a real end on.
     let endChecked = false;
@@ -196,6 +127,8 @@ export async function attachWorkerHls({
   });
   let generatedEndMs = Infinity;
   let fragmentRequested = false;
+  let reconnecting = false;
+  let reconnectedAt: number | null = null;
   hls.once(HlsPlayer.Events.FRAG_LOADING, () => { fragmentRequested = true; });
   hls.on(HlsPlayer.Events.LEVEL_UPDATED, (_, { details }) => {
     // Before the first media timestamps arrive, hls.js can add the previous
@@ -213,6 +146,19 @@ export async function attachWorkerHls({
   hls.on(HlsPlayer.Events.ERROR, (_, data) => {
     if (signal.aborted || handleFailure(data.response?.code, data.networkDetails, data.fatal)) return;
     if (!data.fatal) return;
+    if (reconnecting) return;
+    if (data.type === HlsPlayer.ErrorTypes.NETWORK_ERROR && unreachable(data.response?.code) && delivered &&
+        media.currentTime !== reconnectedAt) {
+      // The worker may be restarting. What is buffered plays on in the meantime.
+      reconnecting = true;
+      void awaitWorker(url, signal).then((answer) => {
+        reconnecting = false;
+        reconnectedAt = media.currentTime;
+        if (!answer) fail(CONNECTION_LOST);
+        else if (!handleFailure(answer.status, answer.request, true)) hls.startLoad();
+      }).catch(() => undefined);
+      return;
+    }
     if (data.details === HlsPlayer.ErrorDetails.BUFFER_ADD_CODEC_ERROR ||
         data.details === HlsPlayer.ErrorDetails.BUFFER_INCOMPATIBLE_CODECS_ERROR ||
         data.details === HlsPlayer.ErrorDetails.MANIFEST_INCOMPATIBLE_CODECS_ERROR) {

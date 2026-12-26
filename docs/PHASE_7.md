@@ -5365,3 +5365,26 @@ storage, or scans on request only.
   on MinIO.
 - Migration 0029 turns this on for existing S3 storage, which the app always
   saved with the setting off.
+
+## Cycle 240: reconnect a player that lost its stream
+
+A file's link lasts 12 hours, a restarted worker forgets its conversions, and a
+network can be away for longer than a player's buffer. Chromium then stopped
+with an error. WebKit reported nothing: it froze when its buffer ran out, or
+never finished a seek. mpv takes data it can't fetch for the end of the film,
+so an outage counted the film as watched.
+
+Watch, Listen and mpv now ask the worker for up to a minute, then reopen the
+stream where it was. A seek made meanwhile keeps its target. A paused
+conversion reopens only on Play or a seek, because a new one would encode for
+nobody. A second loss at the same place within two minutes shows the error. If
+the worker still serves a file that mpv can't play, the browser player takes
+over at once, as before.
+
+- With expired links and the worker stopped for 45 s, a film, a song and
+  conversions played on in Chromium and WebKit, including WebKit's own HLS
+  player.
+- mpv played on at 30.0 s after its link had expired and at 53.4 s after 45 s
+  without the worker. Before, it stopped or reopened the film paused, because
+  mpv reports the end before it confirms Play.
+- A conversion paused before a two-minute sleep stayed closed until Play.

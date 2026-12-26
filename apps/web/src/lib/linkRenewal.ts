@@ -10,6 +10,8 @@ interface RenewableLink {
   signal: AbortSignal;
   media?: HTMLMediaElement;
   onFailed: (message: string) => void;
+  /** The worker restarted and no longer knows this session. Opens a new one where playback is. */
+  reopen: () => boolean;
   /** Swaps the renewed link in (the element's source, or mpv's file) where playback is. */
   apply: (renewed: RenewedPlaybackDto) => Promise<void>;
 }
@@ -27,7 +29,7 @@ function retryable(error: unknown): boolean {
  * playback goes on: on play, when the page shows again, or when the old link fails mid-stream.
  * `media` is the element playing it, when there is one (mpv has none: its timer does the work).
  */
-export function keepLinkFresh({ session, signal, media, apply, onFailed }: RenewableLink) {
+export function keepLinkFresh({ session, signal, media, apply, onFailed, reopen }: RenewableLink) {
   if (!session.expires_at || signal.aborted) return;
   let dueAt = renewAt({ expiresAt: session.expires_at, issuedAt: Date.now() });
   let timer: number | undefined;
@@ -67,6 +69,7 @@ export function keepLinkFresh({ session, signal, media, apply, onFailed }: Renew
         schedule(delay);
         return;
       }
+      if (error instanceof PrismApiError && error.status === 404 && reopen()) return;
       fail(`Couldn't renew the stream link: ${errorText(error)}`);
       return;
     }

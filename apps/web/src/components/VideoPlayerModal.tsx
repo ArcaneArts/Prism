@@ -32,7 +32,10 @@ import { useServerEvent } from "../lib/serverEvents";
 import { progressOwner, saveProgress } from "../lib/progressSync";
 import { createMediaPlayback } from "../lib/mediaPlayback";
 import { usePlayerPresence } from "../lib/playerPresence";
-import { attachWorkerHls, earlyEnd, nativeHlsUrl } from "../lib/workerHls";
+import { attachWorkerHls, nativeHlsUrl, streamFailure } from "../lib/workerHls";
+import {
+  CONNECTION_LOST, askWorker, awaitWorker, cleared, resumedInVain, unreachable, watchWorkerFile, type Resumed,
+} from "../lib/workerStream";
 import { attachVideoSubtitles, embeddedSubtitle, preferredSidecar, selectedSidecar } from "../lib/videoSubtitles";
 import { keepLinkFresh, swapMediaSource } from "../lib/linkRenewal";
 
@@ -45,6 +48,7 @@ interface PlaybackSelection {
   rate: number;
   retryCaps?: ClientCapabilitiesDto;
   videoRetry?: "capped" | "decode";
+  resumed?: Resumed;
 }
 
 type PlaybackDetails = Pick<PlaybackSessionResponse,
@@ -247,6 +251,9 @@ export function VideoPlayerModal({
       };
     };
     const frameEvents = ["timeupdate", "seeked", "playing", "pause", "ratechange"];
+    // What the viewer last asked for, even if the stream broke before it showed.
+    let seekingToMs: number | null = null;
+    let pressedPause = selection.paused;
     const fail = (message: string) => {
       if (failed || cancelled) return;
       rememberFrame();
@@ -286,12 +293,24 @@ export function VideoPlayerModal({
     const resumeStream = () => {
       if (!element || cancelled || failed || owner !== progressOwner()) return false;
       rememberFrame();
+      // A seek may be what found the stream gone.
+      const positionMs = seekingToMs ?? resume.positionMs;
+      if (resumedInVain(selection.resumed, positionMs)) return false;
       failed = true;
       setSession(null);
-      // A player that ran out of stream reports itself as paused at the end.
-      const paused = element.paused && !element.ended;
-      setSelection({ ...resume, sidecarId: selectedSidecar(element, resume.sidecarId), paused });
+      // A player that ran out of stream or failed reports itself as paused.
+      const paused = element.error ? pressedPause : element.paused && !element.ended;
+      setSelection({
+        ...resume, sidecarId: selectedSidecar(element, resume.sidecarId), paused, positionMs,
+        resumed: { positionMs, at: Date.now() },
+      });
       setStatusMsg("Resuming…");
+      return true;
+    };
+    const resumeMpv = (positionMs = resume.positionMs) => {
+      if (cancelled || failed || owner !== progressOwner() || resumedInVain(selection.resumed, positionMs)) return false;
+      failed = true;
+      setSelection({ ...resume, positionMs, resumed: { positionMs, at: Date.now() } });
       return true;
     };
     const retryFormat = (problem?: MissingDirectCodec | "decode") => {
@@ -399,6 +418,22 @@ export function VideoPlayerModal({
             return [{ id: sub.id, selected: sub.id === resume.sidecarId, url: source, title: sub.label, lang: sub.language }];
           });
           const initialAudio = delivery === "worker_hls" ? null : resume.audioIndex;
+          /** Opens the film again if mpv lost its stream. False if the film itself ended or failed there. */
+          const recoverMpv = async (positionMs?: number, broken = false) => {
+            if (delivery === "s3_direct") return !broken && resumeMpv(positionMs);
+            const first = await askWorker(url, playback.signal);
+            // The worker still sends this film, so mpv can't play it.
+            if (broken && first.status >= 200 && first.status < 300) return false;
+            if (!cancelled) setStatusMsg("Reconnecting…");
+            const request = unreachable(first.status) ? await awaitWorker(url, playback.signal).catch(() => undefined) : first;
+            // Nothing is listening any more, so there is no end to report either.
+            if (request === undefined || cancelled || failed || owner !== progressOwner()) return true;
+            const message = request ? cleared(request.status) ? null : streamFailure(request.status) : CONNECTION_LOST;
+            if (message) fail(message);
+            const lost = message !== null || resumeMpv(positionMs);
+            if (!lost) setStatusMsg("Playing with mpv");
+            return lost;
+          };
           const started = await startMpvEngine(mpvBridge, {
             url,
             mode: initialAudio != null
@@ -407,23 +442,18 @@ export function VideoPlayerModal({
             startPositionMs: effectiveStartMs,
             decryption: res.decryption,
             subtitles: sidecars(),
-          }, delivery === "worker_hls" ? {
-            startMs: res.stream_start_ms ?? effectiveStartMs,
-            durationMs: res.duration_ms ?? null,
-            reopen: (positionMs, state) => {
-              if (cancelled || failed || owner !== progressOwner()) return;
-              setUpNextActive(false);
-              setSelection({ ...resume, positionMs, ...state });
+          }, {
+            hls: delivery !== "worker_hls" ? undefined : {
+              startMs: res.stream_start_ms ?? effectiveStartMs,
+              durationMs: res.duration_ms ?? null,
+              reopen: (positionMs, state) => {
+                if (cancelled || failed || owner !== progressOwner()) return;
+                setUpNextActive(false);
+                setSelection({ ...resume, positionMs, ...state });
+              },
             },
-            endedEarly: async () => {
-              const reason = await earlyEnd(res, playback.signal);
-              // Nothing is listening any more, so there is no end to report either.
-              if (cancelled || failed || owner !== progressOwner()) return true;
-              if (reason === "cleared") setSelection({ ...resume });
-              if (reason === "stopped") fail("This stream ended.");
-              return reason !== null;
-            },
-          } : undefined);
+            endedEarly: recoverMpv,
+          });
           if (cancelled) {
             if (started.ok) void started.engine.destroy();
             return;
@@ -451,12 +481,12 @@ export function VideoPlayerModal({
           engine.subscribe((event) => {
             if (cancelled || failed) return;
             if (event.kind === "playbackError") {
-              if (delivery === "worker_hls") {
+              void recoverMpv(undefined, true).then((recovered) => {
+                if (recovered || cancelled || failed) return;
+                if (delivery !== "worker_hls") return useBrowser(event.message);
                 setMpvError(event.message);
                 fail(event.message);
-              } else {
-                useBrowser(event.message);
-              }
+              });
               return;
             }
             if (event.kind === "position") {
@@ -504,6 +534,7 @@ export function VideoPlayerModal({
               session: res,
               signal: playback.signal,
               onFailed: fail,
+              reopen: resumeMpv,
               apply: async (renewed) => {
                 const resolve = window.__PRISM_PLATFORM__?.resolveEncryptedStreamUrl;
                 const next = renewed.decryption && resolve
@@ -529,12 +560,16 @@ export function VideoPlayerModal({
         if (!video) return;
         element = video;
         for (const event of frameEvents) video.addEventListener(event, rememberFrame);
+        video.addEventListener("seeking", () => { seekingToMs = Math.round(mediaPositionMs(video)); }, { signal: playback.signal });
+        video.addEventListener("seeked", () => { seekingToMs = null; }, { signal: playback.signal });
+        video.addEventListener("play", () => { pressedPause = false; }, { signal: playback.signal });
+        video.addEventListener("pause", () => { pressedPause ||= !video.error; }, { signal: playback.signal });
         video.defaultPlaybackRate = selection.rate;
 
         if (delivery !== "worker_hls") {
           video.addEventListener("error", () => {
             const decodeFailed = video.error?.code === MediaError.MEDIA_ERR_DECODE && video.videoWidth > 0;
-            if (source.kind === "direct" && !decodeFailed && !unsupportedStreams()) return;
+            if ((source.kind === "direct" || delivery === "worker_stream") && !decodeFailed && !unsupportedStreams()) return;
             if (!decodeFailed || !retryFormat("decode")) onMediaError();
             if (source.kind === "direct") playback.abort();
           }, { signal: playback.signal });
@@ -565,6 +600,7 @@ export function VideoPlayerModal({
               signal: playback.signal,
               media: video,
               onFailed: fail,
+              reopen: resumeStream,
               apply: async (renewed) => swapMediaSource(video, await source.renew(renewed), playback.signal, resume),
             });
           }
@@ -574,6 +610,13 @@ export function VideoPlayerModal({
         } else if (res.delivery === "worker_stream") {
           const url = prismClient.playerStreamUrl(res);
           video.crossOrigin = "anonymous";
+          watchWorkerFile({
+            media: video, url, durationMs: res.duration_ms ?? 0, signal: playback.signal, resume: resumeStream, fail,
+            onOutage: (away) => setStatusMsg(away ? "Reconnecting…" : "Playing"),
+            onMediaError: () => {
+              if (video.error?.code !== MediaError.MEDIA_ERR_DECODE || !video.videoWidth) onMediaError();
+            },
+          });
           video.src = url;
           video.currentTime = effectiveStartMs / 1000;
           setStatusMsg("Playing");

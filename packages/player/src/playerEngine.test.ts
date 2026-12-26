@@ -249,14 +249,15 @@ describe("startMpvEngine", () => {
     await engine.destroy();
   });
 
-  it("asks before calling a conversion finished well short of its length", async () => {
+  it.each(["conversion", "file"])("asks before calling a %s finished well short of its length", async (source) => {
     let emit: (event: NativeMpvEventPayload) => void = () => {};
     let answer: (lost: boolean) => void = () => {};
     const endedEarly = vi.fn(() => new Promise<boolean>((resolve) => { answer = resolve; }));
     const engine = createMpvPlayerEngine({
       ...bridgeWith(async () => {}, []), seek: async () => {}, subscribe: (listener) => { emit = listener; return vi.fn(); },
-    }, { startMs: 0, durationMs: 60_000, reopen: vi.fn(), endedEarly });
+    }, { hls: source === "file" ? undefined : { startMs: 0, durationMs: 60_000, reopen: vi.fn() }, endedEarly });
     await engine.load({ url: "film", startPositionMs: 0 });
+    emit({ kind: "duration", duration_ms: source === "file" ? 60_000 : 20_000 });
     const events: PlayerEngineEvent[] = [];
     engine.subscribe((event) => events.push(event));
     const ended = () => events.filter((event) => event.kind === "eof" || event.kind === "paused");
@@ -289,12 +290,61 @@ describe("startMpvEngine", () => {
     await engine.destroy();
   });
 
+  it.each([24_583, 90_005])("reports a seek that ran out of data at its target when mpv stops at %i ms", async (stopped) => {
+    let emit: (event: NativeMpvEventPayload) => void = () => {};
+    const endedEarly = vi.fn(async () => true);
+    const engine = createMpvPlayerEngine({
+      ...bridgeWith(async () => {}, []), seek: async () => {}, subscribe: (listener) => { emit = listener; return vi.fn(); },
+    }, { endedEarly });
+    await engine.load({ url: "film", startPositionMs: 0 });
+    const events: PlayerEngineEvent[] = [];
+    engine.subscribe((event) => events.push(event));
+    emit({ kind: "duration", duration_ms: 90_000 });
+    emit({ kind: "position", position_ms: 4_000 });
+    await engine.seek(30_000);
+    emit({ kind: "position", position_ms: 30_000 });
+    emit({ kind: "position", position_ms: stopped });
+    emit({ kind: "eof" });
+    expect(events).not.toContainEqual({ kind: "position", positionMs: 90_005 });
+    expect(events).not.toContainEqual({ kind: "eof" });
+    expect(endedEarly).toHaveBeenLastCalledWith(30_000);
+    await engine.seek(40_000);
+    emit({ kind: "position", position_ms: 40_000 });
+    emit({ kind: "position", position_ms: 40_600 });
+    emit({ kind: "position", position_ms: 55_000 });
+    emit({ kind: "eof" });
+    expect(endedEarly).toHaveBeenLastCalledWith(55_000);
+    await engine.destroy();
+  });
+
+  it("keeps a Play that finds its stream gone before mpv confirms it", async () => {
+    let emit: (event: NativeMpvEventPayload) => void = () => {};
+    const seen: PlayerEngineEvent[] = [];
+    const paused = () => seen.filter((event) => event.kind === "paused").at(-1);
+    let state: PlayerEngineEvent | undefined;
+    const engine = createMpvPlayerEngine({
+      ...bridgeWith(async () => {}, []), subscribe: (listener) => { emit = listener; return vi.fn(); },
+      play: async () => { emit({ kind: "eof" }); },
+    }, { endedEarly: async () => { state = paused(); return true; } });
+    await engine.load({ url: "film", startPositionMs: 0 });
+    engine.subscribe((event) => seen.push(event));
+    emit({ kind: "duration", duration_ms: 90_000 });
+    emit({ kind: "position", position_ms: 30_000 });
+    emit({ kind: "paused", paused: true });
+    await engine.play();
+    expect(state).toEqual({ kind: "paused", paused: false });
+    await engine.pause();
+    emit({ kind: "eof" });
+    expect(state).toEqual({ kind: "paused", paused: true });
+    await engine.destroy();
+  });
+
   it("takes an end near the stated length at its word", async () => {
     let emit: (event: NativeMpvEventPayload) => void = () => {};
     const endedEarly = vi.fn(async () => true);
     const engine = createMpvPlayerEngine({
       ...bridgeWith(async () => {}, []), subscribe: (listener) => { emit = listener; return vi.fn(); },
-    }, { startMs: 40_000, durationMs: 60_000, reopen: vi.fn(), endedEarly });
+    }, { hls: { startMs: 40_000, durationMs: 60_000, reopen: vi.fn() }, endedEarly });
     await engine.load({ url: "film", startPositionMs: 40_000 });
     const events: PlayerEngineEvent[] = [];
     engine.subscribe((event) => events.push(event));
@@ -313,7 +363,7 @@ describe("startMpvEngine", () => {
     const engine = createMpvPlayerEngine({
       ...bridgeWith(async () => {}, []), seek, play,
       subscribe: (listener) => { emit = listener; return vi.fn(); },
-    }, { startMs: 58000, durationMs: 60000, reopen });
+    }, { hls: { startMs: 58000, durationMs: 60000, reopen } });
     await engine.load({ url: "ending", startPositionMs: 58000 });
     emit({ kind: "position", position_ms: 1980 });
     emit({ kind: "paused", paused: true });
@@ -342,7 +392,7 @@ describe("startMpvEngine", () => {
         emit = listener;
         return vi.fn();
       },
-    }, { startMs: 20834, durationMs: 60000, reopen });
+    }, { hls: { startMs: 20834, durationMs: 60000, reopen } });
     const subtitles = [{ id: "s2", selected: true, url: "french.vtt" }];
     await engine.load({ url: "remux", startPositionMs: 30328, subtitles });
     expect(load).toHaveBeenCalledWith({ url: "remux", startPositionMs: 9494, streamStartMs: 20834, subtitles });
@@ -378,7 +428,7 @@ describe("startMpvEngine", () => {
         emit = listener;
         return vi.fn();
       },
-    }, { startMs: 20834, durationMs: null, reopen });
+    }, { hls: { startMs: 20834, durationMs: null, reopen } });
     await engine.load({ url: "growing", startPositionMs: 29000 });
     const events: PlayerEngineEvent[] = [];
     engine.subscribe((event) => events.push(event));

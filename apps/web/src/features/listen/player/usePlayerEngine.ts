@@ -23,6 +23,7 @@ import { progressOwner, saveProgress } from "../../../lib/progressSync";
 import { createMediaPlayback } from "../../../lib/mediaPlayback";
 import { usePlayerPresence } from "../../../lib/playerPresence";
 import { attachWorkerHls } from "../../../lib/workerHls";
+import { resumedInVain, watchWorkerFile, type Resumed } from "../../../lib/workerStream";
 import { keepLinkFresh, swapMediaSource } from "../../../lib/linkRenewal";
 import { failQueueMove, queueMoveStage, reportQueueMoveAccepted } from "./queueMove";
 
@@ -186,6 +187,7 @@ export function usePlayerEngine({ videoActive }: { videoActive: boolean }) {
     let playback: AbortController | undefined;
     let detail: MediaItemDetailDto | undefined;
     let retryCaps: ClientCapabilitiesDto | null = null;
+    let resumed: Resumed | undefined;
     setLoudness(null);
     setSessionFileId(null);
 
@@ -246,6 +248,14 @@ export function usePlayerEngine({ videoActive }: { videoActive: boolean }) {
           setPositionMs(baseMs + fileMs);
           void loadAudio();
         };
+        const resume = () => {
+          const { positionMs } = useAudioStore.getState();
+          if (signal.aborted || owner !== progressOwner() || resumedInVain(resumed, positionMs)) return false;
+          resumed = { positionMs, at: Date.now() };
+          void loadAudio();
+          return true;
+        };
+        const unplayable = () => fail("Couldn't play this audio file. Press Play to retry.");
         seek.current = (targetMs) => {
           const target = findActiveChapter(chs, targetMs);
           if (!audio.readyState || (target?.media_file_id && target.media_file_id !== mediaFileId)) {
@@ -285,11 +295,7 @@ export function usePlayerEngine({ videoActive }: { videoActive: boolean }) {
               reopen(offsetMs);
               return true;
             },
-            resume: () => {
-              if (signal.aborted || owner !== progressOwner()) return false;
-              void loadAudio();
-              return true;
-            },
+            resume,
             fail: (message) => fail(`${message} Press Play to retry.`),
             onNativeError: () => fail("Couldn't play this audio stream. Press Play to retry."),
           });
@@ -302,6 +308,18 @@ export function usePlayerEngine({ videoActive }: { videoActive: boolean }) {
           const resolvedUrl = await sourceFor(currentItem.id, sess.media_file_id, local);
           if (signal.aborted) return;
           normalizerRef.current.prepareSource(resolvedUrl);
+          if (source.kind === "session") {
+            watchWorkerFile({
+              media: audio, url: resolvedUrl, durationMs: sess.duration_ms ?? 0, signal, resume,
+              onOutage: (away) => setDeliveryLabel(away ? "Reconnecting…" : "Worker Stream"),
+              fail: (message) => fail(`${message} Press Play to retry.`),
+              onMediaError: unplayable,
+            });
+          } else if (source.kind === "local") {
+            audio.addEventListener("error", () => {
+              if (audio.error && audio.error.code !== MediaError.MEDIA_ERR_ABORTED && !resume()) unplayable();
+            }, { once: true, signal });
+          }
           audio.src = resolvedUrl;
           audio.currentTime = offsetMs / 1000;
         }
@@ -378,6 +396,7 @@ export function usePlayerEngine({ videoActive }: { videoActive: boolean }) {
             signal,
             media: audio,
             onFailed: (message) => fail(`${message} Press Play to retry.`),
+            reopen: resume,
             apply: async (renewed) => {
               const local = await source.renew(renewed);
               if (signal.aborted) return;

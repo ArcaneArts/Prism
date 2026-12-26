@@ -154,11 +154,18 @@ interface MpvHlsTimeline {
   readonly startMs: number;
   readonly durationMs: number | null;
   readonly reopen: (positionMs: number, state?: { paused: boolean }) => void;
-  /** mpv skips segments it can't fetch and then reports the end. True if that wasn't the end. */
-  readonly endedEarly?: () => Promise<boolean>;
 }
 
-export function createMpvPlayerEngine(bridge: NativeMpvBridge, hls?: MpvHlsTimeline): PlayerEngine {
+interface MpvStream {
+  readonly hls?: MpvHlsTimeline;
+  /** mpv takes data it can't fetch for the end of the film. True if that wasn't the end. */
+  readonly endedEarly?: (positionMs: number) => Promise<boolean>;
+}
+
+/** Playback this close after a seek's target has arrived there. */
+const SEEK_ARRIVED_MS = 10_000;
+
+export function createMpvPlayerEngine(bridge: NativeMpvBridge, { hls, endedEarly }: MpvStream = {}): PlayerEngine {
   const listeners = new Set<(event: PlayerEngineEvent) => void>();
   const latest = new Map<PlayerEngineEvent["kind"], PlayerEngineEvent>();
   let lastSeekableMs = -1;
@@ -170,27 +177,47 @@ export function createMpvPlayerEngine(bridge: NativeMpvBridge, hls?: MpvHlsTimel
     for (const listener of listeners) listener(event);
   };
   const publishEnd = () => {
+    seekingToMs = null;
     transportRevision++;
     publish({ kind: "paused", paused: true });
     publish({ kind: "eof" });
   };
+  /** Unknown lengths are taken at mpv's word. */
+  const isEnd = (positionMs: number) => {
+    const duration = latest.get("duration");
+    return duration?.kind !== "duration" || positionMs >= duration.durationMs - EARLY_END_MS;
+  };
   // While asking whether an end was real, mpv's own pause at that end is not the viewer's.
   let askedAt = -1;
+  // A seek past what mpv has read ends where that stops when the rest can't be fetched. mpv shows
+  // the target at once, so only playing on from there means that it got there.
+  let seekingToMs: number | null = null;
+  /** What a Play or Pause still under way asks for. */
+  let pressed: PlayerEngineEvent | null = null;
   const unsubscribeBridge = bridge.subscribe((raw) => {
     if (raw.kind === "position" && latest.has("eof")) return;
     if (raw.kind === "paused" && askedAt === transportRevision) return;
     if (raw.kind === "eof") {
       const position = latest.get("position");
-      const early = hls?.durationMs && position?.kind === "position" && position.positionMs < hls.durationMs - EARLY_END_MS;
-      if (early && hls.endedEarly) {
+      const at = seekingToMs ?? (position?.kind === "position" ? position.positionMs : null);
+      if (at !== null && !isEnd(at) && endedEarly) {
         const revision = askedAt = ++transportRevision;
-        void hls.endedEarly().then((lost) => {
+        // Play on a lost stream ends it before mpv says that it plays.
+        if (pressed) publish(pressed);
+        void endedEarly(at).then((lost) => {
           if (!lost && revision === transportRevision) publishEnd();
         });
       } else {
         publishEnd();
       }
       return;
+    }
+    if (raw.kind === "position" && seekingToMs !== null) {
+      const at = (hls?.startMs ?? 0) + raw.position_ms;
+      // In a file it can also jump to the end instead. Reporting that would count it as watched.
+      if (!hls && isEnd(at) && !isEnd(seekingToMs)) return;
+      const past = at - seekingToMs;
+      if (past > 500 && past < SEEK_ARRIVED_MS) seekingToMs = null;
     }
     if (hls && raw.kind === "position") {
       lastSeekableMs = Math.max(lastSeekableMs, raw.position_ms);
@@ -224,16 +251,21 @@ export function createMpvPlayerEngine(bridge: NativeMpvBridge, hls?: MpvHlsTimel
       if (!rewound) return hls?.reopen(0, { paused: false });
     }
     const previous = latest.get("paused");
-    await (paused ? bridge.pause() : bridge.play());
-    if (revision === transportRevision && previous === latest.get("paused")) {
-      publish({ kind: "paused", paused });
+    const press: PlayerEngineEvent = { kind: "paused", paused };
+    pressed = press;
+    try {
+      await (paused ? bridge.pause() : bridge.play());
+    } finally {
+      if (pressed === press) pressed = null;
     }
+    if (revision === transportRevision && previous === latest.get("paused")) publish(press);
   };
 
   return {
     kind: "mpv",
     async load(opts) {
       const revision = ++transportRevision;
+      seekingToMs = null;
       if (opts.mode !== "renew") latest.clear();
       lastSeekableMs = -1;
       if (hls?.durationMs) publish({ kind: "duration", durationMs: hls.durationMs });
@@ -254,6 +286,7 @@ export function createMpvPlayerEngine(bridge: NativeMpvBridge, hls?: MpvHlsTimel
     pause: () => setPaused(true),
     async seek(positionMs) {
       const target = fileTime(positionMs);
+      seekingToMs = target;
       if (!(await seekWithinStream(target))) hls?.reopen(target);
     },
     async setAudioTrack(trackId) {
@@ -353,9 +386,9 @@ export type MpvStartResult =
 export async function startMpvEngine(
   bridge: NativeMpvBridge,
   opts: PlayerEngineLoadOptions,
-  hls?: MpvHlsTimeline,
+  stream?: MpvStream,
 ): Promise<MpvStartResult> {
-  const engine = createMpvPlayerEngine(bridge, hls);
+  const engine = createMpvPlayerEngine(bridge, stream);
   try {
     await engine.load(opts);
     return { ok: true, engine };
