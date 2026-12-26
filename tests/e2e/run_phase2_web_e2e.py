@@ -719,9 +719,7 @@ def main():
 
             page.route("**/api/v1/uploads/*/parts/*/presign", interrupt_second_part)
             page.get_by_test_id("start-import-upload-btn").click()
-            failed_part = page.get_by_test_id(f"import-row-{video.name}")
-            failed_part.get_by_text("Request failed with status 503").wait_for(timeout=15_000)
-            failed_part.get_by_role("button", name="Retry", exact=True).click()
+            page.get_by_test_id(f"import-row-{video.name}").get_by_text("Waiting for connection").wait_for(timeout=15_000)
             page.get_by_test_id("import-done-02 - Moonlight Sonata.flac").wait_for(timeout=15_000)
             page.get_by_test_id("import-done-mystery_book.pdf").wait_for(timeout=15_000)
             for book in (unnamed, numbered, credited, reversible):

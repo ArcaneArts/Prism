@@ -2205,6 +2205,14 @@
           "target_source_id": {
             "type": "string",
             "format": "uuid"
+          },
+          "upload_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "An id chosen by the client. Repeating the request with it returns the same session, so a\nlost reply doesn't reserve a second name."
           }
         }
       },

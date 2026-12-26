@@ -623,8 +623,8 @@ def member_upload(ctx, root):
         if len(attempts) == 1:
             assert route.fetch().status == 204
             route.abort("connectionreset")
-        elif len(attempts) == 2:
-            route.fulfill(status=503)
+        elif len(attempts) in (2, 3):
+            route.fulfill(status=503 if len(attempts) == 2 else 403)
         else:
             route.continue_()
 
@@ -640,7 +640,7 @@ def member_upload(ctx, root):
     page.route("**/api/v1/uploads/*", lose_offset)
     retry_name = "mystery_clip_08.mp4"
     retry = start_file(retry_name)
-    expect(retry).to_contain_text("503")
+    expect(retry).to_contain_text("403", timeout=15_000)
     expect(retry.get_by_role("button", name="Retry", exact=True)).to_be_visible()
     go(page, "settings", "general")
     go(page, "settings", "import")
@@ -650,35 +650,38 @@ def member_upload(ctx, root):
     expect(page.get_by_test_id(f"import-done-{retry_name}")).to_be_visible(timeout=15_000)
     page.unroute("**/api/v1/uploads/*", lose_offset)
     assert [(method, offset) for method, offset, _ in attempts] == [
-        ("PATCH", "0"), ("HEAD", None), ("HEAD", None), ("PATCH", str(chunk_size))], attempts
+        ("PATCH", "0"), ("HEAD", None), ("HEAD", None), ("HEAD", None), ("PATCH", str(chunk_size))], attempts
     assert len({url for _, _, url in attempts}) == 1 and sessions == [retry_name], sessions
     assert (root / "Inbox" / retry_name).read_bytes() == replacement
 
-    def lose_both_replies(route):
+    online = []
+
+    def lose_replies(route):
         response = route.fetch()
         assert response.status == 201, response.status
         completions.append((route.request.url, route.request.post_data_json, response.json()))
-        if len(completions) <= 2:
+        if not online:
             route.abort("connectionreset")
         else:
             route.fulfill(response=response)
 
     offsets.clear()
     completions.clear()
-    page.route("**/api/v1/uploads/*/complete", lose_both_replies)
+    page.route("**/api/v1/uploads/*/complete", lose_replies)
     saved_name = "mystery_clip_10.mp4"
     saved = start_file(saved_name)
-    expect(saved.get_by_role("button", name="Retry", exact=True)).to_be_visible()
+    expect(saved).to_contain_text("Waiting for connection", timeout=15_000)
     with page.expect_response(lambda res: res.request.method == "DELETE" and "/api/v1/uploads/" in res.url) as refused:
         saved.get_by_role("button", name="Cancel", exact=True).click()
     assert refused.value.status == 409
     expect(saved).to_contain_text("already be saved")
+    online.append(True)
     saved.get_by_role("button", name="Retry", exact=True).click()
     expect(page.get_by_test_id(f"import-done-{saved_name}")).to_be_visible()
-    assert len(completions) == 3 and completions[0] == completions[1] == completions[2], completions
+    assert len(completions) >= 3 and all(completion == completions[0] for completion in completions), completions
     assert offsets == ["0", str(chunk_size)] and sessions == [retry_name, saved_name], (offsets, sessions)
     assert (root / "Inbox" / saved_name).read_bytes() == replacement
-    page.unroute("**/api/v1/uploads/*/complete", lose_both_replies)
+    page.unroute("**/api/v1/uploads/*/complete", lose_replies)
 
     cancelled = []
     stalled = []
@@ -688,8 +691,8 @@ def member_upload(ctx, root):
             stalled.append(route)
         elif route.request.method == "DELETE":
             cancelled.append(route.request.url)
-            if len(cancelled) == 1:
-                route.fulfill(status=503)
+            if len(cancelled) <= 2:
+                route.fulfill(status=503 if len(cancelled) == 1 else 404)
             else:
                 route.continue_()
         else:
@@ -704,15 +707,15 @@ def member_upload(ctx, root):
     refresh_permissions([])
     expect(page.get_by_test_id("import-no-destination")).to_be_visible()
     active.get_by_role("button", name="Cancel", exact=True).click()
-    expect(active).to_contain_text("503")
+    expect(active).to_contain_text("404", timeout=15_000)
     stalled[0].abort()
     assert stage.is_file()
     active.get_by_role("button", name="Retry cancellation").click()
     expect(active).to_have_count(0)
-    assert cancelled == [stalled[0].request.url] * 2 and not stage.exists(), cancelled
+    assert cancelled == [stalled[0].request.url] * 3 and not stage.exists(), cancelled
     assert not (root / "Inbox" / cancel_name).exists() and sessions == [retry_name, saved_name, cancel_name], sessions
     page.unroute("**/api/v1/uploads/*", hold_tail)
-    print("[ok] Import: manual retry after lost offset, same session across navigation, revoked cancellation retry")
+    print("[ok] Import: 503 retried by itself, manual retry after a refusal, same session across navigation, revoked cancellation retry")
     grant([])
     go(page, "settings", "general")
     go(page, "settings", "import")

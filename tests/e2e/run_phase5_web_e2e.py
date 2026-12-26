@@ -344,9 +344,11 @@ CAF_SHIM_SCRIPT = r"""
 """
 
 
-def import_files(page, files):
-    """Uploads `files` through Settings -> Import to the library's encrypted S3 source."""
+def start_import(page, files, library=None):
+    """Selects `files` in Settings -> Import, lets unidentified ones through and starts the upload."""
     go(page, "settings", "import")
+    if library:
+        page.get_by_test_id("import-library-select").select_option(library)
     page.get_by_test_id("import-file-input").set_input_files([str(f) for f in files])
     for f in files:
         row = page.get_by_test_id(f"import-row-{f.name}")
@@ -357,6 +359,11 @@ def import_files(page, files):
         if page.get_by_test_id(f"import-resolve-{f.name}").count() > 0:
             row.get_by_label("Upload anyway").check()
     page.get_by_test_id("start-import-upload-btn").click()
+
+
+def import_files(page, files):
+    """Uploads `files` through Settings -> Import to the library's encrypted S3 source."""
+    start_import(page, files)
     for f in files:
         row = page.get_by_test_id(f"import-row-{f.name}")
         wait_until(

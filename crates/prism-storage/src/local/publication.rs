@@ -5,7 +5,8 @@ use std::path::Path;
 use prism_core::{PrismError, Result};
 
 use super::{
-    check_staged_file, inspect_file, is_private_file, metadata_to_object_meta, LocalFsDriver,
+    check_staged_file, inspect_file, is_private_file, metadata_to_object_meta, write_error,
+    LocalFsDriver,
 };
 use crate::{ObjectMeta, UploadHandle};
 
@@ -131,9 +132,8 @@ impl StagedUpload {
                 .driver
                 .resolve_target_for_write(&self.handle.relative_path)?;
             if let Some(parent) = target.parent() {
-                fs::create_dir_all(parent).map_err(|err| {
-                    PrismError::Storage(format!("failed to create parent dirs: {err}"))
-                })?;
+                fs::create_dir_all(parent)
+                    .map_err(|err| write_error("create parent folders", err))?;
             }
             let staging = self.driver.staging_path(&self.handle)?;
             check_version(&self.metadata, &check_staged_file(&staging)?)?;

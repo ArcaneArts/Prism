@@ -1519,9 +1519,14 @@ pub async fn upload_name_taken(
     .map_err(|err| PrismError::Database(format!("check upload name: {err}")))
 }
 
+/// How long an unfinished upload is kept after its last progress.
+const UPLOAD_LIFETIME: chrono::Duration = chrono::Duration::hours(24);
+
+/// Reserves the path for upload `id`. None if the path or the id is taken.
 #[allow(clippy::too_many_arguments)]
 pub async fn try_create_upload_session(
     pool: &PgPool,
+    id: Uuid,
     user_id: Uuid,
     target_library_id: Uuid,
     target_source_id: Uuid,
@@ -1536,7 +1541,6 @@ pub async fn try_create_upload_session(
     wrapped_file_key: Option<&[u8]>,
     file_salt: Option<&[u8]>,
     encryption_chunk_size: Option<i32>,
-    expires_at: DateTime<Utc>,
 ) -> Result<Option<UploadSessionRow>> {
     let mut tx = pool
         .begin()
@@ -1551,7 +1555,6 @@ pub async fn try_create_upload_session(
     if upload_name_taken(&mut *tx, target_source_id, relative_path).await? {
         return Ok(None);
     }
-    let id = prism_core::new_id();
     let session = sqlx::query_as::<_, UploadSessionRow>(
         r#"
         INSERT INTO upload_sessions (
@@ -1561,6 +1564,7 @@ pub async fn try_create_upload_session(
             encryption_chunk_size, state, expires_at
         )
         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, 'pending', $16)
+        ON CONFLICT (id) DO NOTHING
         RETURNING id, user_id, target_library_id, target_source_id, relative_path, storage_key,
                   plaintext_size_bytes, ciphertext_size_bytes, received_bytes, chunk_size_bytes,
                   conflict_policy, staging_handle, local_publication_digest, pre_identified_metadata, wrapped_file_key,
@@ -1582,8 +1586,8 @@ pub async fn try_create_upload_session(
     .bind(wrapped_file_key)
     .bind(file_salt)
     .bind(encryption_chunk_size)
-    .bind(expires_at)
-    .fetch_one(&mut *tx)
+    .bind(Utc::now() + UPLOAD_LIFETIME)
+    .fetch_optional(&mut *tx)
     .await
     .map_err(|err| {
         if err.as_database_error().is_some_and(|error| error.is_foreign_key_violation()) {
@@ -1595,7 +1599,7 @@ pub async fn try_create_upload_session(
     tx.commit()
         .await
         .map_err(|err| PrismError::Database(format!("commit upload reservation: {err}")))?;
-    Ok(Some(session))
+    Ok(session)
 }
 
 pub struct UploadMutation {
@@ -1646,7 +1650,7 @@ impl UploadMutation {
             next == UploadState::Uploading && session.received_bytes == 0 && received > 0;
         let updated = sqlx::query(
             "UPDATE upload_sessions
-             SET received_bytes = $2, state = $3,
+             SET received_bytes = $2, state = $3, expires_at = $7,
                  error_message = NULL, updated_at = NOW()
              WHERE id = $1 AND state IN ('pending', 'uploading')
                AND (NOT $6 OR state = 'pending')
@@ -1659,6 +1663,7 @@ impl UploadMutation {
         .bind(session.received_bytes)
         .bind(session.target_library_id)
         .bind(first_chunk)
+        .bind(Utc::now() + UPLOAD_LIFETIME)
         .execute(&mut *tx)
         .await
         .map_err(|err| PrismError::Database(format!("reserve upload change: {err}")))?;
@@ -1672,19 +1677,17 @@ impl UploadMutation {
         Self::begin(pool, session, UploadState::Uploading, received).await
     }
 
+    /// A client that asks for a part's link is still sending, so this keeps the upload open.
     pub async fn reserve_direct(pool: &PgPool, session: &UploadSessionRow) -> Result<()> {
         if session.received_bytes != 0 {
             return Err(PrismError::Conflict(
                 "continue this upload with PATCH".into(),
             ));
         }
-        if session.state == "pending" {
-            Self::begin(pool, session, UploadState::Uploading, 0)
-                .await?
-                .commit()
-                .await?;
-        }
-        Ok(())
+        Self::begin(pool, session, UploadState::Uploading, 0)
+            .await?
+            .commit()
+            .await
     }
 
     pub async fn commit(self) -> Result<()> {

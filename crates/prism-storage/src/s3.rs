@@ -3,8 +3,9 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use aws_credential_types::Credentials;
+use aws_sdk_s3::config::http::HttpResponse;
 use aws_sdk_s3::config::Region;
-use aws_sdk_s3::error::ProvideErrorMetadata;
+use aws_sdk_s3::error::{ProvideErrorMetadata, SdkError};
 use aws_sdk_s3::presigning::PresigningConfig;
 use aws_sdk_s3::primitives::ByteStream;
 use aws_sdk_s3::types::{CompletedMultipartUpload, CompletedPart};
@@ -187,6 +188,24 @@ pub fn recommended_s3_cors_json() -> serde_json::Value {
             "MaxAgeSeconds": 3600
         }
     ])
+}
+
+/// Keeps an outage or a full bucket apart from a request that S3 will always refuse.
+fn upload_error<E>(operation: &str, err: SdkError<E, HttpResponse>) -> PrismError
+where
+    SdkError<E, HttpResponse>: std::fmt::Display,
+{
+    let message = format!("S3 {operation} failed: {err}");
+    let status = err.raw_response().map(|res| res.status().as_u16());
+    match (&err, status) {
+        (_, Some(507)) => PrismError::StorageFull(message),
+        (_, Some(429 | 500 | 502 | 503 | 504))
+        | (
+            SdkError::DispatchFailure(_) | SdkError::TimeoutError(_) | SdkError::ResponseError(_),
+            _,
+        ) => PrismError::StorageUnavailable(message),
+        _ => PrismError::Storage(message),
+    }
 }
 
 #[async_trait]
@@ -454,7 +473,7 @@ impl StorageDriver for S3Driver {
             .metadata(multipart::MARKER, &marker)
             .send()
             .await
-            .map_err(|e| PrismError::Storage(format!("S3 create_multipart_upload failed: {e}")))?;
+            .map_err(|err| upload_error("create_multipart_upload", err))?;
         let s3_upload_id = resp.upload_id().ok_or_else(|| {
             PrismError::Storage("S3 create_multipart_upload returned no upload_id".into())
         })?;
@@ -508,7 +527,7 @@ impl StorageDriver for S3Driver {
             .body(ByteStream::from(data))
             .send()
             .await
-            .map_err(|e| PrismError::Storage(format!("S3 upload_part failed: {e}")))?;
+            .map_err(|err| upload_error("upload_part", err))?;
 
         let etag = resp
             .e_tag()
@@ -570,7 +589,7 @@ impl StorageDriver for S3Driver {
                 ) {
                     PrismError::Conflict("upload destination already exists".into())
                 } else {
-                    PrismError::Storage(format!("S3 complete_multipart_upload failed: {err}"))
+                    upload_error("complete_multipart_upload", err)
                 }
             })?;
 
@@ -604,7 +623,7 @@ impl StorageDriver for S3Driver {
                 Some("AccessDenied") => Err(PrismError::Storage(
                     "S3 denied AbortMultipartUpload permission".into(),
                 )),
-                _ => Err(PrismError::Storage("S3 AbortMultipartUpload failed".into())),
+                _ => Err(upload_error("abort_multipart_upload", err)),
             },
         }
     }

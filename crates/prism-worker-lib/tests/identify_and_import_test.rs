@@ -589,6 +589,7 @@ async fn passive_identification_trickplay_and_import_all_flow() {
             .post(format!("{base}/api/v1/uploads"))
             .bearer_auth(&admin.access_token)
             .json(&CreateUploadRequest {
+                upload_id: None,
                 target_library_id: Some(lib.id),
                 target_source_id: s3_src.id,
                 relative_path: "Night.of.the.Living.Dead.1968.mp4".into(),

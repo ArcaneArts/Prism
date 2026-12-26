@@ -638,6 +638,7 @@ async fn phase2_six_type_scan_listen_read_podcasts_and_direct_encrypted_s3() {
                 .post(format!("{base}/api/v1/uploads"))
                 .bearer_auth(&admin.access_token)
                 .json(&CreateUploadRequest {
+                    upload_id: None,
                     target_library_id: Some(s3_lib.id),
                     target_source_id: s3_src.id,
                     relative_path: rel_name.into(),

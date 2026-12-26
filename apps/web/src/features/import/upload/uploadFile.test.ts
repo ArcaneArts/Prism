@@ -1,6 +1,7 @@
-import { afterEach, expect, it, vi } from "vitest";
-import type { UploadTargetDto } from "@prism/api-client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { PrismApiError, type UploadSessionResponse, type UploadTargetDto } from "@prism/api-client";
 import { prismClient } from "../../../lib/store";
+import type { Pause } from "./filePool";
 import { uploadFile, type TransferState } from "./uploadFile";
 
 vi.mock("../../../lib/store", () => ({ prismClient: {
@@ -11,22 +12,37 @@ const target: UploadTargetDto = {
   name: "Raw", source_id: "source", library_id: "library", driver_kind: "s3", encrypt_s3: false,
 };
 
+const paused = vi.fn();
+const pause: Pause = (decision) => {
+  paused();
+  return decision;
+};
+
+beforeEach(() => {
+  vi.stubGlobal("window", Object.assign(new EventTarget(), { setInterval, clearInterval }));
+  vi.stubGlobal("document", Object.assign(new EventTarget(), { visibilityState: "visible" }));
+});
+
 afterEach(() => {
   vi.resetAllMocks();
   vi.unstubAllGlobals();
+  vi.useRealTimers();
 });
+
+const session: UploadSessionResponse = {
+  upload_id: "session", relative_path: "video (2).mp4", target_source_id: "source", chunk_size_bytes: 4,
+  direct_s3_multipart: true, state: "pending", received_bytes: 0, expires_at: "later",
+};
 
 function directUpload(size: number) {
   const file = new File([Uint8Array.from({ length: size }, (_value, index) => index)], "video.mp4");
-  vi.mocked(prismClient.createUpload).mockResolvedValue({
-    upload_id: "session", relative_path: "video (2).mp4", target_source_id: "source", chunk_size_bytes: 4,
-    direct_s3_multipart: true, state: "pending", received_bytes: 0, expires_at: "later",
-  });
+  vi.mocked(prismClient.createUpload).mockResolvedValue(session);
   vi.mocked(prismClient.presignUploadPart).mockImplementation(async (_id, part) => ({
     part_number: part, url: `https://storage/${part}`, expires_at: "later",
   }));
   return {
     file, relativePath: file.name, match: null, target, signal: new AbortController().signal,
+    pause,
     report: vi.fn<(state: TransferState) => void>(),
   };
 }
@@ -89,18 +105,176 @@ it("cancels a pending reservation as soon as the worker returns its id", async (
   expect(prismClient.completeUpload).not.toHaveBeenCalled();
 });
 
-it("releases a paused upload on sign-out without acting as the next account", async () => {
+it.each(["error", "waiting"])("releases an upload in state %s on sign-out without acting as the next account", async (status) => {
   const transfer = directUpload(6);
   const lifetime = new AbortController();
-  const send = vi.fn().mockRejectedValue(new TypeError("disconnected"));
+  const send = status === "waiting"
+    ? vi.fn().mockRejectedValue(new TypeError("disconnected"))
+    : vi.fn().mockResolvedValue(new Response(null, { status: 404 }));
   vi.stubGlobal("fetch", send);
   transfer.report.mockImplementation((state: TransferState) => {
-    if (state.status !== "error") return;
+    if (state.status !== status) return;
     lifetime.abort();
-    state.retry();
+    if (state.status === "error") state.retry();
   });
   await expect(uploadFile({ ...transfer, signal: lifetime.signal })).rejects.toMatchObject({ name: "AbortError" });
   expect(send).toHaveBeenCalledTimes(1);
   expect(prismClient.cancelUpload).not.toHaveBeenCalled();
   expect(prismClient.completeUpload).not.toHaveBeenCalled();
+});
+
+describe("when the connection comes and goes", () => {
+  const statuses = (transfer: ReturnType<typeof directUpload>) => transfer.report.mock.calls.map(([state]) => state.status);
+  const receipt = (etag: string) => new Response(null, { headers: { ETag: `"${etag}"` } });
+  const offline = () => new TypeError("Failed to fetch");
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.stubGlobal("window", Object.assign(new EventTarget(), { setInterval, clearInterval }));
+  });
+
+  it("finishes by itself with fresh links and sends only the interrupted part again", async () => {
+    const transfer = directUpload(11);
+    const bodies: [string, unknown][] = [];
+    const down = new Set(["2"]);
+    vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+      const part = url.slice(-1);
+      bodies.push([part, init.body]);
+      if (down.has(part)) throw offline();
+      return receipt(part);
+    });
+    vi.mocked(prismClient.completeUpload)
+      .mockRejectedValueOnce(new PrismApiError(503, "storage_unavailable", "MinIO is starting"))
+      .mockResolvedValue({ upload_id: "session", source_object_id: "object", item_ids: [] });
+    const result = uploadFile(transfer);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(transfer.report).toHaveBeenLastCalledWith(expect.objectContaining({ status: "waiting", stage: "send" }));
+    const tries = bodies.length;
+    expect(tries).toBeGreaterThan(5);
+    expect(tries).toBeLessThan(9);
+    down.clear();
+    window.dispatchEvent(new Event("online"));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(bodies.length).toBe(tries + 2);
+    await vi.advanceTimersByTimeAsync(2_000);
+    await expect(result).resolves.toBe("video (2).mp4");
+    expect(bodies.filter(([part]) => part !== "2").map(([part]) => part)).toEqual(["1", "3"]);
+    expect(new Set(bodies.filter(([part]) => part === "2").map(([, body]) => body)).size).toBe(1);
+    expect(prismClient.presignUploadPart).toHaveBeenCalledTimes(bodies.length);
+    expect(prismClient.completeUpload).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(prismClient.completeUpload).mock.lastCall?.[1].parts?.map(part => part.part_number)).toEqual([1, 2, 3]);
+    expect(statuses(transfer)).not.toContain("error");
+    expect(paused).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("reserves the same upload again when the reply got lost", async () => {
+    const transfer = directUpload(0);
+    vi.mocked(prismClient.createUpload).mockReset().mockRejectedValueOnce(offline())
+      .mockRejectedValueOnce(new PrismApiError(502, "http_error", "Bad gateway")).mockResolvedValue(session);
+    vi.mocked(prismClient.completeUpload).mockResolvedValue({ upload_id: "session", source_object_id: "object", item_ids: [] });
+    vi.stubGlobal("fetch", async () => receipt("1"));
+    const result = uploadFile(transfer);
+    await vi.advanceTimersByTimeAsync(4_000);
+    await expect(result).resolves.toBe("video (2).mp4");
+    const ids = vi.mocked(prismClient.createUpload).mock.calls.map(([request]) => request.upload_id);
+    expect(ids).toHaveLength(3);
+    expect(new Set(ids).size).toBe(1);
+    expect(ids[0]).toMatch(/^[0-9a-f-]{36}$/);
+  });
+
+  it("asks the worker for its offset before it repeats a chunk", async () => {
+    const transfer = directUpload(8);
+    vi.mocked(prismClient.createUpload).mockResolvedValue({ ...session, direct_s3_multipart: false });
+    vi.mocked(prismClient.completeUpload).mockResolvedValue({ upload_id: "session", source_object_id: "object", item_ids: [] });
+    vi.mocked(prismClient.patchUploadChunk).mockResolvedValueOnce({ offset: 4, etag: "" })
+      .mockRejectedValueOnce(offline()).mockResolvedValue({ offset: 8, etag: "" });
+    const result = uploadFile(transfer);
+    await vi.advanceTimersByTimeAsync(2_000);
+    await expect(result).resolves.toBe("video (2).mp4");
+    expect(vi.mocked(prismClient.patchUploadChunk).mock.calls.map(([, offset, , options]) => [offset, options?.resume]))
+      .toEqual([[0, false], [4, false], [4, true]]);
+  });
+
+  it("requests an expired link again at once, but asks the user when a fresh one is refused too", async () => {
+    const transfer = directUpload(4);
+    const send = vi.fn().mockResolvedValueOnce(new Response(null, { status: 403 })).mockResolvedValue(receipt("1"));
+    vi.stubGlobal("fetch", send);
+    vi.mocked(prismClient.completeUpload).mockResolvedValue({ upload_id: "session", source_object_id: "object", item_ids: [] });
+    await expect(uploadFile(transfer)).resolves.toBe("video (2).mp4");
+    expect(prismClient.presignUploadPart).toHaveBeenCalledTimes(2);
+    expect(statuses(transfer)).not.toContain("waiting");
+
+    const refused = directUpload(4);
+    send.mockResolvedValue(new Response(null, { status: 403 }));
+    refused.report.mockImplementation((state: TransferState) => {
+      if (state.status === "error") state.decline();
+    });
+    await expect(uploadFile(refused)).resolves.toBeNull();
+    expect(statuses(refused)).toEqual(["uploading", "error", "cancelling"]);
+    expect(prismClient.cancelUpload).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    [new PrismApiError(403, "forbidden", "forbidden: upload access was removed"), "removed"],
+    [new PrismApiError(409, "conflict", "conflict: upload expired; start a new upload"), "expired"],
+    [new PrismApiError(507, "storage_full", "write staging file: os error 28"), "Free some space"],
+  ])("gives the slot back while the user decides about %s", async (error, text) => {
+    const transfer = directUpload(4);
+    vi.stubGlobal("fetch", async () => receipt("1"));
+    vi.mocked(prismClient.completeUpload).mockResolvedValue({ upload_id: "session", source_object_id: "object", item_ids: [] });
+    vi.mocked(prismClient.presignUploadPart).mockRejectedValueOnce(error);
+    transfer.report.mockImplementation((state: TransferState) => {
+      if (state.status !== "error") return;
+      expect(state.message).toContain(text);
+      expect(state.stage).toBe("send");
+      state.retry();
+    });
+    await expect(uploadFile(transfer)).resolves.toBe("video (2).mp4");
+    expect(paused).toHaveBeenCalledTimes(1);
+    expect(statuses(transfer)).toEqual(["uploading", "error", "queued", "uploading", "uploading", "finishing"]);
+  });
+
+  it("stops for a file that changed on disk instead of waiting for the connection", async () => {
+    const transfer = directUpload(8);
+    vi.stubGlobal("fetch", async () => { throw offline(); });
+    vi.spyOn(Blob.prototype, "arrayBuffer").mockRejectedValue(new DOMException("changed", "NotReadableError"));
+    await expect(uploadFile(transfer)).rejects.toThrow("changed or can't be read");
+    vi.mocked(Blob.prototype.arrayBuffer).mockRestore();
+    expect(prismClient.cancelUpload).toHaveBeenCalledTimes(1);
+    expect(statuses(transfer)).toEqual(["uploading", "cancelling"]);
+  });
+
+  it("cancels while it waits, and removes the unfinished upload once the worker is back", async () => {
+    const transfer = directUpload(8);
+    vi.stubGlobal("fetch", async () => { throw offline(); });
+    vi.mocked(prismClient.cancelUpload).mockRejectedValueOnce(offline()).mockResolvedValue(undefined);
+    let clicked = false;
+    transfer.report.mockImplementation((state: TransferState) => {
+      if (state.status !== "waiting" || clicked) return;
+      clicked = true;
+      state.cancel();
+    });
+    const result = uploadFile(transfer);
+    await vi.advanceTimersByTimeAsync(2_000);
+    await expect(result).resolves.toBeNull();
+    expect(prismClient.cancelUpload).toHaveBeenCalledTimes(2);
+    expect(prismClient.completeUpload).not.toHaveBeenCalled();
+    expect(statuses(transfer)).not.toContain("error");
+  });
+
+  it("confirms a file that was already saved when the user cancels a lost completion", async () => {
+    const transfer = directUpload(4);
+    vi.stubGlobal("fetch", async () => receipt("1"));
+    vi.mocked(prismClient.completeUpload).mockRejectedValueOnce(offline())
+      .mockResolvedValue({ upload_id: "session", source_object_id: "object", item_ids: [] });
+    vi.mocked(prismClient.cancelUpload).mockRejectedValue(new PrismApiError(409, "conflict", "already published"));
+    transfer.report.mockImplementation((state: TransferState) => {
+      if (state.status === "waiting") state.cancel();
+      if (state.status === "error" && state.stage === "published") state.retry();
+    });
+    await expect(uploadFile(transfer)).resolves.toBe("video (2).mp4");
+    expect(prismClient.cancelUpload).toHaveBeenCalledTimes(1);
+    expect(prismClient.completeUpload).toHaveBeenCalledTimes(2);
+  });
 });

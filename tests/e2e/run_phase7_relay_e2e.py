@@ -799,8 +799,9 @@ def fallback(ctx, item_id, *, lose_reply=False):
         print(f"[ok] {ctx['browser'].browser_type.name}: recovered from direct failure, played {state[2]}px and stopped {len(jobs)} job(s) over relay")
 
 
-def encrypted_library(api):
-    connection, = api("GET", "/api/v1/admin/storage-connections")
+def encrypted_library(api, connection=None):
+    if connection is None:
+        connection, = api("GET", "/api/v1/admin/storage-connections")
     source = api("POST", "/api/v1/admin/sources", {
         "name": "Encrypted S3", "driver_kind": "s3", "storage_connection_id": connection["id"],
         "encrypt_s3": True, "s3_filename_mode": "object_id", "root_path_or_prefix": "imports",

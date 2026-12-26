@@ -45,6 +45,17 @@ async fn expire(worker: &Harness, upload: Uuid) {
         .unwrap();
 }
 
+/// Leaves an upload an hour, as if it had started most of a day ago.
+async fn nearly_expired(worker: &Harness, upload: Uuid) -> chrono::DateTime<chrono::Utc> {
+    sqlx::query_scalar(
+        "UPDATE upload_sessions SET expires_at = NOW() + INTERVAL '1 hour' WHERE id = $1 RETURNING expires_at",
+    )
+    .bind(upload)
+    .fetch_one(worker.worker.state.db.pool())
+    .await
+    .unwrap()
+}
+
 async fn restart(mut worker: Harness) -> Harness {
     let config = (*worker.worker.state.config).clone();
     worker.worker.shutdown().await;
@@ -178,11 +189,14 @@ async fn restart_removes_only_the_expired_local_stage() {
     let remove = remove_source(&worker, source).send().await.unwrap();
     assert_eq!(remove.status(), StatusCode::CONFLICT);
     let conflict: serde_json::Value = remove.json().await.unwrap();
+    // The saved chunk moved the expiry forward.
+    let expires_at = session(&worker, abandoned.id).await.expires_at;
+    assert!(expires_at > abandoned.expires_at);
     assert_eq!(
         conflict["blocking_upload"],
         json!({
             "upload_id": abandoned.id, "relative_path": "original.mp4", "username": "admin",
-            "source_name": "Upload", "expires_at": abandoned.expires_at
+            "source_name": "Upload", "expires_at": expires_at
         })
     );
     assert!(!conflict
@@ -216,6 +230,53 @@ async fn restart_removes_only_the_expired_local_stage() {
     assert_eq!(remove.status(), StatusCode::OK);
     assert_eq!(std::fs::read(&original).unwrap(), b"original");
     assert_eq!(std::fs::read(&other).unwrap(), b"unrelated");
+    worker.worker.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn only_saved_bytes_keep_a_slow_upload_open() {
+    let folder = tempfile::tempdir().unwrap();
+    let worker = Harness::start(folder.path(), None).await;
+    let source = local_source(&worker, folder.path()).await;
+    let slow = begin(&worker, source, "slow.mp4").await;
+    let expires = nearly_expired(&worker, slow.id).await;
+    let url = format!("{}/api/v1/uploads/{}", worker.base, slow.id);
+    let checked = worker
+        .http
+        .head(&url)
+        .bearer_auth(&worker.token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(checked.status(), StatusCode::NO_CONTENT);
+    let send = |offset: u64, body: &'static str| {
+        worker
+            .http
+            .patch(&url)
+            .bearer_auth(&worker.token)
+            .header("Upload-Offset", offset)
+            .body(body)
+            .send()
+    };
+    assert_eq!(
+        send(4, "part").await.unwrap().status(),
+        StatusCode::CONFLICT
+    );
+    assert_eq!(session(&worker, slow.id).await.expires_at, expires);
+    assert_eq!(
+        send(0, "part").await.unwrap().status(),
+        StatusCode::NO_CONTENT
+    );
+    let renewed = session(&worker, slow.id).await.expires_at;
+    assert!(renewed > chrono::Utc::now() + chrono::Duration::hours(23));
+    expire(&worker, slow.id).await;
+    assert_eq!(
+        send(4, "tail").await.unwrap().status(),
+        StatusCode::CONFLICT
+    );
+    let worker = restart(worker).await;
+    wait_for_cleanup(&worker, slow.id).await;
+    assert!(!Path::new(slow.staging_handle.as_ref().unwrap()).exists());
     worker.worker.shutdown().await;
 }
 

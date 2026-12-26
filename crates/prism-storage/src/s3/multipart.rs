@@ -1,7 +1,7 @@
 use aws_sdk_s3::error::ProvideErrorMetadata;
 use prism_core::{PrismError, Result};
 
-use super::S3Driver;
+use super::{upload_error, S3Driver};
 use crate::{ObjectMeta, PartReceipt, UploadHandle};
 
 pub const MAX_UPLOAD_PARTS: u32 = 10_000;
@@ -48,11 +48,7 @@ impl S3Driver {
             {
                 return Ok(None)
             }
-            Err(_) => {
-                return Err(PrismError::Storage(
-                    "S3 could not check the published upload".into(),
-                ))
-            }
+            Err(error) => return Err(upload_error("check of the published upload", error)),
         };
         if object
             .metadata()
@@ -105,7 +101,7 @@ impl S3Driver {
                         Some("AccessDenied") => PrismError::Storage(
                             "S3 denied ListParts; grant s3:ListMultipartUploadParts".into(),
                         ),
-                        _ => PrismError::Storage(format!("S3 list_parts failed: {err}")),
+                        _ => upload_error("list_parts", err),
                     },
                 )?;
             if page.is_truncated() == Some(true) && page.parts().is_empty() {

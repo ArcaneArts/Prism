@@ -916,6 +916,9 @@ pub struct UploadTargetDto {
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct CreateUploadRequest {
+    /// An id chosen by the client. Repeating the request with it returns the same session, so a
+    /// lost reply doesn't reserve a second name.
+    pub upload_id: Option<Uuid>,
     pub target_library_id: Option<Uuid>,
     pub target_source_id: Uuid,
     pub relative_path: String,

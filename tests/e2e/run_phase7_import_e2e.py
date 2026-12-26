@@ -1,14 +1,23 @@
 """Import a mixed batch through a linked relay, including ambiguous successful writes."""
 
 import hashlib
+import math
+import random
+import socket
 import subprocess
 import sys
+import threading
+import time
+from contextlib import suppress
 from dataclasses import dataclass
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 sys.dont_write_bytecode = True
 
 from run_phase2_web_e2e import trace_import
+from run_phase5_web_e2e import start_import
+from run_phase6_web_e2e import S3_BUCKET
+from run_phase7_web_e2e import capture
 from run_phase7_relay_e2e import (
     ROOT, VIDEO, encrypted_library, fixture, go, import_files, prepare, relay, run_media_test, run_remote,
     sign_in, stored_file_keys, wait_until,
@@ -17,6 +26,7 @@ from run_phase7_relay_e2e import (
 
 CHUNK = 5 * 1024 * 1024
 UPLOADS = "/api/v1/uploads"
+WAITING = "Waiting for connection"
 KINDS = {
     "Big.Buck.Bunny.*.mp4": "movie",
     "Sherlock.*.mkv": "episode",
@@ -256,6 +266,184 @@ def exercise(ctx, _movie):
     print("[ok] Eight stable objects across two scans, correct media kinds, podcast tabs and plaintext hashes")
 
 
+class Cable:
+    """A TCP path to a service. Pulling it drops the open connections and refuses new ones."""
+
+    def __init__(self, service):
+        host, _, port = service.rpartition(":")
+        self.service = (host, int(port))
+        self.address = ("127.0.0.1", 0)
+        self.lock = threading.Lock()
+        self.sent, self.limit = 0, math.inf
+        self.full = threading.Event()
+        self.plug()
+
+    @property
+    def netloc(self):
+        return "%s:%d" % self.address
+
+    def plug(self):
+        listener = socket.create_server(self.address)
+        listener.settimeout(0.1)
+        self.address = listener.getsockname()
+        self.pulled = threading.Event()
+        self.sockets = []
+        self.acceptor = threading.Thread(target=self.accept, args=(listener, self.pulled), daemon=True)
+        self.acceptor.start()
+
+    def pull(self):
+        self.pulled.set()
+        self.acceptor.join()
+        self.limit = math.inf
+        for end in self.sockets:
+            with suppress(OSError):
+                end.shutdown(socket.SHUT_RDWR)
+            end.close()
+
+    def hold_after(self, size):
+        """Stops forwarding once the browser sent `size` more bytes, so that the cable is pulled mid-transfer."""
+        self.limit = self.sent + size
+
+    def accept(self, listener, pulled):
+        with listener:
+            while not pulled.is_set():
+                with suppress(TimeoutError):
+                    client, _ = listener.accept()
+                    server = socket.create_connection(self.service)
+                    self.sockets += [client, server]
+                    for source, sink in ((client, server), (server, client)):
+                        threading.Thread(target=self.forward, args=(source, sink, source is client, pulled),
+                                         daemon=True).start()
+
+    def forward(self, source, sink, upload, pulled):
+        with suppress(OSError):
+            while data := source.recv(1 << 16):
+                if upload:
+                    with self.lock:
+                        self.sent += len(data)
+                    if self.sent >= self.limit:
+                        self.full.set()
+                        pulled.wait()
+                        return
+                sink.sendall(data)
+            sink.shutdown(socket.SHUT_WR)
+
+
+def watch_parts(page):
+    """Logs each part or chunk as the page sends it and as the storage or worker confirms it."""
+    log = []
+
+    def part(request):
+        address = urlsplit(request.url)
+        if request.method == "PUT" and "partNumber" in address.query:
+            return address.path, int(parse_qs(address.query)["partNumber"][0])
+        if request.method == "PATCH" and address.path.startswith(UPLOADS):
+            return address.path, int(request.headers["upload-offset"])
+
+    def confirm(response):
+        request = response.request
+        if response.ok and part(request):
+            log.append(("confirmed", *part(request)))
+        if response.ok and request.method == "HEAD" and "upload-offset" in response.headers:
+            path, offset = urlsplit(request.url).path, int(response.headers["upload-offset"])
+            log.extend(("confirmed", path, start) for start in range(0, offset, CHUNK))
+
+    page.on("request", lambda request: log.append(("sent", *part(request))) if part(request) else None)
+    page.on("response", confirm)
+    return log
+
+
+def outage(ctx, _movie):
+    """The network goes away for a minute in the middle of two batches. Nobody touches the pages."""
+    api, root = ctx["api"], ctx["worker_log"].parent
+    clip, = (root / "media").rglob("*.mp4")
+    noise = random.Random(7)
+    files = []
+    for name, padding in (("Harbor 01.mp4", 12 * 1024 * 1024), ("Harbor 02.mp4", 13 * 1024 * 1024), ("Harbor 03.mp4", 64)):
+        path = root / name
+        path.write_bytes(clip.read_bytes() + (padding + 8).to_bytes(4, "big") + b"free" + noise.randbytes(padding))
+        files.append(path)
+    storage = Cable(ctx["s3_host"])
+    connection = api("POST", "/api/v1/admin/storage-connections", {
+        "name": "MinIO over a cable", "endpoint_url": f"http://{storage.netloc}", "presign_public_endpoint_url": None,
+        "region": "us-east-1", "bucket": S3_BUCKET, "path_style": True,
+        "access_key_id": "prismminio", "secret_access_key": "prismminiosecret",
+    })
+    libraries = {"encrypted": encrypted_library(api, connection), "local": local_library(api, root / "Inbox")}
+    workers = {name: Cable(urlsplit(api.base).netloc) for name in libraries}
+    cables = [storage, *workers.values()]
+    tabs, logs, starts = {}, {}, []
+    try:
+        for name in libraries:
+            browser, page, _ = sign_in({**ctx, "base": f"http://{workers[name].netloc}"}, f"outage-{name}")
+            tabs[name] = browser, page
+            logs[name] = watch_parts(page)
+            page.on("response", lambda response: starts.append(response.request.post_data_json["relative_path"])
+                    if response.request.method == "POST" and urlsplit(response.url).path == UPLOADS and response.ok else None)
+        # Two files are on their way at once, so more than two parts means that at least one was stored.
+        held = [storage, workers["local"]]
+        for cable, (name, (_, page)) in zip(held, tabs.items()):
+            cable.hold_after(2 * CHUNK + CHUNK // 2)
+            start_import(page, files, libraries[name])
+
+        def everywhere(check):
+            for _, page in tabs.values():
+                page.wait_for_timeout(20)
+            return all(check(page) for _, page in tabs.values())
+
+        def row(page, path):
+            return page.get_by_test_id(f"import-row-{path.name}").inner_text()
+
+        def halfway():
+            return (everywhere(lambda page: "Queued" in row(page, files[2])) and all(cable.full.is_set() for cable in held)
+                    and all(any(event == "confirmed" for event, *_ in log) for log in logs.values()))
+
+        wait_until(halfway, 60, "both batches to be halfway", interval_s=0)
+        for cable in cables:
+            cable.pull()
+        pulled = time.monotonic()
+        wait_until(lambda: everywhere(lambda page: all(WAITING in row(page, f) for f in files[:2])),
+                   60, "both rows of both pages to wait for the connection", interval_s=0)
+        wait_until(lambda: everywhere(lambda _: time.monotonic() - pulled >= 60), 90, "a minute without a connection", interval_s=0)
+        for _, page in tabs.values():
+            section = page.get_by_test_id("import-all-tab")
+            assert all(WAITING in row(page, f) for f in files[:2]), section.inner_text()
+            assert "Queued" in row(page, files[2])
+            assert not section.get_by_role("button", name="Retry").count(), section.inner_text()
+        capture(tabs["encrypted"][1], tabs["encrypted"][1].get_by_test_id("import-all-tab"), "import-waiting")
+        for cable in cables:
+            cable.plug()
+        plugged = time.monotonic()
+        wait_until(lambda: everywhere(lambda page: all(page.get_by_test_id(f"import-done-{f.name}").count() for f in files)),
+                   120, "both batches to finish by themselves", interval_s=0)
+        print(f"[ok] Two batches finished {time.monotonic() - plugged:.1f}s after a {plugged - pulled:.0f}s outage")
+    finally:
+        for browser, _ in tabs.values():
+            browser.close()
+        for cable in cables:
+            cable.pull()
+
+    assert sorted(starts) == sorted(path.name for path in files * 2), starts
+    for name, log in logs.items():
+        confirmed = set()
+        for event, *part in log:
+            assert event == "confirmed" or tuple(part) not in confirmed, (name, part, log)
+            if event == "confirmed":
+                confirmed.add(tuple(part))
+        repeated = sum(event == "sent" for event, *_ in log) - len({tuple(part) for event, *part in log if event == "sent"})
+        assert confirmed and repeated > 0, (name, log)
+        print(f"[ok] {name}: {len(confirmed)} parts confirmed once, {repeated} interrupted sends repeated")
+    for name, library in libraries.items():
+        saved = wait_until(lambda: (rows := catalog(api, library)) and len(rows) == len(files) and rows, 60, f"{name} files")
+        assert set(saved) == {path.name for path in files} and len({row.obj for row in saved.values()}) == len(files), saved
+        for path in files:
+            status, _, data = api("GET", f"/api/v1/stream/{saved[path.name].file}", raw=True)
+            assert status == 200 and hashlib.sha256(data).digest() == hashlib.sha256(path.read_bytes()).digest(), path.name
+    assert not list((root / "Inbox" / ".prism-tmp").iterdir())
+    print("[ok] Six files saved once with their original bytes")
+
+
 if __name__ == "__main__":
     run_media_test(fixture, prepare, exercise)
     run_remote(exercise, fixture=fixture, link_ttl=None)
+    run_remote(outage, fixture=fixture, link_ttl=None)

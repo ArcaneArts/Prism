@@ -5284,3 +5284,20 @@ casting, and reading stops when the client leaves.
   and show "Downloading from the cloud…". Detecting a real iCloud placeholder
   was not tested. Through the relay, a cloud download longer than 30 s still
   fails the first time.
+
+## Cycle 234: finish imports after an outage
+
+A file stopped at "Failed to fetch" when the connection dropped and waited for
+Retry. Two such files held both upload slots, so the batch stood still. An
+upload also expired 24 hours after its start while it was still progressing.
+
+Import now shows **Waiting for connection**, retries by itself and continues
+after the last confirmed part. Only a refusal asks for Retry, and that file
+gives up its slot meanwhile. Progress moves the expiry. `POST /uploads` takes
+an optional `upload_id`, so a lost reply no longer reserves a second name.
+
+- With the worker and MinIO cut off for 60 s in the middle of an encrypted and
+  a folder batch, both finished 1.4 s after reconnecting. Each confirmed its 7
+  parts once, and all six files matched byte for byte. The previous client
+  stopped in the same test with the third file still queued.
+- Eleven of the 17 `uploadFile.test.ts` cases fail on the old code.

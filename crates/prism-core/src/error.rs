@@ -37,6 +37,13 @@ pub enum PrismError {
     #[error("storage error: {0}")]
     Storage(String),
 
+    /// The storage service can't be reached or is overloaded. The same request can work later.
+    #[error("storage unavailable: {0}")]
+    StorageUnavailable(String),
+
+    #[error("storage full: {0}")]
+    StorageFull(String),
+
     #[error("crypto error: {0}")]
     Crypto(String),
 
@@ -73,6 +80,8 @@ impl PrismError {
             Self::BadRequest(_) => "bad_request",
             Self::RateLimited(_) => "rate_limited",
             Self::Storage(_) => "storage_error",
+            Self::StorageUnavailable(_) => "storage_unavailable",
+            Self::StorageFull(_) => "storage_full",
             Self::Crypto(_) => "crypto_error",
             Self::Database(_) => "database_error",
             Self::Media(_) => "media_error",
@@ -89,10 +98,13 @@ impl PrismError {
             Self::Unauthorized(_) => 401,
             Self::Forbidden(_) => 403,
             Self::NotFound(_) => 404,
-            Self::Conflict(_) | Self::UploadBlocksRemoval { .. } | Self::ProgressOwnerChanged => 409,
+            Self::Conflict(_) | Self::UploadBlocksRemoval { .. } | Self::ProgressOwnerChanged => {
+                409
+            }
             Self::RateLimited(_) => 429,
             Self::Provider(_) => 502,
-            Self::NeedsCloudDownload(_) => 503,
+            Self::NeedsCloudDownload(_) | Self::StorageUnavailable(_) => 503,
+            Self::StorageFull(_) => 507,
             Self::Storage(_)
             | Self::Crypto(_)
             | Self::Database(_)

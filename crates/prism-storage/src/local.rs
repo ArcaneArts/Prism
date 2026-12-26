@@ -1,5 +1,5 @@
 use std::fs;
-use std::io::{Seek, SeekFrom, Write};
+use std::io::{self, ErrorKind, Seek, SeekFrom, Write};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, UNIX_EPOCH};
@@ -21,6 +21,14 @@ mod publication;
 pub use publication::StagedUpload;
 
 const STAGING_DIR_NAME: &str = ".prism-tmp";
+
+fn write_error(operation: &str, err: io::Error) -> PrismError {
+    let message = format!("{operation}: {err}");
+    match err.kind() {
+        ErrorKind::StorageFull | ErrorKind::QuotaExceeded => PrismError::StorageFull(message),
+        _ => PrismError::Storage(message),
+    }
+}
 
 /// Raw, unencrypted root-jailed local filesystem driver.
 /// Never moves or renames user files outside explicit upload commits.
@@ -375,10 +383,9 @@ impl StorageDriver for LocalFsDriver {
         let _ = self.resolve_target_for_write(rel_path)?;
         let upload_id = prism_core::new_id().to_string();
         fs::create_dir_all(self.canonical_root.join(STAGING_DIR_NAME))
-            .map_err(|err| PrismError::Storage(format!("create staging directory: {err}")))?;
+            .map_err(|err| write_error("create staging directory", err))?;
         let staging = self.staging_dir()?.join(format!("{upload_id}.part"));
-        fs::File::create_new(&staging)
-            .map_err(|e| PrismError::Storage(format!("create staging file failed: {e}")))?;
+        fs::File::create_new(&staging).map_err(|err| write_error("create staging file", err))?;
         Ok(UploadHandle {
             upload_id,
             relative_path: rel_path.clone(),
@@ -437,9 +444,9 @@ impl StorageDriver for LocalFsDriver {
             file.seek(SeekFrom::Start(offset))
                 .map_err(|e| PrismError::Storage(format!("seek staging file failed: {e}")))?;
             file.write_all(&data)
-                .map_err(|e| PrismError::Storage(format!("write staging file failed: {e}")))?;
+                .map_err(|err| write_error("write staging file", err))?;
             file.sync_data()
-                .map_err(|err| PrismError::Storage(format!("sync staging file: {err}")))?;
+                .map_err(|err| write_error("sync staging file", err))?;
             Ok::<(), PrismError>(())
         })
         .await
@@ -499,4 +506,21 @@ fn vanished_child(err: &walkdir::Error) -> bool {
         && err
             .io_error()
             .is_some_and(|cause| cause.kind() == std::io::ErrorKind::NotFound)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_full_disk_is_not_an_ordinary_storage_error() {
+        for (kind, status) in [
+            (ErrorKind::StorageFull, 507),
+            (ErrorKind::QuotaExceeded, 507),
+            (ErrorKind::PermissionDenied, 500),
+        ] {
+            let error = write_error("write staging file", kind.into());
+            assert_eq!(error.http_status_code(), status, "{error}");
+        }
+    }
 }

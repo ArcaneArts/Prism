@@ -350,11 +350,17 @@ async fn interrupted_publication(recovery: Recovery, encrypted: bool) {
             assert_eq!(remove.status(), StatusCode::CONFLICT);
             let conflict: Value = remove.json().await.unwrap();
             assert!(conflict["message"].as_str().unwrap().contains("upload"));
+            // The link for the part moved the expiry forward.
+            let current = catalog::get_upload_session(pool, upload)
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(current.expires_at > session.expires_at);
             assert_eq!(
                 conflict["blocking_upload"],
                 json!({
                     "upload_id": upload, "relative_path": "multipart.mp4", "username": "admin",
-                    "source_name": "Encrypted S3", "expires_at": session.expires_at
+                    "source_name": "Encrypted S3", "expires_at": current.expires_at
                 })
             );
             assert!(!conflict.to_string().contains(path.as_str()));
@@ -543,5 +549,78 @@ async fn raw_proxy_limits_part_numbers_and_finishes_from_confirmed_bytes() {
         .await
         .unwrap();
     assert_eq!(empty_meta.size_bytes, 0);
+    worker.worker.shutdown().await;
+}
+
+async fn storage_endpoint(worker: &Harness, source: Uuid, endpoint: &str) {
+    sqlx::query(
+        "UPDATE storage_connections SET endpoint_url = $1
+         WHERE id = (SELECT storage_connection_id FROM sources WHERE id = $2)",
+    )
+    .bind(endpoint)
+    .bind(source)
+    .execute(worker.worker.state.db.pool())
+    .await
+    .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn direct_upload_outlasts_a_storage_outage_and_its_first_day() {
+    let Ok(endpoint) = std::env::var("PRISM_TEST_MINIO_ENDPOINT") else {
+        return;
+    };
+    let folder = tempfile::tempdir().unwrap();
+    let worker = Harness::start(folder.path(), None).await;
+    let source = common::encrypted_minio_source(&worker, &endpoint, "prism-outage", "files").await;
+    let source: Uuid = serde_json::from_value(source["id"].clone()).unwrap();
+    let pool = worker.worker.state.db.pool();
+    let original = vec![23; PART_SIZE + 512];
+    let session = begin(&worker, source, original.len()).await;
+    let upload = session.upload_id;
+    let ciphertext = encrypt(session.encryption.as_ref().unwrap(), &original);
+    let (prefix, tail) = ciphertext.split_at(PART_SIZE);
+    let mut receipts = Vec::new();
+    for (number, part) in [(1, prefix), (2, tail)] {
+        sqlx::query(
+            "UPDATE upload_sessions SET expires_at = NOW() + INTERVAL '1 hour' WHERE id = $1",
+        )
+        .bind(upload)
+        .execute(pool)
+        .await
+        .unwrap();
+        receipts.push(direct_part(&worker, upload, number, part).await);
+        let row = catalog::get_upload_session(pool, upload)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            row.expires_at > chrono::Utc::now() + chrono::Duration::hours(23),
+            "part {number} left {}",
+            row.expires_at
+        );
+    }
+
+    // Nothing listens on the discard port, like MinIO while it restarts.
+    storage_endpoint(&worker, source, "http://127.0.0.1:9").await;
+    let interrupted = finish(&worker, upload, json!(receipts)).await;
+    assert_eq!(interrupted.status(), StatusCode::SERVICE_UNAVAILABLE);
+    let error: Value = interrupted.json().await.unwrap();
+    assert_eq!(error["code"], "storage_unavailable");
+    let refused = worker
+        .http
+        .post(format!("{}/api/v1/uploads", worker.base))
+        .bearer_auth(&worker.token)
+        .json(
+            &json!({"target_library_id": worker.library.id, "target_source_id": source,
+                     "relative_path": "next.mp4", "plaintext_size_bytes": 4}),
+        )
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(refused.status(), StatusCode::SERVICE_UNAVAILABLE);
+
+    storage_endpoint(&worker, source, &endpoint).await;
+    let saved = finish(&worker, upload, json!(receipts)).await;
+    assert_eq!(saved.status(), StatusCode::CREATED);
     worker.worker.shutdown().await;
 }

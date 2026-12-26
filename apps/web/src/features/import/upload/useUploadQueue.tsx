@@ -128,8 +128,8 @@ function useQueueState() {
 
   const ready = queue.filter(({ state, allowUnidentified }) => state.status === "identified" || (state.status === "unidentified" && allowUnidentified));
   const blocked = queue.filter(({ state, allowUnidentified }) => state.status === "unidentified" && !allowUnidentified);
-  const waiting = queue.some(({ state }) => state.status === "error") && !queue.some(({ state }) =>
-    state.status === "uploading" || state.status === "finishing" || state.status === "cancelling");
+  const paused = queue.some(({ state }) => state.status === "error") && !queue.some(({ state }) =>
+    ["uploading", "waiting", "queued", "finishing", "cancelling"].includes(state.status));
 
   function remove(id: string) {
     probes.remove(id);
@@ -144,10 +144,10 @@ function useQueueState() {
     const selected = new Set(ready.map(entry => entry.id));
     setQueue(prev => prev.map(entry => selected.has(entry.id) ? { ...entry, state: { status: "queued" } } : entry));
     try {
-      await transfers.run(ready, async (entry) => {
+      await transfers.run(ready, async (entry, pause) => {
         try {
           const relativePath = await uploadFile({
-            file: entry.file, relativePath: entry.relativePath, match: entry.match, target, signal,
+            file: entry.file, relativePath: entry.relativePath, match: entry.match, target, signal, pause,
             report: state => patch(entry.id, { state }),
           });
           if (signal.aborted) return;
@@ -169,7 +169,7 @@ function useQueueState() {
     queue,
     choice,
     setChoice,
-    waiting,
+    paused,
     ready,
     blocked,
     uploading,

@@ -1256,3 +1256,88 @@ async fn shared_source_does_not_share_manual_metadata_or_return_sibling_ids() {
     }
     importer.worker.worker.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_repeated_reservation_returns_the_first_session() {
+    let importer = Importer::start().await;
+    importer.attach(true).await;
+    let worker = &importer.worker;
+    let mut sources = vec![importer.source];
+    if let Ok(endpoint) = std::env::var("PRISM_TEST_MINIO_ENDPOINT") {
+        let source =
+            common::encrypted_minio_source(worker, &endpoint, "prism-reserve", "files").await;
+        sources.push(serde_json::from_value(source["id"].clone()).unwrap());
+    }
+    for source in sources {
+        let upload = Uuid::new_v4();
+        let reserve = |token: &str, size: usize| {
+            worker
+                .http
+                .post(format!("{}/api/v1/uploads", worker.base))
+                .bearer_auth(token)
+                .json(&json!({
+                    "upload_id": upload, "target_source_id": source,
+                    "relative_path": "film.mp4", "plaintext_size_bytes": size,
+                }))
+                .send()
+        };
+        // The reply to the first request can be lost while it is still being handled.
+        let (first, again) =
+            tokio::join!(reserve(&importer.member, 4), reserve(&importer.member, 4));
+        let first: Value = first
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let again: Value = again
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(first["upload_id"], json!(upload));
+        assert_eq!(first["relative_path"], "film.mp4");
+        for field in [
+            "upload_id",
+            "relative_path",
+            "chunk_size_bytes",
+            "direct_s3_multipart",
+        ] {
+            assert_eq!(first[field], again[field], "{field}");
+        }
+        for field in ["file_key_b64", "file_salt_b64", "ciphertext_size_bytes"] {
+            assert_eq!(
+                first["encryption"][field], again["encryption"][field],
+                "{field}"
+            );
+        }
+        let sessions: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM upload_sessions WHERE target_source_id = $1")
+                .bind(source)
+                .fetch_one(worker.worker.state.db.pool())
+                .await
+                .unwrap();
+        assert_eq!(sessions, 1);
+
+        let other_size = reserve(&importer.member, 5).await.unwrap();
+        assert_eq!(other_size.status(), StatusCode::CONFLICT);
+        let other_account = reserve(&worker.token, 4).await.unwrap();
+        assert_eq!(other_account.status(), StatusCode::FORBIDDEN);
+        importer.grant("read").await;
+        let revoked = reserve(&importer.member, 4).await.unwrap();
+        assert_eq!(revoked.status(), StatusCode::FORBIDDEN);
+        importer.grant("read_write").await;
+        let cancel = importer
+            .request(&importer.member, upload, Method::DELETE, &[])
+            .await;
+        assert_eq!(cancel.status(), StatusCode::NO_CONTENT);
+        let cancelled = reserve(&importer.member, 4).await.unwrap();
+        assert_eq!(cancelled.status(), StatusCode::CONFLICT);
+    }
+    let staging = importer.folder.path().join(".prism-tmp");
+    assert_eq!(std::fs::read_dir(staging).unwrap().count(), 0);
+    importer.worker.worker.shutdown().await;
+}

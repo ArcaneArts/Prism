@@ -65,11 +65,12 @@ export function UploadRow({
             </>
           )}
           {state.status === "queued" && <Badge variant="secondary">Queued</Badge>}
-          {state.status === "uploading" && (
-            <>
-              <Badge variant="default">Uploading {state.progressPct}%</Badge>
-              <Button size="sm" variant="ghost" onClick={state.cancel}>Cancel</Button>
-            </>
+          {state.status === "uploading" && <Badge variant="default">Uploading {state.progressPct}%</Badge>}
+          {state.status === "waiting" && <Badge variant="secondary">Waiting for connection</Badge>}
+          {"cancel" in state && (
+            <Button size="sm" variant="ghost" onClick={state.cancel}>
+              {"stage" in state ? declineLabel[state.stage] : "Cancel"}
+            </Button>
           )}
           {state.status === "cancelling" && <Badge variant="secondary">Cancelling…</Badge>}
           {state.status === "finishing" && <Badge variant="secondary">Finishing…</Badge>}
@@ -84,7 +85,7 @@ export function UploadRow({
               <Button size="sm" variant="ghost" onClick={state.decline}>{declineLabel[state.stage]}</Button>
             </>
           )}
-          {!["uploading", "error", "cancelling", "finishing"].includes(state.status) && (
+          {!("cancel" in state) && !["error", "cancelling", "finishing"].includes(state.status) && (
             <IconButton icon={Trash2} label="Remove" variant="ghost" onClick={onRemove} />
           )}
         </>

@@ -1,5 +1,6 @@
 import type { AnnotationDto, CreateAnnotationRequest } from "@prism/api-client";
 import { isRetryableProgressError, type ProgressTarget } from "@prism/player";
+import { randomId } from "./ids";
 import { confirmedProgressTarget } from "./progressSync";
 import { prismClient } from "./store";
 
@@ -125,20 +126,10 @@ async function save(target: ProgressTarget, entry: PendingAnnotation): Promise<A
   return entry.remove ? null : value;
 }
 
-// randomUUID is restricted to secure contexts. Plain HTTP LAN clients still have getRandomValues.
-function annotationId() {
-  if (crypto.randomUUID) return crypto.randomUUID();
-  const bytes = crypto.getRandomValues(new Uint8Array(16));
-  bytes[6] = (bytes[6]! & 15) | 64;
-  bytes[8] = (bytes[8]! & 63) | 128;
-  const hex = Array.from(bytes, (n) => n.toString(16).padStart(2, "0")).join("");
-  return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join("-");
-}
-
 export function createNote(target: ProgressTarget, item: string, req: CreateAnnotationRequest) {
   const now = new Date().toISOString();
   return save(target, {
-    value: { ...req, id: annotationId(), item_id: item, created_at: now, updated_at: now },
+    value: { ...req, id: randomId(), item_id: item, created_at: now, updated_at: now },
     revision: null, remove: false,
   });
 }

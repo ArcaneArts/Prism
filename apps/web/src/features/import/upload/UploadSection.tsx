@@ -83,7 +83,7 @@ export function UploadSection() {
             />
             <ActionButton
               icon={Upload}
-              label={q.waiting ? "Paused" : q.uploading ? "Uploading…" : `Upload ${count} file${count === 1 ? "" : "s"}`}
+              label={q.paused ? "Paused" : q.uploading ? "Uploading…" : `Upload ${count} file${count === 1 ? "" : "s"}`}
               disabled={disabled || count === 0}
               onClick={() => target && void q.uploadAll(target)}
               data-testid="start-import-upload-btn"

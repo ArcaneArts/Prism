@@ -656,6 +656,12 @@ export interface components {
             target_library_id?: string | null;
             /** Format: uuid */
             target_source_id: string;
+            /**
+             * Format: uuid
+             * @description An id chosen by the client. Repeating the request with it returns the same session, so a
+             *     lost reply doesn't reserve a second name.
+             */
+            upload_id?: string | null;
         };
         CreateUserRequest: {
             content_rating_limit?: string | null;

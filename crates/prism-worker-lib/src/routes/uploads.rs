@@ -154,6 +154,62 @@ pub async fn create_upload(
     auth: AuthUser,
     Json(req): Json<CreateUploadRequest>,
 ) -> AppResult<(StatusCode, Json<UploadSessionResponse>)> {
+    // A client that disconnects must not leave a stage that no session knows about.
+    run_upload_change(reserve_upload(state, auth, req)).await
+}
+
+/// The session an earlier request with the same id reserved, if its reply got lost.
+async fn reserved_upload(
+    state: &WorkerState,
+    auth: &AuthUser,
+    req: &CreateUploadRequest,
+) -> AppResult<Option<catalog_repo::UploadSessionRow>> {
+    let Some(id) = req.upload_id else {
+        return Ok(None);
+    };
+    if catalog_repo::get_upload_session(state.db.pool(), id)
+        .await?
+        .is_none()
+    {
+        return Ok(None);
+    }
+    let (session, _) = writable_upload(state, auth, id, UploadAction::Resume).await?;
+    if session.target_source_id != req.target_source_id
+        || u64::try_from(session.plaintext_size_bytes) != Ok(req.plaintext_size_bytes)
+    {
+        return Err(PrismError::Conflict("this id belongs to another upload".into()).into());
+    }
+    Ok(Some(session))
+}
+
+fn encryption_params(
+    state: &WorkerState,
+    session: &catalog_repo::UploadSessionRow,
+) -> prism_core::Result<Option<S3DecryptionParamsDto>> {
+    let (Some(wrapped), Some(salt), Some(chunk_size), Some(size)) = (
+        &session.wrapped_file_key,
+        &session.file_salt,
+        session.encryption_chunk_size,
+        session.ciphertext_size_bytes,
+    ) else {
+        return Ok(None);
+    };
+    Ok(Some(S3DecryptionParamsDto {
+        source_object_id: session.id, // Upload session placeholder until completed
+        cipher_suite: CipherSuite::Aes256GcmV1,
+        chunk_size_bytes: chunk_size as u32,
+        plaintext_size_bytes: session.plaintext_size_bytes as u64,
+        ciphertext_size_bytes: size as u64,
+        file_salt_b64: STANDARD.encode(salt),
+        file_key_b64: STANDARD.encode(state.kek.unwrap(wrapped)?),
+    }))
+}
+
+async fn reserve_upload(
+    state: WorkerState,
+    auth: AuthUser,
+    req: CreateUploadRequest,
+) -> AppResult<(StatusCode, Json<UploadSessionResponse>)> {
     require_main_profile(&state, &auth).await?;
     let target = storage_repo::upload_target(
         state.db.pool(),
@@ -180,7 +236,7 @@ pub async fn create_upload(
     let plaintext_size = i64::try_from(req.plaintext_size_bytes)
         .map_err(|_| PrismError::BadRequest("upload is too large".into()))?;
 
-    let (file_key_opt, wrapped_key_opt, salt_opt, enc_chunk_size_opt, ct_size_opt) =
+    let (wrapped_key_opt, salt_opt, enc_chunk_size_opt, ct_size_opt) =
         if source.driver_kind == "s3" && source.encrypt_s3 {
             let fk = PrismCryptFileKey::generate(PRISM_CRYPT_DEFAULT_CHUNK_SIZE)?;
             let wrapped = state.kek.wrap(&fk.key)?;
@@ -190,14 +246,13 @@ pub async fn create_upload(
             ))
             .map_err(|_| PrismError::BadRequest("encrypted upload is too large".into()))?;
             (
-                Some(fk.clone()),
                 Some(wrapped),
                 Some(fk.salt.to_vec()),
                 Some(fk.chunk_size as i32),
                 Some(ct_size),
             )
         } else {
-            (None, None, None, None, None)
+            (None, None, None, None)
         };
 
     let driver = state.resolve_source_driver(&source).await?;
@@ -221,10 +276,13 @@ pub async fn create_upload(
         .map(serde_json::to_value)
         .transpose()
         .map_err(|e| PrismError::BadRequest(format!("invalid pre_identified payload: {e}")))?;
-    let expires_at = Utc::now() + ChronoDuration::hours(24);
 
+    let id = req.upload_id.unwrap_or_else(prism_core::new_id);
     let mut number = 0;
     let session = loop {
+        if let Some(session) = reserved_upload(&state, &auth, &req).await? {
+            break session;
+        }
         number += 1;
         let candidate = copy_path(&rel_path, number)?;
         if catalog_repo::upload_name_taken(state.db.pool(), source.id, candidate.as_str()).await? {
@@ -245,6 +303,7 @@ pub async fn create_upload(
         let handle = driver.as_driver().begin_upload(&storage_key).await?;
         let reservation = catalog_repo::try_create_upload_session(
             state.db.pool(),
+            id,
             auth.user.id,
             target.library_id,
             source.id,
@@ -259,7 +318,6 @@ pub async fn create_upload(
             wrapped_key_opt.as_deref(),
             salt_opt.as_deref(),
             enc_chunk_size_opt,
-            expires_at,
         )
         .await;
         if let Ok(Some(session)) = reservation {
@@ -269,27 +327,22 @@ pub async fn create_upload(
         reservation?;
     };
 
-    let encryption_dto = file_key_opt.map(|fk| S3DecryptionParamsDto {
-        source_object_id: session.id, // Upload session placeholder until completed
-        cipher_suite: CipherSuite::Aes256GcmV1,
-        chunk_size_bytes: fk.chunk_size,
-        plaintext_size_bytes: req.plaintext_size_bytes,
-        ciphertext_size_bytes: ct_size_opt.unwrap_or(0) as u64,
-        file_salt_b64: STANDARD.encode(fk.salt),
-        file_key_b64: STANDARD.encode(fk.key),
-    });
-
+    let encryption = encryption_params(&state, &session)?;
     Ok((
         StatusCode::CREATED,
         Json(UploadSessionResponse {
             upload_id: session.id,
-            state: UploadState::Pending,
+            state: if session.state == "pending" {
+                UploadState::Pending
+            } else {
+                UploadState::Uploading
+            },
             target_source_id: session.target_source_id,
             relative_path: session.relative_path,
-            received_bytes: 0,
+            received_bytes: session.received_bytes as u64,
             chunk_size_bytes: session.chunk_size_bytes as u32,
             direct_s3_multipart,
-            encryption: encryption_dto,
+            encryption,
             expires_at: session.expires_at,
         }),
     ))

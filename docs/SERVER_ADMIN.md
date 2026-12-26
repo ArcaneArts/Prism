@@ -197,9 +197,16 @@ Chromecast get SRT and WebVTT; the desktop app's mpv engine also reads ASS.
     Remove a queued file to skip it before the worker creates a session. The browser
     sends raw file slices or encrypts the next part as needed. It doesn't load the
     whole batch into memory before starting.
-  - You can leave Import and come back in the same tab. **Retry** checks the local
-    offset, renews the current S3 part's URL or confirms the original upload. A
-    paused file holds its upload slot until you retry or cancel. **Cancel** asks
+  - If the network, the worker or S3 goes away, the file shows **Waiting for connection**
+    and Import tries again by itself after 1, 2, 4, 8 and 16 seconds, then every 30. It
+    tries at once when the browser is back online or you return to the tab. It continues
+    after the last part that S3 or the worker confirmed and gets a new link for the next one.
+    HTTP 408, 425, 429 and 5xx count as an outage, except 501 and 507. If the worker keeps
+    answering 500 for about eight minutes, Import asks you.
+  - Import also asks if access was removed, the destination is full, the upload expired or
+    someone cancelled it. Other files use the slot until you choose **Retry** or **Cancel**.
+    A file that changed or disappeared on your computer has to be added again.
+  - You can leave Import and come back in the same tab. **Cancel** asks
     the worker to discard the unfinished transfer, even if you lost Manage access.
     If cancellation fails, retry it or **Dismiss** to leave cleanup to the worker.
     If the file may already be saved, retry confirmation instead of adding it again.
@@ -213,11 +220,10 @@ Chromecast get SRT and WebVTT; the desktop app's mpv engine also reads ASS.
   - For a local folder, send one nonempty `PATCH` at a time with `Upload-Offset` set to
     the next byte. The default chunk is 5 MiB, with a 16 MiB maximum. After a disconnect
     or offset conflict (409), `HEAD /api/v1/uploads/{id}` returns the committed offset.
-    Resume there, even after a worker restart. On a lost connection or HTTP 502–504,
-    Import checks the offset first, using the relay if the worker is unreachable.
-    It skips a committed chunk or retries an unsaved chunk once. Any other offset stops
-    the upload. An empty local file needs no PATCH. Finish only after sending the declared
-    length. Local completion also accepts `expected_blake3` as a 64-digit hex digest.
+    Resume there, even after a worker restart. Before Import repeats a chunk it checks
+    the offset, using the relay if the worker is unreachable, and skips a committed chunk.
+    Any other offset stops the upload. An empty local file needs no PATCH. Finish only
+    after sending the declared length. Local completion also accepts `expected_blake3` as a 64-digit hex digest.
     If the staging file lost bytes or the digest differs, cancel and start again.
     The worker reads the staged file once to record its own digest before moving it.
     If the move succeeded but the catalog save failed, retry `/complete` on the same
@@ -241,8 +247,7 @@ Chromecast get SRT and WebVTT; the desktop app's mpv engine also reads ASS.
     based on its name and size alone.
   - If the connection drops while you finish an upload, repeat `POST /api/v1/uploads/{id}/complete`
     with the same checksum and part receipts before the session expires. Don't create a
-    second upload. Import retries once on a connection failure, a truncated response or
-    HTTP 502–504. The worker returns the original 201 and IDs if it already finished,
+    second upload. The worker returns the original 201 and IDs if it already finished,
     even after a restart. It resumes unfinished catalog work without rewriting the file.
     A changed request, missing file link or completed upload from before the receipt
     migration returns 409. Check the destination before starting over.
@@ -259,7 +264,12 @@ Chromecast get SRT and WebVTT; the desktop app's mpv engine also reads ASS.
     `source_name` and `expires_at`. Use `DELETE /api/v1/uploads/{id}` to cancel by
     API. If the file was already published, retry completion instead. For an expired
     session, wait for cleanup. Confirming key deletion doesn't bypass this protection.
-  - Upload sessions expire 24 hours after creation. At startup and once a minute the
+  - To repeat `POST /api/v1/uploads` safely after a lost reply, send a UUID of your own as
+    `upload_id`. The same ID returns the same session instead of reserving a second name.
+  - The worker answers 503 `storage_unavailable` while it can't reach S3 and 507
+    `storage_full` when the destination has no space left.
+  - Upload sessions expire 24 hours after their last progress: a saved `PATCH` chunk or a
+    request for a part's link. At startup and once a minute the
     worker queues up to 64 expired sessions for cleanup. Each job removes only that
     session's staged file or S3 multipart upload. Pausing jobs delays cleanup. A storage
     failure leaves the session open for cancellation, not for resuming an expired transfer.
