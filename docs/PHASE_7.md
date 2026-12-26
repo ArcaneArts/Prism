@@ -5476,3 +5476,17 @@ player says "Reconnecting…" instead of nothing.
   over from the top, and resumed at one hour when left there.
 - With the worker silent for a minute, WebKit's Listen showed "Reconnecting…",
   then offered Play to retry.
+
+## Cycle 247: never lose a write to a cancelled request
+
+When a request is dropped at the moment its transaction starts, sqlx 0.8
+returns the connection to the pool and forgets that the transaction is open.
+The next requests on that connection then wrote into a transaction nobody
+commits, and the worker reported them as saved. Once one of those statements
+failed, playback stopped with "current transaction is aborted". The pool now
+closes such a connection instead of reusing it.
+
+- `cancelled_transaction_test` drops a request after one to eight steps of
+  starting its transaction, then writes through every idle connection. The old
+  code lost a write after two steps. All of them survive now.
+- The long audiobook test on a busy host showed the error first.
