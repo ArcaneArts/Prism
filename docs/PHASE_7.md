@@ -5445,3 +5445,22 @@ because they go on after a sleep. Closing the lid still puts the Mac to sleep.
   display held during playback, nothing after closing.
 - `dashboard_test` counts streaming as use, and browsing the library not.
 - Windows and Linux follow their own power settings.
+
+## Cycle 245: cast an album, a series and a long evening
+
+A cast ended with its title. An album stopped after one song, and Next played
+on the phone. When a paused conversion was cleared, or a link reached its four
+hours, the TV stopped for good. Google's player also goes back to 0:00 at the
+end of a film, which could be saved as its position.
+
+The next song, part or episode now goes to the TV in the same session, and the
+session closes when the queue ends. If the TV loses its stream, the app makes a
+new link where it was and keeps trying for a minute. Play, Pause, Next and the
+timeline in the mini player work the TV and show its position.
+
+- The new `cast` suite replaces Google's sender SDK and a TV that reads the
+  real links over HTTP. An album played song by song and closed the session.
+  With an expired link and two failed attempts the TV went on at 4.1 s. A film
+  paused until the worker had cleared it went on at 17.3 s in a new conversion,
+  and the next episode followed at 0:00.
+- Not tried on a Chromecast.

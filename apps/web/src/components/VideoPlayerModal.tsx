@@ -172,6 +172,17 @@ export function VideoPlayerModal({
       setWorkerRetry((retry) => retry && { ...retry, positionMs: posMs });
       if (videoRef.current) seekMediaMs(videoRef.current, posMs);
     },
+    onEnded: () => {
+      if (nextEpisode && onPlayNext) {
+        onPlayNext({ id: nextEpisode.id, title: nextEpisode.title, startPositionMs: 0 });
+        return "next";
+      }
+      // Leave the picture here at the end too, or closing it would save where casting began.
+      const video = videoRef.current;
+      if (video?.duration) seekMediaMs(video, video.duration * 1000);
+      return "stop";
+    },
+    failed: error !== null,
   });
   const { releaseAirPlaySource } = casting;
   const posterId = detailQuery.data?.summary.poster_artifact_id ?? null;

@@ -212,7 +212,7 @@ SENDER_MOCK_SCRIPT = r"""
   const emit = (bag, type, ev) => { for (const fn of (bag[type] || [])) fn(ev || {}); };
 
   class RemotePlayer {
-    constructor() { this.isConnected = true; this.isPaused = false; this.currentTime = 0; this.duration = 20; state.player = this; }
+    constructor() { this.isConnected = this.isMediaLoaded = true; this.isPaused = false; this.currentTime = 0; this.duration = 20; state.player = this; }
   }
   class RemotePlayerController {
     constructor(player) { this.player = player; }

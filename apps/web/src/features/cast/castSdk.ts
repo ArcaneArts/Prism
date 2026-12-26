@@ -55,6 +55,11 @@ export interface CastEditTracksInfoRequest {
 }
 
 export interface CastRemoteMedia {
+  playerState?: string;
+  /** Why an IDLE receiver stopped: FINISHED, ERROR, CANCELLED on the TV, or INTERRUPTED by other media. */
+  idleReason?: string | null;
+  addUpdateListener(listener: (isAlive: boolean) => void): void;
+  removeUpdateListener(listener: (isAlive: boolean) => void): void;
   editTracksInfo(
     request: CastEditTracksInfoRequest,
     onSuccess: () => void,
@@ -83,6 +88,8 @@ export interface CastContext {
 
 export interface RemotePlayer {
   isConnected: boolean;
+  /** False once the media ended. The time and duration are 0 then. */
+  isMediaLoaded: boolean;
   isPaused: boolean;
   currentTime: number;
   duration: number;

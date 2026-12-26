@@ -3,8 +3,8 @@ import { EARLY_END_MS, mediaPositionMs } from "@prism/player";
 export const MAX_FAILURE_BYTES = 1024;
 export const CONNECTION_LOST = "The connection to the stream was lost.";
 /** As long as a worker may take to restart or a laptop to find its network again. */
-const OUTAGE_MS = 60_000;
-const OUTAGE_RETRY_MS = 2_000;
+export const OUTAGE_MS = 60_000;
+export const OUTAGE_RETRY_MS = 2_000;
 // The worker keeps an unread conversion for at least a minute.
 const LONG_PAUSE_MS = 50_000;
 const STALL_CHECK_MS = 4_000;

@@ -726,6 +726,7 @@ CAST_MOCK_SCRIPT = r"""
   class RemotePlayer {
     constructor() {
       this.isConnected = true;
+      this.isMediaLoaded = true;
       this.isPaused = false;
       this.currentTime = 0;
       this.duration = 12;

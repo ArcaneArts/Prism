@@ -15,7 +15,7 @@ import { useLatest } from "@prism/ui";
 import { useAudioStore } from "../../../lib/audioStore";
 import { installMediaSessionHandlers, publishMediaSession } from "../../../lib/mediaSession";
 import { audioRemoteCommandTarget, listenForMobileCommands } from "../../../lib/mobileBridge";
-import { useAirPlay, useCasting } from "../../cast";
+import { useAirPlay, useCasting, type AfterCast } from "../../cast";
 import { AudioNormalizer } from "../../../lib/normalizer";
 import { usePlaybackPreferences } from "../../../lib/queries";
 import { prismClient, useAuthStore } from "../../../lib/store";
@@ -145,15 +145,52 @@ export function usePlayerEngine({ videoActive }: { videoActive: boolean }) {
   // and follows the queue: each new item gets its own signed link while a WebKit target is on.
   const airplay = useAirPlay({ mediaEl: audioEl, itemId: currentItem?.id ?? null, mediaFileId: sessionFileId });
   const { sourceFor, releaseSource } = airplay;
+  // An audiobook in several files is cast one file at a time.
+  const partStartMs = chapters.length > 1 ? chapters.find((c) => c.media_file_id === sessionFileId)?.start_ms : undefined;
+  /** The file ended, here or on a TV: go on with the next part or title. */
+  const moveOn = (): AfterCast => {
+    const playingFileId = sessionFileIdRef.current;
+    if (!currentItem) return "stop";
+    if (playingFileId && chapters.length > 1) {
+      const idx = chapters.findIndex((c) => c.media_file_id === playingFileId);
+      const nextCh = idx >= 0 ? chapters[idx + 1] : null;
+      if (nextCh?.media_file_id) {
+        if (sleepEndOfChapter) {
+          setPlaying(false);
+          setSleepEndOfChapter(false);
+          return "stop";
+        }
+        useAudioStore.getState().requestSeekMs(nextCh.start_ms);
+        return "next";
+      }
+    }
+    if (!isSpokenWord) {
+      next();
+      const state = useAudioStore.getState();
+      if (!state.isPlaying) return "stop";
+      return state.queue[state.currentIndex] === currentItem ? "again" : "next";
+    }
+    const state = useAudioStore.getState();
+    if (state.durationMs > 0) saveSpot(currentItem.id, state.durationMs, state);
+    state.finish();
+    return "stop";
+  };
   const casting = useCasting({
     itemId: currentItem?.id ?? null,
     mediaFileId: sessionFileId,
     mediaEl: audioEl,
+    part: partStartMs === undefined ? null : { startMs: partStartMs, titleMs: durationMs },
     getLocalPositionMs: () => useAudioStore.getState().positionMs,
     onHandbackPositionMs: (ms) => useAudioStore.getState().requestSeekMs(ms),
+    onEnded: moveOn,
+    failed: errorMsg !== null,
     airplay,
   });
   const castActive = casting.castState.active;
+  const castLatest = useLatest(casting);
+  const castReady = castActive && !casting.castState.busy;
+  const castPaused = casting.castState.paused;
+  const castPositionMs = Math.round(casting.castState.positionSec * 1000) + (partStartMs ?? 0);
   const suspendLocal = videoActive && !airplay.webkitWireless && !castActive;
   const videoInFront = useLatest(videoActive);
   const reportPlayer = usePlayerPresence(!videoActive && !castActive && !airplay.active);
@@ -413,7 +450,7 @@ export function usePlayerEngine({ videoActive }: { videoActive: boolean }) {
           });
         }
         const playing = useAudioStore.getState().isPlaying;
-        if (playing) {
+        if (playing && !castLatest.current.castState.active) {
           audio.play().catch(() => {
             // Autoplay may be blocked in headless environments until interaction
           });
@@ -428,7 +465,7 @@ export function usePlayerEngine({ videoActive }: { videoActive: boolean }) {
 
     return stopSource;
   }, [currentItem, currentIndex, isSpokenWord, signedIn, workerId, sourceFor, releaseSource, setPlaying,
-    openMediaPlayback, reportPlayer, setPositionMs, setDurationMs, setItemMetadata, videoInFront]);
+    openMediaPlayback, reportPlayer, setPositionMs, setDurationMs, setItemMetadata, videoInFront, castLatest]);
 
   // ReplayGain / R128 normalization (Web Audio gain, or element volume on native loopback)
   useEffect(() => {
@@ -456,6 +493,18 @@ export function usePlayerEngine({ videoActive }: { videoActive: boolean }) {
     }
     publishNowPlaying(currentItem, isPlaying, currentItem.durationMs);
   }, [isPlaying, currentItem, videoActive, castActive]);
+
+  // While casting, the queue's controls work the TV and show where it is.
+  useEffect(() => {
+    if (castReady) setPlaying(!castPaused);
+  }, [castReady, castPaused, setPlaying]);
+  useEffect(() => {
+    const { castState, toggleCastPlayPause } = castLatest.current;
+    if (castState.active && !castState.busy && castState.paused === isPlaying) toggleCastPlayPause();
+  }, [isPlaying, castLatest]);
+  useEffect(() => {
+    if (castReady) setPositionMs(castPositionMs);
+  }, [castReady, castPositionMs, setPositionMs]);
 
   // Sync playbackRate with <audio> element (and reset skipper when base rate changes)
   useEffect(() => {
@@ -502,9 +551,14 @@ export function usePlayerEngine({ videoActive }: { videoActive: boolean }) {
   // Apply explicit seek requests, including jumps across multi-file audiobook chapters
   useEffect(() => {
     if (seekRequestMs === null) return;
-    seek.current?.(seekRequestMs);
+    const target = findActiveChapter(chapters, seekRequestMs);
+    if (castReady && (!target?.media_file_id || target.media_file_id === sessionFileIdRef.current)) {
+      castLatest.current.seekCastSec((seekRequestMs - (partStartMs ?? 0)) / 1000);
+    } else {
+      seek.current?.(seekRequestMs);
+    }
     clearSeekRequest();
-  }, [seekRequestMs, clearSeekRequest]);
+  }, [seekRequestMs, clearSeekRequest, castReady, castLatest, chapters, partStartMs]);
 
   // Sleep timer + periodic progress sync to Worker
   useEffect(() => {
@@ -515,12 +569,13 @@ export function usePlayerEngine({ videoActive }: { videoActive: boolean }) {
         state.setPlaying(false);
         state.setSleepTimerMinutes(null);
       }
-      if (state.isPlaying && state.durationMs > 0) {
+      // Casting saves where the TV is.
+      if (state.isPlaying && state.durationMs > 0 && !castLatest.current.castState.active) {
         saveSpot(currentItem.id, state.positionMs, state);
       }
     }, 5000);
     return () => window.clearInterval(timer);
-  }, [currentItem]);
+  }, [currentItem, castLatest]);
 
   const audioProps: AudioHTMLAttributes<HTMLAudioElement> = {
     onPlay: (event) => {
@@ -548,29 +603,7 @@ export function usePlayerEngine({ videoActive }: { videoActive: boolean }) {
       if (fileDuration && durationMs === 0) setDurationMs(Math.floor(fileDuration));
     },
     onEnded: () => {
-      // A multi-file audiobook moves on to the next chapter's file.
-      if (loadedItemRef.current !== currentItem?.id) return;
-      const playingFileId = sessionFileIdRef.current;
-      if (playingFileId && chapters.length > 1) {
-        const idx = chapters.findIndex((c) => c.media_file_id === playingFileId);
-        const nextCh = idx >= 0 ? chapters[idx + 1] : null;
-        if (nextCh?.media_file_id) {
-          if (sleepEndOfChapter) {
-            setPlaying(false);
-            setSleepEndOfChapter(false);
-            return;
-          }
-          useAudioStore.getState().requestSeekMs(nextCh.start_ms);
-          return;
-        }
-      }
-      if (!isSpokenWord) {
-        next();
-        return;
-      }
-      const state = useAudioStore.getState();
-      if (state.durationMs > 0) saveSpot(currentItem.id, state.durationMs, state);
-      state.finish();
+      if (loadedItemRef.current === currentItem?.id) moveOn();
     },
   };
 

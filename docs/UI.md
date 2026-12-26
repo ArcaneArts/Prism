@@ -386,6 +386,9 @@ Listen's audio bookmarks reuse Read's `AnnotationsPanel`, the one cross-feature 
   place. Next and Previous leave the paused music queue alone until you close Watch.
   In Listen, Stop clears Now Playing. While watching, the audio bar doesn't accept
   keyboard focus or appear as a second player in the device picker.
+- The next song, audiobook part or episode goes to the TV as well (`onEnded` in `useCasting`), and
+  the session closes after the last one. Meanwhile the mini player's controls work the TV and show
+  its position.
 - While casting to Chromecast, `CastActiveBar` replaces the local video stage (or sits in the
   expanded audio sheet) with the receiver name, play/pause, scrub slider, 5 s progress heartbeats
   to the worker, and `Stop`. Disconnecting revokes the signed worker cast link and hands the

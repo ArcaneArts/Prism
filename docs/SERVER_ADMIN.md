@@ -124,6 +124,13 @@ cloud folders may report no changes, so there the interval decides.
   file returns, so does the title, with its progress. A title with another version plays that one.
 - An empty folder hides nothing, because it is more likely an unmounted drive.
 
+### Sleep on a Mac
+
+The desktop app keeps the Mac awake while its worker plays to a device, sends a download or receives
+an upload, and for five minutes after that. While mpv plays, the display stays on too. Scans and
+analysis don't keep it awake. They go on when it wakes. `pmset -g assertions` shows what Prism holds.
+A worker that runs without the desktop app leaves this to the system.
+
 ## 2. Collections
 
 - **Who sees what.** Every collection is visible to everyone on the server. Each viewer only sees
@@ -606,6 +613,8 @@ Receivers use only that token: no bearer header.
   The receiver gets `401` on its next request. Switching back does not restore the link.
   Refreshing a sign-in or selecting the same profile keeps the cast playing. Other sign-ins
   are independent. Only the same account and profile can call `DELETE /api/v1/cast/links/{id}`.
+- A link lasts four hours. When it runs out, or the worker cleared a paused conversion, the app
+  that started the cast makes a new one and the TV goes on where it was. That needs the app open.
 - If the current rating limit hides the title, every receiver route returns `401`. The
   worker cannot recall media already buffered or a presigned URL already on the receiver.
 
