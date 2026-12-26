@@ -660,10 +660,21 @@ export class PrismClient {
     return this.requestBlob(`/api/v1/subtitles/${encodeURIComponent(fileId)}?format=vtt`, signal);
   }
 
+  /** A text track inside a video file. The worker may have to read the whole file for it first. */
+  getEmbeddedSubtitleVtt(mediaFileId: string, streamIndex: number, signal: AbortSignal): Promise<Blob> {
+    return this.requestBlob(`/api/v1/subtitles/${encodeURIComponent(mediaFileId)}/${streamIndex}`, signal);
+  }
+
   private async requestBlob(path: string, signal: AbortSignal): Promise<Blob> {
     const profile = this.profileSignal;
     profile.throwIfAborted();
-    const response = await this.requestFile(path, signal);
+    let response = await this.requestFile(path, signal);
+    // 202: still being prepared.
+    while (response.status === 202) {
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+      profile.throwIfAborted();
+      response = await this.requestFile(path, signal);
+    }
     const blob = await response.blob();
     profile.throwIfAborted();
     signal.throwIfAborted();

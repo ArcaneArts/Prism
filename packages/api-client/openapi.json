@@ -7348,6 +7348,14 @@
               "null"
             ]
           },
+          "stream_index": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "For a track inside the video itself, its stream index in that file. mpv reads those\nwithout help. Missing for a separate subtitle file."
+          },
           "url": {
             "type": "string"
           }

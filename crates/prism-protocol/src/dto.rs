@@ -936,6 +936,10 @@ pub struct SubtitleTrackDto {
     pub url: String,
     pub is_default: bool,
     pub is_forced: bool,
+    /// For a track inside the video itself, its stream index in that file. mpv reads those
+    /// without help. Missing for a separate subtitle file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stream_index: Option<i32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]

@@ -33,18 +33,23 @@ export function preferredSidecar(
   const matches = tracks.filter(track => track.language && baseLanguage(track.language) === wanted &&
     (native || browserTrack(track)));
   const full = matches.filter(track => !track.is_forced);
-  const choices = full.length ? full : matches;
+  const kind = full.length ? full : matches;
+  // A subtitle file next to the video wins over a track inside it.
+  const separate = kind.filter(track => track.stream_index == null);
+  const choices = separate.length ? separate : kind;
   return (choices.find(track => track.is_default) ?? choices[0])?.id;
 }
 
 export function selectedSidecar(video: HTMLVideoElement | null, fallback?: string | null) {
-  const tracks = video && activeSidecars.get(video);
-  if (!tracks?.length) return fallback;
-  return tracks.find(({ node }) => node.track.mode === "showing")?.id ?? null;
+  const captions = video && activeCaptions.get(video);
+  if (!captions?.length) return fallback;
+  return captions.find(({ track }) => track.mode === "showing")?.id ?? null;
 }
 
-type Sidecar = { node: HTMLTrackElement; id: string; loading?: boolean; source?: string };
-const activeSidecars = new WeakMap<HTMLVideoElement, Sidecar[]>();
+type FetchedCaption = { track: TextTrack; id: string; node: HTMLTrackElement; subtitle: SubtitleTrackDto; loading?: boolean; source?: string };
+/** Either a WebVTT file fetched for a `<track>`, or a track the browser reads out of the video itself. */
+type Caption = FetchedCaption | { track: TextTrack; id: string; node?: undefined };
+const activeCaptions = new WeakMap<HTMLVideoElement, Caption[]>();
 
 function alignCues(track: TextTrack, startMs: number) {
   const offset = startMs / 1000;
@@ -58,65 +63,113 @@ function alignCues(track: TextTrack, startMs: number) {
   }
 }
 
+/** WebKit lists an MP4's own text tracks, and only those have an id. Offering them again would show each twice. */
+function takeOwnTrack(own: TextTrack[], { language }: SubtitleTrackDto) {
+  const index = own.findIndex(track => baseLanguage(track.language || "und") === baseLanguage(language || "und"));
+  return index < 0 ? undefined : own.splice(index, 1)[0];
+}
+
 export function attachVideoSubtitles(video: HTMLVideoElement, subtitles: readonly SubtitleTrackDto[], options: {
+  mediaFileId: string;
   onError: (message: string) => void;
+  onSlow: (message: string) => void;
   onSelection: (language: string | null | undefined) => void;
   selectedId?: string | null;
   signal: AbortSignal;
 }) {
-  const { onError, selectedId, signal } = options;
-  if (signal.aborted) return;
+  const { mediaFileId, onError, onSlow, selectedId, signal } = options;
+  const choices = subtitles.filter(browserTrack);
+  if (signal.aborted || !choices.length) return;
   const startMs = mediaStartMs(video);
-  const tracks: Sidecar[] = [];
-  for (const subtitle of subtitles) {
-    if (!browserTrack(subtitle)) continue;
+  const captions: Caption[] = [];
+  // Browsers choose among new tracks by themselves, so add all of them before the video can play.
+  for (const subtitle of choices) {
     const node = document.createElement("track");
     node.kind = "subtitles";
     node.label = subtitle.label;
     node.srclang = subtitle.language ?? "en";
-    node.default = selectedId === undefined && subtitle.is_default;
+    node.default = selectedId === undefined && subtitle.is_default && subtitle.stream_index == null;
     if (startMs > 0) node.addEventListener("load", () => alignCues(node.track, startMs), { signal, once: true });
     video.append(node);
-    tracks.push({ node, id: subtitle.id });
+    captions.push({ node, track: node.track, id: subtitle.id, subtitle });
   }
-  if (!tracks.length) return;
-  const loadSelected = () => {
-    for (const track of tracks) {
-      if (track.node.track.mode === "disabled" || track.source || track.loading) continue;
-      track.loading = true;
-      void prismClient.getSubtitleVtt(track.id, signal).then(blob => {
-        if (signal.aborted) return;
-        track.source = URL.createObjectURL(blob);
-        track.node.src = track.source;
-      }).catch(() => {
-        if (!signal.aborted && track.node.track.mode === "showing") {
-          onError(`Could not load ${track.node.label} subtitles. Select the track again to retry.`);
-        }
-      }).finally(() => { track.loading = false; });
+  const load = async (caption: FetchedCaption) => {
+    const { id, label, stream_index } = caption.subtitle;
+    const wanted = () => !signal.aborted && caption.track.mode === "showing";
+    caption.loading = true;
+    const slow = setTimeout(() => {
+      if (stream_index != null && wanted()) onSlow(`Reading ${label} subtitles from the video. They appear when ready.`);
+    }, 3000);
+    try {
+      const blob = await (stream_index == null
+        ? prismClient.getSubtitleVtt(id, signal)
+        : prismClient.getEmbeddedSubtitleVtt(mediaFileId, stream_index, signal));
+      if (signal.aborted) return;
+      caption.source = URL.createObjectURL(blob);
+      caption.node.src = caption.source;
+    } catch {
+      if (wanted()) onError(`Could not load ${label} subtitles. Select the track again to retry.`);
+    } finally {
+      clearTimeout(slow);
+      caption.loading = false;
     }
   };
-  video.textTracks.addEventListener("change", loadSelected, { signal });
-  const ready = () => {
-    if (selectedId !== undefined) {
-      for (const { node, id } of tracks) node.track.mode = id === selectedId ? "showing" : "disabled";
+  const loadSelected = () => {
+    for (const caption of captions) {
+      if (!caption.node || caption.track.mode === "disabled" || caption.source || caption.loading) continue;
+      // Until the video can play, the browser may still list this track itself.
+      if (caption.subtitle.stream_index == null || activeCaptions.get(video) === captions) void load(caption);
     }
-    activeSidecars.set(video, tracks);
+  };
+  let settle = () => {};
+  video.textTracks.addEventListener("change", () => { settle(); loadSelected(); }, { signal });
+  const ready = () => {
+    // The browser knows by now whether it can read the video's own tracks.
+    const inside = Array.from(video.textTracks).filter(track => track.id);
+    const own = inside.filter(track => track.kind === "subtitles" || track.kind === "captions");
+    captions.forEach((caption, index) => {
+      if (!caption.node || caption.subtitle.stream_index == null) return;
+      const track = takeOwnTrack(own, caption.subtitle);
+      if (!track) return;
+      caption.node.remove();
+      captions[index] = { track, id: caption.id };
+    });
+    if (selectedId !== undefined) {
+      for (const { track, id } of captions) track.mode = id === selectedId ? "showing" : "disabled";
+    } else if (!captions.some(({ track }) => track.mode === "showing")) {
+      const initial = choices.find(subtitle => subtitle.is_default);
+      const caption = captions.find(({ id }) => id === initial?.id);
+      if (caption) caption.track.mode = "showing";
+    }
+    activeCaptions.set(video, captions);
     let previous = selectedSidecar(video);
-    video.textTracks.addEventListener("change", () => {
+    // Browsers add a second track to the one showing: Chromium the next in the list, WebKit one with
+    // only forced captions, and then it plays no other of the video's own tracks.
+    const keepOne = () => {
+      const showing = captions.filter(({ track }) => track.mode === "showing");
+      const chosen = showing.find(({ id }) => id === previous) ?? showing[0];
+      if (!chosen) return;
+      for (const track of [...captions.map(caption => caption.track), ...inside]) {
+        if (track !== chosen.track && track.mode !== "disabled") track.mode = "disabled";
+      }
+    };
+    keepOne();
+    settle = () => {
+      keepOne();
       const current = selectedSidecar(video);
       if (current === previous || current === undefined || video.readyState < video.HAVE_METADATA) return;
       previous = current;
       options.onSelection(current === null ? "off" : subtitles.find(track => track.id === current)?.language);
-    }, { signal });
+    };
     loadSelected();
   };
   if (video.readyState >= video.HAVE_FUTURE_DATA) ready();
   else video.addEventListener("canplay", ready, { signal, once: true });
   signal.addEventListener("abort", () => {
-    activeSidecars.delete(video);
-    for (const { node, source } of tracks) {
-      node.remove();
-      if (source) URL.revokeObjectURL(source);
+    activeCaptions.delete(video);
+    for (const { node, ...caption } of captions) {
+      node?.remove();
+      if ("source" in caption && caption.source) URL.revokeObjectURL(caption.source);
     }
   }, { once: true });
 }

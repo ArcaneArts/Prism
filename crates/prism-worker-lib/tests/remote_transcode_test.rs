@@ -1,11 +1,12 @@
 mod common;
 
 use std::process::Command;
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::body::Body;
-use axum::http::{HeaderMap, Uri};
+use axum::http::{HeaderMap, Method, Uri};
 use axum::response::Response;
 use axum::routing::get;
 use common::Harness;
@@ -30,30 +31,32 @@ impl Reads {
         let client = reqwest::Client::new();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
-        let app = axum::Router::new().fallback(get(move |headers: HeaderMap, uri: Uri| {
-            let client = client.clone();
-            let reads = reads.clone();
-            let url = format!("{endpoint}{uri}");
-            async move {
-                let start = headers["range"]
-                    .to_str()
-                    .unwrap()
-                    .strip_prefix("bytes=")
-                    .unwrap()
-                    .split_once('-')
-                    .unwrap()
-                    .0
-                    .parse::<u64>()
-                    .unwrap();
-                let response = client.get(url).headers(headers).send().await.unwrap();
-                let mut builder = Response::builder().status(response.status());
-                *builder.headers_mut().unwrap() = response.headers().clone();
-                let body = response.bytes().await.unwrap();
-                reads.0.lock().unwrap().push((start, body.len() as u64));
-                tokio::time::sleep(Duration::from_millis(15)).await;
-                builder.body(Body::from(body)).unwrap()
-            }
-        }));
+        let app = axum::Router::new().fallback(get(
+            move |method: Method, headers: HeaderMap, uri: Uri| {
+                let client = client.clone();
+                let reads = reads.clone();
+                let url = format!("{endpoint}{uri}");
+                async move {
+                    let head = method == Method::HEAD;
+                    let range = headers.get("range").map(|value| value.to_str().unwrap());
+                    assert!(head || range.is_some(), "whole object requested");
+                    let start = range.map_or(0, |range| {
+                        let range = range.strip_prefix("bytes=").unwrap();
+                        range.split_once('-').unwrap().0.parse::<u64>().unwrap()
+                    });
+                    let request = client.request(method, url).headers(headers);
+                    let response = request.send().await.unwrap();
+                    let mut builder = Response::builder().status(response.status());
+                    *builder.headers_mut().unwrap() = response.headers().clone();
+                    let body = response.bytes().await.unwrap();
+                    if !head {
+                        reads.0.lock().unwrap().push((start, body.len() as u64));
+                    }
+                    tokio::time::sleep(Duration::from_millis(15)).await;
+                    builder.body(Body::from(body)).unwrap()
+                }
+            },
+        ));
         let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         (format!("http://{address}"), task)
     }
@@ -348,6 +351,144 @@ async fn raw_and_encrypted_hls_seek_without_staging_or_downloading_the_movie() {
             if seconds > 0 {
                 assert!(requests.iter().any(|entry| entry.0 > size * 3 / 4));
             }
+        }
+    }
+    task.abort();
+    let _ = task.await;
+    harness.worker.shutdown().await;
+}
+
+/// Makes room for a new file of the same name. Storage never overwrites one.
+async fn remove(harness: &Harness, source: &Value, name: &str) {
+    let state = &harness.worker.state;
+    let pool = state.db.pool();
+    let id: Uuid = serde_json::from_value(source["id"].clone()).unwrap();
+    let source = storage::get_source(pool, id).await.unwrap().unwrap();
+    let driver = state.resolve_source_driver(&source).await.unwrap();
+    let path = RelPath::parse(name).unwrap();
+    driver.as_driver().delete(&path).await.unwrap();
+    sqlx::query(
+        "DELETE FROM file_encryption_keys k USING source_objects o
+         WHERE o.id = k.source_object_id AND o.source_id = $1",
+    )
+    .bind(id)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+fn captioned_film(folder: &std::path::Path, ending: &str) -> std::path::PathBuf {
+    let captions = folder.join("captions.srt");
+    let film = folder.join("captioned.mkv");
+    let cues = [
+        ("00:00:01", "00:00:02", "Opening"),
+        ("00:00:38", "00:00:39", ending),
+    ];
+    let cues = cues.map(|(start, end, text)| format!("1\n{start},000 --> {end},000\n{text}\n\n"));
+    std::fs::write(&captions, cues.concat()).unwrap();
+    let made = Command::new("ffmpeg")
+        .args(["-v", "error", "-nostdin", "-y", "-f", "lavfi", "-i"])
+        .arg("testsrc2=size=480x270:rate=12:duration=40")
+        .arg("-i")
+        .arg(&captions)
+        .args(["-c:v", "libx264", "-preset", "ultrafast", "-qp", "0"])
+        .args(["-c:s", "srt", "-metadata:s:s:0", "language=eng"])
+        .arg(&film)
+        .status()
+        .unwrap();
+    assert!(made.success());
+    film
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn captions_inside_raw_and_encrypted_films_are_read_once_in_bounded_ranges() {
+    let Ok(endpoint) = std::env::var("PRISM_TEST_MINIO_ENDPOINT") else {
+        eprintln!("PRISM_TEST_MINIO_ENDPOINT unset: skipping remote caption test");
+        return;
+    };
+    let media = tempfile::tempdir().unwrap();
+    let fixtures = tempfile::tempdir().unwrap();
+    let harness = Harness::start(media.path(), None).await;
+    // Scans and analysis would read the films too.
+    harness
+        .worker
+        .state
+        .jobs_paused
+        .store(true, Ordering::Relaxed);
+    let pool = harness.worker.state.db.pool();
+    let (raw, encrypted) = s3_sources(&harness, &endpoint).await;
+    let reads = Reads::default();
+    let (proxy, task) = reads.proxy(endpoint.clone()).await;
+    let connection: Uuid =
+        serde_json::from_value(encrypted["storage_connection_id"].clone()).unwrap();
+    for (label, source) in [("raw", raw), ("encrypted", encrypted)] {
+        for ending in ["First ending", "Second ending"] {
+            sqlx::query("UPDATE storage_connections SET endpoint_url = $1 WHERE id = $2")
+                .bind(&endpoint)
+                .bind(connection)
+                .execute(pool)
+                .await
+                .unwrap();
+            if ending == "Second ending" {
+                remove(&harness, &source, "captioned.mkv").await;
+            }
+            let film = captioned_film(fixtures.path(), ending);
+            let bytes = std::fs::read(&film).unwrap();
+            let size = bytes.len() as u64;
+            let item = seed(&harness, &source, "captioned.mkv", &bytes).await;
+            let probe = prism_media::probe_local_file(&film).await.unwrap().raw_json;
+            sqlx::query("UPDATE media_files SET probe_data = $2 WHERE item_id = $1")
+                .bind(item)
+                .bind(probe)
+                .execute(pool)
+                .await
+                .unwrap();
+            sqlx::query("UPDATE storage_connections SET endpoint_url = $1 WHERE id = $2")
+                .bind(&proxy)
+                .bind(connection)
+                .execute(pool)
+                .await
+                .unwrap();
+            let session = open(&harness, item, "mkv", 0).await;
+            assert_eq!(session["delivery"], "s3_direct");
+            let tracks = session["subtitles"].as_array().unwrap();
+            assert_eq!(tracks.len(), 1, "{tracks:?}");
+            assert_eq!(tracks[0]["label"], "English");
+            let url = format!("{}{}", harness.base, tracks[0]["url"].as_str().unwrap());
+            let fetch = || async {
+                loop {
+                    let request = harness.http.get(&url).bearer_auth(&harness.token);
+                    let response = request.send().await.unwrap().error_for_status().unwrap();
+                    if response.status() != 202 {
+                        return response.text().await.unwrap();
+                    }
+                    tokio::time::sleep(Duration::from_millis(200)).await;
+                }
+            };
+            reads.0.lock().unwrap().clear();
+            let (first, second) = tokio::join!(fetch(), fetch());
+            assert_eq!(first, second);
+            assert!(
+                first.contains(&format!("00:38.000 --> 00:39.000\n{ending}")),
+                "{label}: {first}"
+            );
+            let fetched = reads.bytes();
+            assert!(
+                fetched > size / 2 && fetched < size * 3 / 2,
+                "{label}: {fetched} of {size} bytes in {:?}",
+                reads.0.lock().unwrap()
+            );
+            assert!(reads
+                .0
+                .lock()
+                .unwrap()
+                .iter()
+                .all(|read| read.1 <= 1024 * 1024));
+            assert_eq!(fetch().await, first);
+            assert_eq!(reads.bytes(), fetched, "a cached track was read again");
+            let scratch = harness.worker.state.config.data_dir.join("tmp/analysis");
+            assert!(!scratch.exists() || std::fs::read_dir(scratch).unwrap().count() == 0);
+            eprintln!("{label}, {ending}: {fetched}/{size} bytes for two viewers");
         }
     }
     task.abort();

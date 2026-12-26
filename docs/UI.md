@@ -398,8 +398,9 @@ Listen's audio bookmarks reuse Read's `AnnotationsPanel`, the one cross-feature 
   storage", "Streaming through your Prism server" plus the reason it fell back, or the playback
   error in the danger color). The receiver sends it over the `urn:x-cast:art.arcane.prism`
   namespace.
-- When the item has sidecar subtitles, they go to the receiver as WebVTT text tracks (a forced
-  track, else the default one, starts on), and `CastActiveBar` has a subtitle select.
+- When the item has sidecar subtitles or text tracks inside its file, they go to the receiver as
+  WebVTT text tracks (a forced track, else the default one, starts on; a forced track inside the
+  file also needs the default flag), and `CastActiveBar` has a subtitle select.
 - The receiver page (`apps/web/cast-receiver/`, `src/castReceiver/`) is Google's
   `cast-media-player` with a status pill in the lower left. It has no other UI; the TV remote and
   the sender control it.
@@ -427,10 +428,17 @@ Listen's audio bookmarks reuse Read's `AnnotationsPanel`, the one cross-feature 
   use the new file's default audio on version changes. Choose tracks before casting or joining a room.
   For direct playback, mpv has its own track controls. During conversion, use
   **Audio track** in the header to change the soundtrack, just as in HTML5.
-- Choose SRT or WebVTT subtitles in the browser's video controls. On the same
+- Choose subtitles in the browser's video controls: SRT and WebVTT files next to
+  the video, and text tracks inside it. On the same
   version, changing audio, seeking into a new conversion or retrying playback
-  keeps the selected subtitle file or **Off**. Cues follow the movie clock even
-  when the playlist starts at an earlier keyframe.
+  keeps the selected track or **Off**. Cues follow the movie clock even
+  when the playlist starts at an earlier keyframe. A subtitle file wins over a
+  track inside the video when both match the saved language.
+- The worker may read the whole video to get a track out of it. After three
+  seconds a notice says so, and the captions appear when they are ready. If the
+  track is damaged, a short message says it could not load and the video plays on.
+- When WebKit plays an MP4 directly it lists the file's own text tracks. Watch
+  uses those instead of adding them a second time.
 - At the end of a video, mpv holds the last frame. **Play** starts again from
   the beginning. To replay just a scene, seek to it first, then press **Play**.
 - If the browser recognizes a video but fails to decode it during direct play,

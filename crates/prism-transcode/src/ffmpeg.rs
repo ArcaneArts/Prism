@@ -67,6 +67,26 @@ pub(super) fn executable() -> Result<Command> {
         .map_err(|err| PrismError::Transcode(err.to_string()))
 }
 
+pub(super) fn add_input(cmd: &mut Command, input: &TranscodeInput) -> Result<()> {
+    match input {
+        TranscodeInput::Local(path) => {
+            let input = std::path::absolute(path).map_err(|error| {
+                PrismError::Transcode(format!("cannot resolve the local input: {error}"))
+            })?;
+            cmd.args(["-protocol_whitelist", "file", "-i"]).arg(input);
+        }
+        TranscodeInput::Loopback { url, .. } => {
+            cmd.args(["-protocol_whitelist", "http,tcp"]).args([
+                "-format_whitelist",
+                REMOTE_FORMATS,
+                "-i",
+                url,
+            ]);
+        }
+    }
+    Ok(())
+}
+
 fn command(req: &TranscodeRequest, encoder: Encoder) -> Result<Command> {
     let mut cmd = executable()?;
     cmd.args([
@@ -85,22 +105,10 @@ fn command(req: &TranscodeRequest, encoder: Encoder) -> Result<Command> {
             cmd.arg("-noaccurate_seek");
         }
     }
-    match &req.input {
-        TranscodeInput::Local(path) => {
-            let input = std::path::absolute(path).map_err(|error| {
-                PrismError::Transcode(format!("cannot resolve the local input: {error}"))
-            })?;
-            cmd.args(["-protocol_whitelist", "file", "-i"]).arg(input);
-        }
-        TranscodeInput::Loopback { url, .. } => {
-            cmd.args(["-protocol_whitelist", "http,tcp"]).args([
-                "-format_whitelist",
-                REMOTE_FORMATS,
-                "-i",
-                url,
-            ]);
-        }
-    }
+    add_input(&mut cmd, &req.input)?;
+    // Without this FFmpeg adds a caption track to a copied stream, where nothing reads it and a
+    // damaged one ends the conversion.
+    cmd.arg("-sn");
     if req.plan.adaptive() {
         let track = req
             .plan
@@ -279,7 +287,7 @@ fn encode_audio(cmd: &mut Command, audio: AudioCodec, audio_bps: i64) {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Diagnostic {
+pub(super) enum Diagnostic {
     Encoder,
     Path(&'static str),
     Other(&'static str),
@@ -287,7 +295,7 @@ enum Diagnostic {
 }
 
 impl Diagnostic {
-    fn hint(self) -> &'static str {
+    pub(super) fn hint(self) -> &'static str {
         match self {
             Self::Encoder => "requested encoder unavailable",
             Self::Path(message) | Self::Other(message) => message,
@@ -332,7 +340,7 @@ impl Diagnostic {
     }
 }
 
-async fn diagnostics(mut stderr: ChildStderr) -> Diagnostic {
+pub(super) async fn diagnostics(mut stderr: ChildStderr) -> Diagnostic {
     let mut buffer = [0; 8192];
     let mut retained = 0;
     let mut reason = Diagnostic::Unknown;
@@ -431,7 +439,7 @@ async fn monitor(
     }
 }
 
-async fn input_failure(input: &mut TranscodeInput) -> PrismError {
+pub(super) async fn input_failure(input: &mut TranscodeInput) -> PrismError {
     match input {
         TranscodeInput::Local(_) => std::future::pending().await,
         TranscodeInput::Loopback { serve, .. } => serve

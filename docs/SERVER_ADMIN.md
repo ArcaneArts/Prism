@@ -187,6 +187,24 @@ Languages can be two-letter codes, three-letter codes or English names. `forced`
 video is already there. Subtitles on encrypted S3 are decrypted when served. Browsers and
 Chromecast get SRT and WebVTT; the desktop app's mpv engine also reads ASS.
 
+### Captions inside a video file
+
+Browsers and Cast receivers can also choose SRT, `mov_text`, WebVTT and ASS tracks stored in the
+video itself. ASS arrives as plain text. Image captions (PGS, VobSub) are not offered there; mpv
+shows them. Flags and language come from the file. If two tracks would have the same name, the
+list adds the track's title or a number. The track a file marks as its default starts on, unless
+several have that mark or the viewer turned subtitles off for the series.
+
+- The worker reads a track the first time someone chooses it. For MKV that means reading the
+  whole file, which can take minutes for a large film on slow storage and counts as storage
+  traffic on S3. Playback does not wait for it. Two tracks are read at once at most, outside the
+  conversion limit. Viewers of one track share a read. It stops 10 seconds after the last one
+  leaves, or after 20 minutes.
+- The text is cached under `tmp/subtitles` in the data directory, up to 64 MiB. Tracks not used
+  for 30 days are removed. A replaced file is read again. Deleting the directory is safe.
+- `GET /api/v1/subtitles/{file_id}/{stream_index}` returns WebVTT, or `202` with `Retry-After`
+  while the worker is still reading. The rules for sidecar subtitles apply.
+
 ## 4. People
 
 ### Admin user page (`/api/v1/admin/users/{id}…`, admins only)
@@ -583,7 +601,7 @@ Receivers use only that token: no bearer header.
 - `/api/v1/cast/stream/{token}` serves the file with `Range` support, or
   `/api/v1/cast/hls/{token}/index.m3u8` when the receiver needs a transcode.
 - `/api/v1/cast/poster/{token}` serves the artwork, and `/api/v1/cast/subtitles/{token}/{file_id}`
-  serves each of the item's sidecar subtitles as WebVTT (SRT is converted).
+  serves each of the item's sidecar subtitles, and the text tracks inside its file, as WebVTT.
 - Closing the cast, signing out or switching profiles on the sending device ends the link.
   The receiver gets `401` on its next request. Switching back does not restore the link.
   Refreshing a sign-in or selecting the same profile keeps the cast playing. Other sign-ins

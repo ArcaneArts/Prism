@@ -2140,6 +2140,12 @@ export interface components {
             is_forced: boolean;
             label: string;
             language?: string | null;
+            /**
+             * Format: int32
+             * @description For a track inside the video itself, its stream index in that file. mpv reads those
+             *     without help. Missing for a separate subtitle file.
+             */
+            stream_index?: number | null;
             url: string;
         };
         /** @description One Pending file and the suggestion to accept for it. */

@@ -56,6 +56,9 @@ describe("buildCastTracks", () => {
   it("turns on a forced track before the default one", () => {
     expect(buildCastTracks([sub({ is_default: true }), sub({ is_forced: true })], cc).activeTrackId).toBe(2);
     expect(buildCastTracks([sub({}), sub({ is_default: true })], cc).activeTrackId).toBe(2);
+    const embedded = sub({ is_forced: true, stream_index: 4 });
+    expect(buildCastTracks([embedded, sub({ is_default: true })], cc).activeTrackId).toBe(2);
+    expect(buildCastTracks([sub({}), { ...embedded, is_default: true }], cc).activeTrackId).toBe(2);
   });
 
   it("is empty without subtitles", () => {

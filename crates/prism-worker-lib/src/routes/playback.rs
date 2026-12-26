@@ -28,6 +28,7 @@ use uuid::Uuid;
 
 use crate::auth::{AdminUser, AuthUser};
 use crate::dashboard::{ConversionReceipt, OpenedPlayback};
+use crate::embedded_subs;
 use crate::error::AppResult;
 use crate::routes::catalog::guess_mime_from_filename;
 use crate::state::{ResolvedDriver, WorkerState};
@@ -265,7 +266,7 @@ pub async fn create_playback_session(
 
     // Collect external sidecar subtitle tracks attached to this item
     let markers = crate::markers::marker_dtos(&state, item.id).await?;
-    let subtitles: Vec<SubtitleTrackDto> = files
+    let mut subtitles: Vec<SubtitleTrackDto> = files
         .iter()
         .filter(|f| f.role == "subtitle")
         .map(|sub| {
@@ -291,9 +292,16 @@ pub async fn create_playback_session(
                 },
                 is_default: sub.is_default,
                 is_forced: sub.is_forced,
+                stream_index: None,
             }
         })
         .collect();
+    embedded_subs::list(&mut subtitles, primary_file, |track| {
+        format!(
+            "/api/v1/subtitles/{}/{}",
+            primary_file.id, track.stream_index
+        )
+    });
 
     let driver = state.resolve_source_driver(&source).await?;
     let file_duration_ms = prism_media::probe::format_duration_ms(&primary_file.probe_data)
@@ -896,6 +904,15 @@ pub async fn serve_subtitle(
         .await?
         .filter(|file| file.role == "subtitle")
         .ok_or_else(|| PrismError::NotFound("subtitle file not found".into()))?;
+    ensure_file_access(&state, &auth, &file).await?;
+    subtitle_response(&state, &file, q.format.as_deref() == Some("vtt")).await
+}
+
+async fn ensure_file_access(
+    state: &WorkerState,
+    auth: &AuthUser,
+    file: &catalog_repo::MediaFileJoinedRow,
+) -> AppResult<()> {
     let item = catalog_repo::get_media_item(state.db.pool(), file.item_id)
         .await?
         .ok_or_else(|| PrismError::NotFound("item not found".into()))?;
@@ -904,8 +921,31 @@ pub async fn serve_subtitle(
     {
         return Err(PrismError::Forbidden("no access to library".into()).into());
     }
-    crate::routes::catalog::ensure_item_allowed(&state, &auth, item.id).await?;
-    subtitle_response(&state, &file, q.format.as_deref() == Some("vtt")).await
+    crate::routes::catalog::ensure_item_allowed(state, auth, item.id).await?;
+    Ok(())
+}
+
+/// A text track inside a video file, as WebVTT. Answers 202 while the worker is still reading the
+/// file: ask again.
+pub async fn serve_embedded_subtitle(
+    State(state): State<WorkerState>,
+    auth: AuthUser,
+    Path((file_id, stream_index)): Path<(Uuid, i32)>,
+) -> AppResult<Response> {
+    let file = catalog_repo::get_media_file_joined(state.db.pool(), file_id)
+        .await?
+        .filter(|file| is_playable_role(&file.role))
+        .ok_or_else(|| PrismError::NotFound("media file not found".into()))?;
+    ensure_file_access(&state, &auth, &file).await?;
+    let track = embedded_subs::tracks(&file)
+        .into_iter()
+        .find(|track| track.stream_index == stream_index)
+        .ok_or_else(|| PrismError::NotFound("subtitle track not found".into()))?;
+    // The relay tunnel carries one request at a time, playback included. Proxies drop a request
+    // that stays silent for long.
+    let patience = std::time::Duration::from_secs(if auth.via_relay { 0 } else { 15 });
+    let vtt = embedded_subs::read(&state, &file, &track, patience).await?;
+    Ok(embedded_subs::response(vtt))
 }
 
 pub(crate) async fn serve_native_subtitle(
@@ -934,11 +974,18 @@ pub(crate) async fn serve_native_subtitle(
     {
         return Err(PrismError::NotFound("conversion ended".into()).into());
     }
-    let file = catalog_repo::get_media_file_joined(state.db.pool(), file_id)
+    let sidecar = catalog_repo::get_media_file_joined(state.db.pool(), file_id)
         .await?
-        .filter(|file| file.item_id == opened.item_id && file.role == "subtitle")
-        .ok_or_else(|| PrismError::NotFound("subtitle file not found".into()))?;
-    subtitle_response(&state, &file, true).await
+        .filter(|file| file.item_id == opened.item_id && file.role == "subtitle");
+    if let Some(file) = sidecar {
+        return subtitle_response(&state, &file, true).await;
+    }
+    let film = catalog_repo::get_media_file_joined(state.db.pool(), opened.media_file_id)
+        .await?
+        .ok_or_else(|| PrismError::NotFound("the session's file is gone".into()))?;
+    let track = embedded_subs::find(&film, file_id)?;
+    let vtt = embedded_subs::read(&state, &film, &track, std::time::Duration::ZERO).await?;
+    Ok(embedded_subs::response(vtt))
 }
 
 async fn subtitle_response(

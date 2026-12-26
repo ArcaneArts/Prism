@@ -9,6 +9,7 @@ pub mod collections;
 pub mod comics;
 pub mod dashboard;
 pub mod device_auth;
+mod embedded_subs;
 pub mod env_keys;
 pub mod error;
 pub mod events;
@@ -207,6 +208,10 @@ pub fn build_router(state: WorkerState) -> Router {
         .route(
             "/api/v1/subtitles/{file_id}",
             get(routes::playback::serve_subtitle),
+        )
+        .route(
+            "/api/v1/subtitles/{file_id}/{stream_index}",
+            get(routes::playback::serve_embedded_subtitle),
         )
         .route(
             "/api/v1/subtitles/{session_id}/native/{token}/{file_id}",
@@ -732,6 +737,7 @@ impl PrismWorkerHandle {
 
     pub async fn shutdown(self) {
         let _ = self.shutdown_tx.send(true);
+        self.state.embedded_subs.close();
         self.state.transcoder.shutdown_all().await;
         let _ = self.server_task.await;
         let _ = self.job_task.await;

@@ -32,6 +32,7 @@ use prism_transcode::{BitrateLimit, PlaybackDecision, decide_playback};
 use uuid::Uuid;
 
 use crate::auth::{AdminUser, AuthUser};
+use crate::embedded_subs;
 use crate::error::AppResult;
 use crate::routes::catalog::{ensure_item_allowed, guess_mime_from_filename, parse_range_header};
 use crate::routes::playback::{
@@ -275,7 +276,7 @@ pub async fn create_link(
     let poster_url = item
         .poster_artifact_id
         .map(|_| format!("{origin}/api/v1/cast/poster/{token}"));
-    let subtitles = files
+    let mut subtitles: Vec<_> = files
         .iter()
         // The receiver reads WebVTT; SRT is converted, ASS isn't offered.
         .filter(|f| {
@@ -295,8 +296,12 @@ pub async fn create_link(
             url: format!("{origin}/api/v1/cast/subtitles/{token}/{}", sub.id),
             is_default: sub.is_default,
             is_forced: sub.is_forced,
+            stream_index: None,
         })
         .collect();
+    embedded_subs::list(&mut subtitles, primary_file, |track| {
+        format!("{origin}/api/v1/cast/subtitles/{token}/{}", track.id)
+    });
 
     Ok((
         StatusCode::CREATED,
@@ -599,18 +604,20 @@ pub async fn hls_asset(
     Ok(res)
 }
 
-/// `GET /api/v1/cast/subtitles/{token}/{file_id}`: one of the link's item's sidecar subtitles as
-/// WebVTT (SRT is converted), for the receiver's text tracks.
+/// `GET /api/v1/cast/subtitles/{token}/{file_id}`: one of the link's item's sidecar subtitles
+/// (SRT is converted) or a text track inside its file, as WebVTT for the receiver's text tracks.
 pub async fn subtitle(
     State(state): State<WorkerState>,
     Path((token, file_id)): Path<(String, Uuid)>,
 ) -> AppResult<Response> {
     let link = resolve_valid_link(&state, &token).await?.link;
     let pool = state.db.pool();
-    let file = catalog_repo::get_media_file_joined(pool, file_id)
+    let sidecar = catalog_repo::get_media_file_joined(pool, file_id)
         .await?
-        .filter(|f| f.item_id == link.item_id && f.role == "subtitle")
-        .ok_or_else(|| PrismError::NotFound("subtitle not found".into()))?;
+        .filter(|f| f.item_id == link.item_id && f.role == "subtitle");
+    let Some(file) = sidecar else {
+        return embedded_subtitle(&state, &token, file_id).await;
+    };
     let source = storage_repo::get_source(pool, file.source_id)
         .await?
         .ok_or_else(|| PrismError::NotFound("source not found".into()))?;
@@ -629,6 +636,24 @@ pub async fn subtitle(
         .header(header::CACHE_CONTROL, "no-store")
         .body(Body::from(vtt))
         .map_err(|e| PrismError::Internal(format!("subtitle response failed: {e}")).into())
+}
+
+/// Receivers do not ask twice, so this waits for the worker to read the track, as long as the link
+/// stays valid.
+async fn embedded_subtitle(state: &WorkerState, token: &str, id: Uuid) -> AppResult<Response> {
+    loop {
+        let link = resolve_valid_link(state, token).await?.link;
+        let file = catalog_repo::get_media_file_joined(state.db.pool(), link.media_file_id)
+            .await?
+            .filter(|file| file.item_id == link.item_id)
+            .ok_or_else(|| PrismError::NotFound("media file not found".into()))?;
+        let track = embedded_subs::find(&file, id)?;
+        let patience = std::time::Duration::from_secs(5);
+        let vtt = embedded_subs::read(state, &file, &track, patience).await?;
+        if vtt.is_some() {
+            return Ok(embedded_subs::response(vtt));
+        }
+    }
 }
 
 /// `GET /api/v1/cast/poster/{token}`: token-scoped poster artwork for the cast receiver UI.

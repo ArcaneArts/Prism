@@ -287,6 +287,34 @@ describe("PrismClient direct-first and 1:1 relay fallback", () => {
     await expect(client.getSubtitleVtt("sidecar", player.signal)).rejects.toMatchObject({ name: "AbortError" });
   });
 
+  it("asks again for a track inside a video until the worker has read it", async () => {
+    vi.useFakeTimers();
+    try {
+      const client = new PrismClient({ baseUrl: "http://worker" });
+      const player = new AbortController();
+      const replies = [202, 202, 200, 202];
+      const fetchMock = vi.fn(async () => {
+        const status = replies.shift();
+        return new Response(status === 200 ? "WEBVTT" : null, { status });
+      });
+      vi.stubGlobal("fetch", fetchMock);
+      const track = client.getEmbeddedSubtitleVtt("film", 3, player.signal);
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(await (await track).text()).toBe("WEBVTT");
+      expect(fetchMock.mock.calls).toHaveLength(3);
+      expect(fetchMock).toHaveBeenLastCalledWith("http://worker/api/v1/subtitles/film/3", expect.anything());
+
+      const closed = expect(client.getEmbeddedSubtitleVtt("film", 3, player.signal)).rejects.toMatchObject({ name: "AbortError" });
+      await vi.advanceTimersByTimeAsync(500);
+      player.abort();
+      await vi.advanceTimersByTimeAsync(1000);
+      await closed;
+      expect(fetchMock.mock.calls).toHaveLength(4);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("cancels both preview requests without switching to the relay", async () => {
     const controller = new AbortController();
     const requests: string[] = [];

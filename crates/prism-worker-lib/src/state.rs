@@ -42,6 +42,7 @@ pub struct WorkerState {
     pub events: broadcast::Sender<Arc<crate::events::RoutedEvent>>,
     event_inbox: crate::events::EventInbox,
     pub transcoder: Arc<TranscodeManager>,
+    pub(crate) embedded_subs: Arc<crate::embedded_subs::EmbeddedSubtitles>,
     pub artifacts_dir: PathBuf,
     pub transcode_dir: PathBuf,
     pub setup_token: Option<String>,
@@ -111,6 +112,7 @@ impl WorkerState {
         let transcoder = Arc::new(
             TranscodeManager::for_worker(transcode_dir.clone(), identity.worker_id()).await,
         );
+        let embedded_subs = crate::embedded_subs::EmbeddedSubtitles::new(&config.data_dir).await;
         let metrics = crate::metrics::Metrics::new();
 
         Ok(Self {
@@ -121,6 +123,7 @@ impl WorkerState {
             events,
             event_inbox,
             transcoder,
+            embedded_subs,
             artifacts_dir,
             transcode_dir,
             setup_token,

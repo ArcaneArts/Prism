@@ -86,7 +86,7 @@ pub(crate) async fn start(
         .await
 }
 
-async fn open(
+pub(crate) async fn open(
     state: &WorkerState,
     file: &MediaFileJoinedRow,
     driver: ResolvedDriver,

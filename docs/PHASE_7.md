@@ -5402,3 +5402,19 @@ return with their progress when the file does.
   removes a show's only season, adds another and brings everything back.
 - An empty folder hides nothing, because it is more likely an unmounted drive.
 - Renames on encrypted storage are not followed.
+
+## Cycle 242: show captions stored inside video files
+
+The browser player and Cast listed only separate subtitle files. SRT,
+`mov_text`, WebVTT and ASS tracks inside a film showed in desktop mpv alone.
+Sessions and Cast links now list them too. The worker reads the chosen track
+out as WebVTT, once for everyone who asks, two at a time and apart from
+conversions. It stops when nobody waits, and keeps the text in a small cache.
+
+- `embedded_subtitles_test` covers names, flags, access and damaged tracks.
+- On raw and encrypted MinIO, two viewers cost one read of the film in 512 KiB
+  steps. A replaced file was read again, a cached track was not.
+- `series` shows such a track in Chromium and WebKit. WebKit lists an MP4's own
+  tracks, so Watch uses those instead of adding them twice.
+- Conversions no longer pick up a caption track by accident. Nothing read it,
+  and a damaged one ended the conversion.

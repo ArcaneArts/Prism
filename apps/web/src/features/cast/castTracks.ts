@@ -14,7 +14,8 @@ export interface CastSubtitleChoice {
 }
 
 /** WebVTT text tracks for the link's subtitles (track IDs start at 1), and which one to turn on:
- * a forced track first, then the default one. */
+ * a forced track first, then the default one. A film can hold forced tracks in many languages, so
+ * one from inside the video also needs the default flag. */
 export function buildCastTracks(
   subtitles: SubtitleTrackDto[],
   cc: Pick<ChromeCastNamespace, "media">,
@@ -28,7 +29,7 @@ export function buildCastTracks(
     if (sub.language) track.language = sub.language;
     return track;
   });
-  const pick = subtitles.findIndex((s) => s.is_forced);
+  const pick = subtitles.findIndex((s) => s.is_forced && (s.stream_index == null || s.is_default));
   const fallback = subtitles.findIndex((s) => s.is_default);
   const index = pick >= 0 ? pick : fallback;
   return {

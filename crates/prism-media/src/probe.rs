@@ -74,6 +74,32 @@ fn audio_channels(stream: &Value) -> Option<i32> {
     }
 }
 
+fn tag(stream: &Value, key: &str) -> Option<String> {
+    let value = stream["tags"][key].as_str()?.trim();
+    (!value.is_empty()).then(|| value.chars().take(160).collect())
+}
+
+pub fn subtitle_streams(probe: &Value) -> Vec<SubtitleStreamInfo> {
+    probe["streams"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|stream| stream["codec_type"] == "subtitle")
+        .filter_map(|stream| {
+            let flag = |name: &str| stream["disposition"][name] == 1;
+            Some(SubtitleStreamInfo {
+                index: i32::try_from(stream["index"].as_u64()?).ok()?,
+                codec: stream["codec_name"].as_str()?.to_owned(),
+                language: tag(stream, "language"),
+                title: tag(stream, "title"),
+                is_forced: flag("forced"),
+                is_sdh: flag("hearing_impaired"),
+                is_default: flag("default"),
+            })
+        })
+        .collect()
+}
+
 pub fn audio_streams(probe: &Value) -> Vec<AudioStreamDto> {
     let Some(streams) = probe["streams"].as_array() else {
         return Vec::new();
@@ -83,16 +109,12 @@ pub fn audio_streams(probe: &Value) -> Vec<AudioStreamDto> {
         .iter()
         .filter_map(|stream| {
             let index = audio_index(stream)?;
-            let tag = |key: &str| {
-                let value = stream["tags"][key].as_str()?.trim();
-                (!value.is_empty()).then(|| value.chars().take(160).collect())
-            };
             Some(AudioStreamDto {
                 index,
                 codec: stream["codec_name"].as_str().map(str::to_owned),
                 channels: audio_channels(stream),
-                language: tag("language"),
-                title: tag("title"),
+                language: tag(stream, "language"),
+                title: tag(stream, "title"),
                 is_default: Some(index) == default,
             })
         })
@@ -166,6 +188,8 @@ pub struct SubtitleStreamInfo {
     pub language: Option<String>,
     pub title: Option<String>,
     pub is_forced: bool,
+    pub is_sdh: bool,
+    pub is_default: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -234,6 +258,7 @@ pub async fn probe_local_file(path: &Path) -> Result<MediaProbeResult> {
         duration_ms,
         bitrate_bps,
         hdr_format: hdr_source(&raw).map(|source| source.format.as_str().to_owned()),
+        subtitles: subtitle_streams(&raw),
         raw_json: raw.clone(),
         ..Default::default()
     };
@@ -262,35 +287,6 @@ pub async fn probe_local_file(path: &Path) -> Result<MediaProbeResult> {
                         .and_then(|v| v.as_str())
                         .and_then(|x| x.parse::<i32>().ok());
                 }
-                "subtitle" => {
-                    if let (Some(idx), Some(codec)) = (
-                        s.get("index").and_then(|v| v.as_i64()).map(|n| n as i32),
-                        codec_name,
-                    ) {
-                        let tags = s.get("tags");
-                        let language = tags
-                            .and_then(|t| t.get("language"))
-                            .and_then(|v| v.as_str())
-                            .map(ToString::to_string);
-                        let title = tags
-                            .and_then(|t| t.get("title"))
-                            .and_then(|v| v.as_str())
-                            .map(ToString::to_string);
-                        let is_forced = s
-                            .get("disposition")
-                            .and_then(|d| d.get("forced"))
-                            .and_then(|v| v.as_i64())
-                            .unwrap_or(0)
-                            == 1;
-                        result.subtitles.push(SubtitleStreamInfo {
-                            index: idx,
-                            codec,
-                            language,
-                            title,
-                            is_forced,
-                        });
-                    }
-                }
                 _ => {}
             }
         }
@@ -302,7 +298,8 @@ pub async fn probe_local_file(path: &Path) -> Result<MediaProbeResult> {
 #[cfg(test)]
 mod tests {
     use super::{
-        audio_streams, embedded_release_year, hdr_source, HdrFormat, HdrSource, VideoColorSpace,
+        audio_streams, embedded_release_year, hdr_source, subtitle_streams, HdrFormat, HdrSource,
+        VideoColorSpace,
     };
     use serde_json::json;
 
@@ -355,6 +352,26 @@ mod tests {
             [false, true, false]
         );
         assert!(audio_streams(&json!({})).is_empty());
+    }
+
+    #[test]
+    fn subtitle_streams_keep_their_file_index_tags_and_flags() {
+        let tracks = subtitle_streams(&json!({"streams": [
+            {"codec_type":"audio", "index":1},
+            {"codec_type":"subtitle", "index":2, "codec_name":"subrip",
+             "tags":{"language":"eng", "title":" Full "},
+             "disposition":{"default":1, "forced":0, "hearing_impaired":1}},
+            {"codec_type":"subtitle", "index":3},
+            {"codec_type":"subtitle", "index":5, "codec_name":"mov_text", "tags":{"title":" "},
+             "disposition":{"forced":1}}
+        ]}));
+        assert_eq!(tracks.len(), 2);
+        assert_eq!((tracks[0].index, tracks[1].index), (2, 5));
+        assert_eq!(tracks[0].title.as_deref(), Some("Full"));
+        assert!(tracks[0].is_default && tracks[0].is_sdh && !tracks[0].is_forced);
+        assert!(tracks[1].is_forced && !tracks[1].is_default && !tracks[1].is_sdh);
+        assert_eq!((&tracks[1].language, &tracks[1].title), (&None, &None));
+        assert!(subtitle_streams(&json!({})).is_empty());
     }
 
     #[test]

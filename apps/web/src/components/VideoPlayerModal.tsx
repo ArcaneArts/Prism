@@ -380,7 +380,9 @@ export function VideoPlayerModal({
         });
         if (cancelled) return;
         const res = source.session;
-        const { media_file_id, delivery, decision_reason, markers, subtitles, series_tracks } = res;
+        const { media_file_id, delivery, decision_reason, markers, series_tracks } = res;
+        // mpv lists the tracks inside the file itself.
+        const subtitles = useMpv ? res.subtitles.filter((track) => track.stream_index == null) : res.subtitles;
         if (resume.audioIndex === null && series_tracks?.audio_stream_index != null) {
           resume = { ...resume, audioIndex: series_tracks.audio_stream_index };
         }
@@ -409,7 +411,7 @@ export function VideoPlayerModal({
           }
           if (cancelled) return;
           setStatusMsg("Starting mpv...");
-          const sidecars = () => res.subtitles.flatMap((sub) => {
+          const sidecars = () => subtitles.flatMap((sub) => {
             const source = prismClient.workerSubtitleUrl(res.session_id, sub, useAuthStore.getState().accessToken);
             if (!source) {
               toast(`Could not open ${sub.label} subtitles. Reopen the video to try again.`, "error");
@@ -631,7 +633,8 @@ export function VideoPlayerModal({
         }
         attachVideoSubtitles(video, subtitles, {
           onSelection: language => rememberLanguage(series_tracks, "subtitle_language", language),
-          onError: message => toast(message, "error"), selectedId: resume.sidecarId, signal: playback.signal,
+          onError: message => toast(message, "error"), onSlow: message => toast(message),
+          mediaFileId: media_file_id, selectedId: resume.sidecarId, signal: playback.signal,
         });
         reportPlayer({ sessionId: res.session_id, signal: playback.signal, owner, media: video });
       } catch (err) {
