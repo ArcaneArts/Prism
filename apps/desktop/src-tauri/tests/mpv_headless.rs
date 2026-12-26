@@ -142,6 +142,20 @@ fn generate_video_fixtures(dir: &Path) -> (PathBuf, PathBuf, PathBuf) {
     (hevc, av1, mkv)
 }
 
+/// What macOS says about this process.
+fn keeps_display_on() -> bool {
+    cfg!(target_os = "macos") && {
+        let listed = std::process::Command::new("pmset")
+            .args(["-g", "assertions"])
+            .output()
+            .unwrap();
+        let owner = format!("pid {}(", std::process::id());
+        String::from_utf8_lossy(&listed.stdout)
+            .lines()
+            .any(|line| line.contains(&owner) && line.contains("PreventUserIdleDisplaySleep"))
+    }
+}
+
 fn wait_for_event<F>(
     events: &Arc<Mutex<Vec<MpvEvent>>>,
     timeout: Duration,
@@ -434,6 +448,7 @@ fn headless_mpv_hevc_av1_mkv_or_reports_real_dlopen_error() {
                 "Selecting the saved track resumed a paused video: {:?}",
                 events.lock().unwrap()
             );
+            assert!(!keeps_display_on(), "a paused video kept the display on");
             engine.play().unwrap();
             assert!(
                 wait_for_event(&events, Duration::from_secs(5), |event| {
@@ -441,7 +456,9 @@ fn headless_mpv_hevc_av1_mkv_or_reports_real_dlopen_error() {
                 })
                 .is_some()
             );
+            assert_eq!(keeps_display_on(), cfg!(target_os = "macos"));
             engine.shutdown();
+            assert!(!keeps_display_on(), "a closed player kept the display on");
             eprintln!(
                 "mpv_headless: real libmpv reported a missing file, played HEVC, AV1 and MKV from 500 ms to EOF, sought while paused and replayed from zero with audio and sidecar selections intact"
             );

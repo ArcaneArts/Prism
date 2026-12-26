@@ -53,6 +53,8 @@ struct TrafficKey {
     via_relay: bool,
 }
 
+/// A player that has buffered its film saves its position but asks for nothing for a while.
+const IN_USE_FOR: Duration = Duration::from_secs(5 * 60);
 /// Hourly buckets are kept this long.
 const RETENTION_DAYS: i64 = 90;
 /// Bytes a body counts before it reports them, so long streams show up while they play.
@@ -64,6 +66,7 @@ pub struct TrafficMeter {
     pending: Mutex<HashMap<TrafficKey, (i64, i64)>>,
     /// Prometheus gets the same bytes as they're counted.
     metrics: Option<Arc<crate::metrics::Metrics>>,
+    media_served: Mutex<Option<Instant>>,
 }
 
 fn hour_of(t: DateTime<Utc>) -> DateTime<Utc> {
@@ -88,6 +91,9 @@ impl TrafficMeter {
         }
         if let Some(m) = &self.metrics {
             m.record_bytes(tag.kind, via_relay, bytes);
+        }
+        if bytes > 0 && tag.kind != "artwork" {
+            *self.media_served.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
         }
         let key = TrafficKey {
             bucket: hour_of(Utc::now()),
@@ -486,6 +492,11 @@ impl LivePlayback {
         );
     }
 
+    fn played_since(&self, cutoff: DateTime<Utc>) -> bool {
+        let beats = self.heartbeats.lock().unwrap_or_else(|e| e.into_inner());
+        beats.values().any(|beat| beat.at > cutoff)
+    }
+
     /// The newest session a user opened for a title.
     pub fn latest_for(&self, user_id: Uuid, item_id: Uuid) -> Option<OpenedPlayback> {
         let opened = self.opened.lock().unwrap_or_else(|e| e.into_inner());
@@ -535,6 +546,21 @@ impl LivePlayback {
         v.sort_by_key(|o| std::cmp::Reverse(o.opened_at));
         v
     }
+}
+
+/// Whether someone is playing, downloading or uploading, or was a few minutes ago. The desktop app
+/// keeps the computer awake for that. Background jobs don't count: they go on after a sleep.
+pub async fn in_use(state: &WorkerState) -> Result<bool> {
+    let served = *state
+        .traffic
+        .media_served
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let cutoff = Utc::now() - IN_USE_FOR;
+    if served.is_some_and(|at| at.elapsed() < IN_USE_FOR) || state.live.played_since(cutoff) {
+        return Ok(true);
+    }
+    prism_db::repos::catalog::uploading_since(state.db.pool(), cutoff).await
 }
 
 #[cfg(test)]

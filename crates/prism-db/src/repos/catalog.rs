@@ -1782,6 +1782,18 @@ pub async fn record_local_upload_digest(
     Ok(())
 }
 
+/// Whether an unfinished upload made progress after `cutoff`.
+pub async fn uploading_since(pool: &PgPool, cutoff: DateTime<Utc>) -> Result<bool> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM upload_sessions
+                        WHERE state IN ('pending', 'uploading') AND expires_at > $1)",
+    )
+    .bind(cutoff + UPLOAD_LIFETIME)
+    .fetch_one(pool)
+    .await
+    .map_err(|e| PrismError::Database(format!("look for active uploads: {e}")))
+}
+
 #[derive(Clone, Copy, PartialEq)]
 pub enum UploadCancellation {
     Requested,

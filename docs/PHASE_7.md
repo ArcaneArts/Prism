@@ -5431,3 +5431,17 @@ the relay, which carries one request at a time.
   once, and end all of them when the conversion stops, fails or shuts down.
 - WebKit's own player did not start at 1.25x with such a playlist, so only
   hls.js gets it.
+
+## Cycle 244: keep the Mac awake
+
+Nothing in the desktop app told macOS that it was busy. The display could turn
+off during an mpv film, and the Mac could go to sleep while a TV streamed from
+it. mpv now holds the display while it plays, not while it is paused. The app
+holds the computer while its worker serves media, receives an upload or hears
+from a player, and for five minutes after that. Background jobs don't count,
+because they go on after a sleep. Closing the lid still puts the Mac to sleep.
+
+- `mpv_headless` asks `pmset` with real libmpv: nothing held while paused, the
+  display held during playback, nothing after closing.
+- `dashboard_test` counts streaming as use, and browsing the library not.
+- Windows and Linux follow their own power settings.

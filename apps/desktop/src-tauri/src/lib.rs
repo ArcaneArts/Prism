@@ -1,3 +1,4 @@
+pub mod awake;
 pub mod daemon;
 pub mod loopback_decrypt;
 pub mod media_controls;

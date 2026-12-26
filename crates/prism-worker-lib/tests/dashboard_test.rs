@@ -108,6 +108,13 @@ async fn dashboard_counts_traffic_and_shows_what_is_playing() {
         .find(|f| f.role == prism_core::MediaFileRole::Primary)
         .unwrap();
     let stream_url = format!("{}/api/v1/stream/{}", h.base, file.id);
+    // The desktop app lets the computer sleep until someone uses the worker.
+    let in_use = async || {
+        prism_worker_lib::dashboard::in_use(&h.worker.state)
+            .await
+            .unwrap()
+    };
+    assert!(!in_use().await, "browsing the library counted as use");
     let ranged = h
         .http
         .get(&stream_url)
@@ -118,6 +125,13 @@ async fn dashboard_counts_traffic_and_shows_what_is_playing() {
         .unwrap();
     assert_eq!(ranged.status().as_u16(), 206);
     assert_eq!(ranged.bytes().await.unwrap().len(), 1000);
+    for _ in 0..50 {
+        if in_use().await {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(in_use().await, "streaming did not count as use");
     let whole = h
         .http
         .get(&stream_url)

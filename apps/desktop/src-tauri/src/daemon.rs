@@ -1,11 +1,18 @@
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
+use std::time::Duration;
 
 use prism_core::WorkerRuntimeConfig;
 use prism_worker_lib::worker_loop::{self, JobSummary};
-use prism_worker_lib::PrismWorkerHandle;
+use prism_worker_lib::state::WorkerState;
+use prism_worker_lib::{PrismWorkerHandle, dashboard};
 use serde::Serialize;
+use tokio::sync::watch;
+
+use crate::awake::{Awake, Keep};
+
+const USE_CHECK: Duration = Duration::from_secs(15);
 
 #[derive(Debug, Clone, Serialize)]
 pub struct DesktopDaemonStatus {
@@ -25,6 +32,31 @@ pub struct DesktopWorkerDaemon {
     handle: Option<PrismWorkerHandle>,
     pub local_addr: SocketAddr,
     pub data_dir: PathBuf,
+    /// Dropping it lets the computer sleep again.
+    _stay_awake: watch::Sender<()>,
+}
+
+/// Holds the computer awake while other devices play from this worker or send files to it.
+fn stay_awake_while_used(state: WorkerState) -> watch::Sender<()> {
+    let (alive, mut ended) = watch::channel(());
+    tokio::spawn(async move {
+        let mut awake = None;
+        loop {
+            // Without an answer from the database, leave things as they are.
+            if let Ok(used) = dashboard::in_use(&state).await
+                && used != awake.is_some()
+            {
+                awake = used
+                    .then(|| Awake::hold(Keep::Computer, "Prism is streaming or receiving files"))
+                    .flatten();
+            }
+            tokio::select! {
+                _ = ended.changed() => return,
+                () = tokio::time::sleep(USE_CHECK) => {}
+            }
+        }
+    });
+    alive
 }
 
 impl DesktopWorkerDaemon {
@@ -56,7 +88,8 @@ impl DesktopWorkerDaemon {
         .map_err(|e| anyhow::anyhow!("failed to start desktop prism-worker daemon: {e}"))?;
 
         let local_addr = handle.local_addr;
-        Ok(Self { handle: Some(handle), local_addr, data_dir })
+        let _stay_awake = stay_awake_while_used(handle.state.clone());
+        Ok(Self { handle: Some(handle), local_addr, data_dir, _stay_awake })
     }
 
     pub fn worker_url(&self) -> String {

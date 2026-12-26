@@ -16,6 +16,8 @@ use std::time::{Duration, Instant};
 use libloading::Library;
 use serde::{Deserialize, Serialize};
 
+use crate::awake::{Awake, Keep};
+
 #[cfg(target_os = "macos")]
 mod macos;
 mod tracks;
@@ -542,6 +544,9 @@ fn event_loop(
     let mut ended = false;
     let mut paused = false;
     let mut waiting_for_keyframe = false;
+    let mut loaded = false;
+    // libmpv leaves the display to whoever draws its picture.
+    let mut awake: Option<Awake> = None;
 
     while !stopping.load(Ordering::SeqCst) {
         let timeout = if waiting_for_keyframe { 0.05 } else { 0.25 };
@@ -575,6 +580,7 @@ fn event_loop(
                 }
             }
             MPV_EVENT_FILE_LOADED => {
+                loaded = true;
                 ended = false;
                 last_pos_emit = None;
                 handle.restore_tracks(callback.as_ref());
@@ -589,6 +595,7 @@ fn event_loop(
                 }
             }
             MPV_EVENT_END_FILE => {
+                loaded = false;
                 waiting_for_keyframe = false;
                 if !ev.data.is_null() {
                     let end = unsafe { &*(ev.data.cast::<MpvRawEventEndFile>()) };
@@ -661,6 +668,12 @@ fn event_loop(
                 }
             }
             _ => {}
+        }
+        let playing = loaded && !paused && !ended;
+        if playing != awake.is_some() {
+            awake = playing
+                .then(|| Awake::hold(Keep::Display, "Prism is playing a video"))
+                .flatten();
         }
     }
 }
