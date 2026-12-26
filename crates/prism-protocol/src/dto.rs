@@ -620,6 +620,9 @@ pub struct MediaItemDetailDto {
     /// order. Their `subtitle` says what kind each is.
     #[serde(default)]
     pub extras: Vec<MediaItemSummaryDto>,
+    /// For a show: the episode its page opens on and plays, across all seasons.
+    #[serde(default)]
+    pub next_episode: Option<MediaItemSummaryDto>,
     /// Edited or matched by hand: rescans and online matching leave its details alone.
     #[serde(default)]
     pub metadata_locked: bool,
@@ -646,6 +649,8 @@ pub struct CreditDto {
 pub struct WatchHomeResponse {
     pub featured: Option<MediaItemSummaryDto>,
     pub continue_watching: Vec<MediaItemSummaryDto>,
+    /// The episode after the last finished one of each show, most recently watched show first.
+    /// Episodes here and in `continue_watching` have their show's title as `subtitle`.
     pub up_next: Vec<MediaItemSummaryDto>,
     pub recent_movies: Vec<MediaItemSummaryDto>,
     pub recent_series: Vec<MediaItemSummaryDto>,

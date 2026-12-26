@@ -68,6 +68,26 @@ describe("applyProgress", () => {
     expect(invalidate.mock.calls.map((c) => c[0]?.queryKey)).toEqual([queryKeys.watchHomeAll()]);
   });
 
+  it("moves a started episode off Up Next, and a show's page on when one finishes", () => {
+    const qc = new QueryClient();
+    const next = { ...item("e2"), item_kind: "episode" };
+    qc.setQueryData(queryKeys.watchHome(null), { continue_watching: [], up_next: [next] });
+    qc.setQueryData(queryKeys.itemDetail("show"), { summary: item("show"), next_episode: next });
+    qc.setQueryData(queryKeys.itemDetail("film"), { summary: item("film"), next_episode: null });
+    const invalidate = vi.spyOn(qc, "invalidateQueries");
+    const refetched = () => invalidate.mock.calls.map((c) => c[0]?.queryKey);
+    applyProgress(qc, progressEvent("e2", 1000));
+    expect(refetched()).toEqual([queryKeys.watchHomeAll(), queryKeys.itemDetail("show")]);
+
+    // Under way, it only patches; finished, both move on.
+    invalidate.mockClear();
+    qc.setQueryData(queryKeys.watchHome(null), { continue_watching: [next], up_next: [] });
+    applyProgress(qc, progressEvent("e2", 2000));
+    expect(refetched()).toEqual([]);
+    applyProgress(qc, progressEvent("e2", 9000, true));
+    expect(refetched()).toEqual([queryKeys.watchHomeAll(), queryKeys.itemDetail("show")]);
+  });
+
   it("refetches every home for an item it hasn't seen", () => {
     const qc = new QueryClient();
     const invalidate = vi.spyOn(qc, "invalidateQueries");

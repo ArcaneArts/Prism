@@ -6,6 +6,7 @@ import { mediaPositionMs, seekMediaMs, type PlayerEngine } from "@prism/player";
 import { Button, Checkbox } from "@prism/ui";
 import { queryKeys, usePlaybackPreferences as usePlaybackPreferencesQuery } from "../lib/queries";
 import { prismClient } from "../lib/store";
+import { focusOnTv } from "../features/tv/tvMode";
 
 /** Marker types that get a skip button, in priority order when ranges overlap. */
 type Skippable = MediaMarkerDto["marker_type"];
@@ -54,10 +55,6 @@ interface SkipMarkerOverlayProps {
   markers: MediaMarkerDto[];
   autoSkipIntro: boolean;
   autoSkipCredits: boolean;
-}
-
-function focusOnTv(button: HTMLButtonElement | null) {
-  if (document.documentElement.dataset.tv === "true") button?.focus();
 }
 
 /** Skip Intro / Credits (and Recap / Preview) buttons over the video, plus optional auto-skip. */

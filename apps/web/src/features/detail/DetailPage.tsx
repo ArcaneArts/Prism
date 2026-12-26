@@ -49,11 +49,11 @@ function TitlePage({ id, seed, onPlayVideo }: { id: string; seed?: MediaItemSumm
   // The card's summary draws the page while its detail loads, when it is the page's own item.
   const item = root?.summary ?? (!parentId && seed ? seed : undefined);
   if (!item) return <HeroSkeleton />;
-  const focusSeasonId = ownKind === "episode" ? parentId : ownKind === "season" ? id : null;
+  const from = ownKind === "episode" ? { seasonId: parentId, episodeId: id } : ownKind === "season" ? { seasonId: id } : undefined;
 
   switch (item.item_kind) {
     case "series":
-      return <ShowPage item={item} detail={root} focusSeasonId={focusSeasonId} onPlayVideo={onPlayVideo} />;
+      return <ShowPage item={item} detail={root} from={from} onPlayVideo={onPlayVideo} />;
     case "podcast_show":
       return <PodcastPage item={item} detail={root} onPlayVideo={onPlayVideo} />;
     case "album":

@@ -4065,6 +4065,17 @@
             "type": "boolean",
             "description": "Edited or matched by hand: rescans and online matching leave its details alone."
           },
+          "next_episode": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/MediaItemSummaryDto",
+                "description": "For a show: the episode its page opens on and plays, across all seasons."
+              }
+            ]
+          },
           "original_title": {
             "type": [
               "string",
@@ -8743,7 +8754,8 @@
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/MediaItemSummaryDto"
-            }
+            },
+            "description": "The episode after the last finished one of each show, most recently watched show first.\nEpisodes here and in `continue_watching` have their show's title as `subtitle`."
           }
         }
       },

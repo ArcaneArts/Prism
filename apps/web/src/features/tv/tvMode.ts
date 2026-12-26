@@ -63,3 +63,8 @@ export function tvPlatformName(): { platform: string; deviceName: string } {
   }
   return { platform: "web_tv", deviceName: "Prism TV" };
 }
+
+/** For what just appeared on a TV (as a `ref`): the remote's OK button should press it. */
+export function focusOnTv(button: HTMLButtonElement | null) {
+  if (document.documentElement.dataset.tv === "true") button?.focus();
+}

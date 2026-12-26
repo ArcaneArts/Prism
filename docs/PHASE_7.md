@@ -5327,3 +5327,17 @@ in a stable order.
   titles. TV mode reached the last show by remote, at 2.4 to 3.9 ms per key
   press, and a child's list ended at 369 shows with none rated R.
 - Query plans caught a shelf that read 7,200 songs to show 60. It reads 60.
+
+## Cycle 237: keep your place in a show
+
+A finished episode left Home without a next one, and a show's page always
+opened on its first season. Home now has **Up next** with each show's next
+unfinished episode, across seasons. A show's page and TV mode open on that
+season and episode, and TV mode has the same countdown as the web player.
+
+- `up_next_test` skips specials and missing files and applies profile and
+  library limits. Both of its tests fail on the old code.
+- In Chromium, web and TV mode followed a show past a special into season 2.
+- The Up next query fell from 177 to 12 ms on 21,200 items.
+- The countdown still picks the next episode in order, even if its file is
+  missing.

@@ -1,6 +1,6 @@
 import { useEffect, useRef } from "react";
-import type { QueryClient } from "@tanstack/react-query";
-import type { ProgressDto, ServerEvent } from "@prism/api-client";
+import type { QueryClient, QueryKey } from "@tanstack/react-query";
+import type { MediaItemDetailDto, ProgressDto, ServerEvent } from "@prism/api-client";
 import { invalidateMediaHomes, invalidateScanResults, invalidateStorage, queryKeys } from "./queries";
 
 /**
@@ -45,8 +45,8 @@ export function useServerEvent(listener: Listener, onReconnect?: () => void): vo
 
 type ProgressEvent = Extract<ServerEvent, { type: "progress_synced" }>;
 
-/** Shelves that list items by their progress. */
-const PROGRESS_SHELVES = new Set(["continue_watching", "up_next", "continue_listening", "currently_reading"]);
+/** Shelves that list items by their progress. (Starting an episode takes it off Up Next.) */
+const PROGRESS_SHELVES = new Set(["continue_watching", "continue_listening", "currently_reading"]);
 
 export interface ProgressPatch {
   /** The item was in some cached query. */
@@ -118,9 +118,11 @@ function soon(key: string, run: () => void, ms = 1000): void {
 
 export function applyProgress(qc: QueryClient, evt: ProgressEvent): ProgressPatch {
   const patch: ProgressPatch = { found: false, onShelf: false, tabs: new Set() };
+  const shows: QueryKey[] = [];
   for (const query of qc.getQueryCache().getAll()) {
     const data = query.state.data;
     if (data === undefined) continue;
+    if (query.queryKey[0] === "item-detail" && (data as Partial<MediaItemDetailDto> | null)?.next_episode) shows.push(query.queryKey);
     const next = patchProgress(data, evt, patch);
     if (next !== data) qc.setQueryData(query.queryKey, next);
   }
@@ -128,6 +130,8 @@ export function applyProgress(qc: QueryClient, evt: ProgressEvent): ProgressPatc
   if (!patch.onShelf || evt.completed) {
     const homes = patch.tabs.size > 0 ? [...patch.tabs].map((t) => HOME_BY_TAB[t]).filter(Boolean) : Object.values(HOME_BY_TAB);
     for (const queryKey of homes) void qc.invalidateQueries({ queryKey: queryKey as unknown[] });
+    // The place in a show moves with it.
+    for (const queryKey of shows) void qc.invalidateQueries({ queryKey });
   }
   return patch;
 }

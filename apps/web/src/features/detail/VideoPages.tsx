@@ -5,6 +5,7 @@ import { EmptyState, Skeleton } from "@prism/ui";
 import { useAudioStore } from "../../lib/audioStore";
 import { MorePages } from "../../components/MorePages";
 import { useItemChildren, useMissingEpisodes, usePodcastEpisodes, type PagedList } from "../../lib/queries";
+import { useShow } from "./useShow";
 import { toQueueItem } from "../listen/audio";
 import { AddToCollection } from "../watch/collections/AddToCollection";
 import { TitleMenu } from "./edit/TitleMenu";
@@ -21,7 +22,6 @@ import {
   PlayButton,
   artUrl,
   inProgress,
-  nextUp,
   plural,
   runtime,
   type PlayVideo,
@@ -31,6 +31,12 @@ const pad = (n?: number | null) => String(n ?? 1).padStart(2, "0");
 /** `S01E03`, as the play buttons' test ids name episodes. */
 export const episodeCode = (ep: MediaItemSummaryDto) => `S${pad(ep.season_number)}E${pad(ep.episode_number)}`;
 const shortCode = (ep: MediaItemSummaryDto) => `S${ep.season_number ?? 1} E${ep.episode_number ?? 1}`;
+/**
+ * An episode's card away from its show. The title always shows, so it names the show; the detail
+ * line, which may wait for a hover, names the episode.
+ */
+export const episodeCard = (ep: MediaItemSummaryDto) =>
+  ep.subtitle ? { title: ep.subtitle, subtitle: `${shortCode(ep)} · ${ep.title}` } : { title: ep.title, subtitle: shortCode(ep) };
 
 /** Genres, release, rating and the file's picture and sound, under "Details". */
 function detailFacts(item: MediaItemSummaryDto, detail?: MediaItemDetailDto): [string, string | null | undefined][] {
@@ -116,24 +122,16 @@ export function MoviePage({ item, detail, onPlayVideo }: { item: MediaItemSummar
 export function ShowPage({
   item,
   detail,
-  focusSeasonId,
+  from,
   onPlayVideo,
 }: {
   item: MediaItemSummaryDto;
   detail?: MediaItemDetailDto;
-  /** Season to show first (opened from one of its episodes). */
-  focusSeasonId?: string | null;
+  /** The season, and maybe the episode in it, whose card opened the page. */
+  from?: { seasonId?: string | null; episodeId?: string | null };
   onPlayVideo: PlayVideo;
 }) {
-  const children = useItemChildren(item.id).data;
-  // Most shows hold seasons; a few hold their episodes directly.
-  const flat = Boolean(children?.length && children.every((c) => c.item_kind === "episode"));
-  const seasons = flat ? [] : (children ?? []);
-  const [picked, setPicked] = useState<string | null>(focusSeasonId ?? null);
-  const seasonId = flat ? null : (picked ?? seasons[0]?.id ?? null);
-  const seasonEpisodes = useItemChildren(seasonId).data;
-  const episodes = flat ? children : seasonEpisodes;
-  const next = nextUp(episodes);
+  const { flat, seasons, seasonId, episodes, next, pickSeason } = useShow(item.id, detail, from);
   const seasonNumber = flat ? null : (seasons.find((s) => s.id === seasonId)?.season_number ?? null);
   const allMissing = useMissingEpisodes(item.id).data;
   const missing = useMemo(
@@ -192,7 +190,7 @@ export function ShowPage({
             <PillTabs
               items={seasons.map((s) => ({ id: s.id, label: s.title, testid: `season-tab-${s.title}` }))}
               value={seasonId}
-              onChange={setPicked}
+              onChange={pickSeason}
             />
           ) : null}
           {!episodes ? (

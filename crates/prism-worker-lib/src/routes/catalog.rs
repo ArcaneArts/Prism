@@ -387,7 +387,12 @@ pub async fn watch_home(
     .await
     .map_err(|e| PrismError::Database(format!("watch_home video podcasts failed: {e}")))?;
 
+    let up_next_rows =
+        catalog_repo::list_up_next(state.db.pool(), scope, &lib_ids, &restrictions, 20).await?;
+
     // A movie may appear on both shelves. Read the same profile progress once for both.
+    let up_next_start = continue_rows.len();
+    continue_rows.extend(up_next_rows);
     let movie_start = continue_rows.len();
     continue_rows.extend(recent_movies_rows);
     let podcast_start = continue_rows.len();
@@ -395,6 +400,17 @@ pub async fn watch_home(
     let mut continue_watching = enrich_summaries(&state, scope, &continue_rows).await?;
     let recent_video_podcasts = continue_watching.split_off(podcast_start);
     let recent_movies = continue_watching.split_off(movie_start);
+    // An episode's own title doesn't say which show it is from.
+    let episode_ids: Vec<Uuid> = continue_watching.iter().map(|i| i.id).collect();
+    let mut shows: std::collections::HashMap<Uuid, String> =
+        catalog_repo::list_show_titles(state.db.pool(), &episode_ids, &restrictions)
+            .await?
+            .into_iter()
+            .collect();
+    for episode in &mut continue_watching {
+        episode.subtitle = shows.remove(&episode.id).or(episode.subtitle.take());
+    }
+    let up_next = continue_watching.split_off(up_next_start);
 
     let collections =
         crate::routes::collections::visible_collections(&state, &auth, &lib_ids, false).await?;
@@ -408,7 +424,7 @@ pub async fn watch_home(
     Ok(Json(WatchHomeResponse {
         featured,
         continue_watching,
-        up_next: vec![],
+        up_next,
         recent_movies,
         recent_series,
         recent_video_podcasts,
@@ -1077,6 +1093,14 @@ pub async fn get_item_detail(
     let extra_rows =
         catalog_repo::list_extra_items(state.db.pool(), item_id, &restrictions).await?;
     let extras = enrich_summaries(&state, scope, &extra_rows).await?;
+    let next_episode = if row.item_kind == "series" {
+        match catalog_repo::next_episode(state.db.pool(), scope, item_id, &restrictions).await? {
+            Some(episode) => Some(enrich_summary(&state, scope, &episode).await?),
+            None => None,
+        }
+    } else {
+        None
+    };
 
     let mut summary = item_row_to_summary(&row, prog, None, None);
     if let Some(ref t) = track_meta {
@@ -1140,6 +1164,7 @@ pub async fn get_item_detail(
         podcast_meta,
         ebook_meta,
         extras,
+        next_episode,
         metadata_locked: row.metadata_locked,
     }))
 }

@@ -152,7 +152,7 @@ features import from there, not from the files inside.
 | --- | --- |
 | `features/watch/` | `WatchTab` still lives in `components/WatchTab.tsx`; the folder holds `shelves.tsx` (shared rails), `AllTitles` (the Shows and Podcasts grids), `movies/MoviesView` (Movies: rails, the sort and filter toolbar, a grid that loads more as it scrolls) and `collections/` (`CollectionsView`, `CollectionCard` with the collage, `CollectionPage`, `NewCollectionDialog`, `AddToCollection`, `look.tsx`) |
 | `features/listen/` | `ListenTab` (shell: Browse, Playlists, Queue; Stats opens from Browse's header), `browse/` (`BrowseView`, `BrowseTiles`), `MusicSection` (Browse's overview and `TrackList`), `MusicShelves` (recent playlists, artists), `LibrarySections` (continue listening for audiobooks and podcasts, audiobooks, podcasts, queue), `AudioCard`, `StatsView`, `audio.ts` (queue item, cover and play-all helpers) |
-| `features/detail/` | `DetailPage` (picks the page for a stack entry; `TitlePage` climbs from an episode or track to its show or album), `DetailHero` (`DetailFrame`, the two hero forms), `VideoPages` (`MoviePage`, `ShowPage`, `PodcastPage`), `MusicPages` (`AlbumPage`, `ArtistPage`, `GenrePage`, `AudiobookPage`), `parts.tsx` (play pill, episode rows, track rows, facts) |
+| `features/detail/` | `DetailPage` (picks the page for a stack entry; `TitlePage` climbs from an episode or track to its show or album), `DetailHero` (`DetailFrame`, the two hero forms), `VideoPages` (`MoviePage`, `ShowPage`, `PodcastPage`), `useShow` (a show's seasons and next episode), `MusicPages` (`AlbumPage`, `ArtistPage`, `GenrePage`, `AudiobookPage`), `parts.tsx` (play pill, episode rows, track rows, facts) |
 | `features/listen/playlists/` | `PlaylistsView`, `PlaylistDetail`, `CreatePlaylistDialog` (with the smart preview), `SharePlaylistDialog`, `DeletePlaylistDialog`, `SmartRuleBuilder`, `AddToPlaylistButton`, `usePlaylistActions` |
 | `features/listen/player/` | `MiniPlayer` (mounted once in App), `usePlayerEngine` (the `<audio>` element: session, decrypt, normalization, seeks, sleep timer, progress sync, AirPlay, Now Playing), `MiniBar`, `Transport`, `NowPlayingSheet`, `PlaybackSettings`, `ChapterList`, `LyricsPanel`, `AudioBookmarks` |
 | `features/read/` | `ReadTab` (shell), `LibrarySection` (formats, shelves, grids), `ProgressSection`, `BookCard`, `ShelfDialogs` (new, delete), `ReadingGoals` (card and add-goal dialog), `SeriesProgressCard`, `read.ts` |
@@ -185,6 +185,15 @@ Listen's audio bookmarks reuse Read's `AnnotationsPanel`, the one cross-feature 
 - Back: the header's back button (`detail-back`, named after where it goes), Escape, or the
   mouse's back button. Any sidebar, tab or mode click clears the stack, including a click on the
   section already showing; that is how you get back to a section's root.
+- Watch home's **Up next** has one episode per show: the first unfinished one after the last you
+  finished, with the most recently watched show first. An episode you have started is under
+  **Continue watching** instead. Specials never come next, missing files are skipped, and a
+  finished show leaves the row. Cards in both rows have the show as their title and the episode in
+  the detail line (`S1 E3 · Pilot`).
+- A show's page opens on the season of its next episode, and the main button plays that episode
+  (`next_episode` on `GET /api/v1/items/{id}`; `useShow` also serves TV mode). If the episode you
+  played last is unfinished, the button resumes it. Opened from an episode's card, the page shows
+  that season and plays that episode until you finish it.
 - An episode, season or track opens its show or album page (`TitlePage` climbs the parents).
   Podcast episodes aren't filed under a show item, so a podcast episode (a Watch card, a Listen
   row) opens a page that gathers its show's episodes by show name
@@ -534,6 +543,8 @@ Listen's audio bookmarks reuse Read's `AnnotationsPanel`, the one cross-feature 
   `/api/v1/auth/device/token`; `TvApp` shows large type, scaled focus rings, always-visible card
   subtitles (no hover reliance), TV detail pages, and `VideoPlayerModal` with auto-focused
   `Skip Intro`. A page covers the grid it was opened from, and Back returns to the same card.
+  Episodes end in the same Up Next countdown as the web player, with **Play now** focused. TV's
+  **Continue watching** row also holds the Up next episodes.
 - Signed-in devices approve TV codes in `LinkDeviceDialog`, opened from Settings → General → Link
   a TV or device or directly from the QR code's `?link_code=XXXX-XXXX` URL, with an optional
   profile picker so a TV can be linked straight onto a Kids profile.

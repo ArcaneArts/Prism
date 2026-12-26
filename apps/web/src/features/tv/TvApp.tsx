@@ -5,12 +5,14 @@ import { ArtworkImage, ArtPlaceholder, Badge, Button, EmptyState, List, ListRow,
 import { MorePages } from "../../components/MorePages";
 import { VideoPlayerModal } from "../../components/VideoPlayerModal";
 import { EffectsProvider } from "../../effects";
-import { artUrl, inProgress, nextUp, runtime } from "../detail/parts";
-import { episodeCode } from "../detail/VideoPages";
+import { artUrl, inProgress, runtime } from "../detail/parts";
+import { episodeCard, episodeCode } from "../detail/VideoPages";
+import { useShow } from "../detail/useShow";
 import { accentFor, applyAccent } from "../../lib/navigation";
-import { useCollection, useCollections, useItemChildren, useItemDetail, useMovies, useWatchHome, useWatchItems } from "../../lib/queries";
+import { useCollection, useCollections, useItemDetail, useMovies, useWatchHome, useWatchItems } from "../../lib/queries";
 import { prismClient, useAuthStore } from "../../lib/store";
 import { TvAuthScreen } from "./TvAuthScreen";
+import { focusOnTv } from "./tvMode";
 import { useSpatialNav } from "./useSpatialNav";
 
 type TvSection = "home" | "movies" | "shows" | "collections";
@@ -39,8 +41,9 @@ function TvCard({
       )}
     >
       <PosterCard
-        title={item.title}
-        subtitle={item.year ? String(item.year) : item.subtitle ?? undefined}
+        {...(item.item_kind === "episode"
+          ? episodeCard(item)
+          : { title: item.title, subtitle: item.year ? String(item.year) : item.subtitle ?? undefined })}
         meta={runtime(item.duration_ms) ?? undefined}
         art={artUrl(item.poster_artifact_id)}
         placeholderIcon={item.item_kind === "series" ? Tv : Film}
@@ -75,13 +78,9 @@ function TvDetail({
 }) {
   const detail = useItemDetail(item.id).data;
   const isShow = item.item_kind === "series";
-  const seasons = useItemChildren(isShow ? item.id : null).data ?? [];
-  const [seasonId, setSeasonId] = useState<string | null>(null);
-  const activeSeason = seasonId ?? seasons[0]?.id ?? null;
-  const episodes = useItemChildren(isShow ? activeSeason : null).data ?? [];
+  const { seasons, seasonId: activeSeason, episodes = [], next: targetEp, pickSeason } = useShow(isShow ? item.id : null, detail);
 
   const resume = inProgress(item);
-  const targetEp = isShow ? nextUp(episodes) : undefined;
   const backdrop = artUrl(item.backdrop_artifact_id ?? item.poster_artifact_id);
 
   return (
@@ -111,7 +110,7 @@ function TvDetail({
 
           <div className="max-w-3xl space-y-4">
             <div className="flex flex-wrap items-center gap-3 text-base text-muted-foreground">
-              <Badge variant="secondary">{isShow ? "Series" : "Movie"}</Badge>
+              <Badge variant="secondary">{isShow ? "Series" : item.item_kind === "episode" ? "Episode" : "Movie"}</Badge>
               {item.year && <span>{item.year}</span>}
               {detail?.content_rating && <Badge variant="outline">{detail.content_rating}</Badge>}
               {runtime(item.duration_ms) && <span>{runtime(item.duration_ms)}</span>}
@@ -126,6 +125,7 @@ function TvDetail({
           <div className="flex flex-wrap items-center gap-4 pt-2">
             {(!isShow || targetEp) && (
               <Button
+                ref={focusOnTv}
                 size="lg"
                 className={cn("h-14 rounded-full px-8 text-lg font-semibold", TV_FOCUS_RING)}
                 data-tv-autofocus
@@ -170,7 +170,7 @@ function TvDetail({
         </div>
       </div>
 
-      {isShow && seasons.length > 0 && (
+      {isShow && (seasons.length > 0 || episodes.length > 0) && (
         <div className="space-y-6 px-12">
           {seasons.length > 1 && (
             <div className="flex flex-wrap gap-3">
@@ -179,7 +179,7 @@ function TvDetail({
                   key={s.id}
                   size="lg"
                   variant={s.id === activeSeason ? "default" : "secondary"}
-                  onClick={() => setSeasonId(s.id)}
+                  onClick={() => pickSeason(s.id)}
                   className={TV_FOCUS_RING}
                   data-testid={`tv-season-${s.season_number ?? s.title}`}
                 >
@@ -311,6 +311,7 @@ function TvSignedIn() {
   useSpatialNav({
     enabled: true,
     scopeSelector,
+    scopeKey: playing?.id,
     onBack: () => {
       if (playing) {
         setPlaying(null);
@@ -539,6 +540,7 @@ function TvSignedIn() {
             itemId={playing.id}
             title={playing.title}
             startPositionMs={playing.startPositionMs}
+            onPlayNext={setPlaying}
             onClose={() => setPlaying(null)}
           />
         )}

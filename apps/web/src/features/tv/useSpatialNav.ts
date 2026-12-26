@@ -30,9 +30,11 @@ const KEY_TO_DIR: Record<string, SpatialDirection | undefined> = {
 export function useSpatialNav(opts: {
   enabled: boolean;
   scopeSelector: string;
+  /** Changes when the scope holds something new (the next episode's player), to focus into it again. */
+  scopeKey?: string;
   onBack?: () => boolean;
 }) {
-  const { enabled, scopeSelector, onBack } = opts;
+  const { enabled, scopeSelector, scopeKey, onBack } = opts;
   const onBackRef = useRef(onBack);
   onBackRef.current = onBack;
 
@@ -56,7 +58,7 @@ export function useSpatialNav(opts: {
       window.cancelAnimationFrame(raf);
       window.clearTimeout(timer);
     };
-  }, [enabled, scopeSelector]);
+  }, [enabled, scopeSelector, scopeKey]);
 
   useEffect(() => {
     if (!enabled) return;

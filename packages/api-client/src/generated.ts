@@ -1183,6 +1183,7 @@ export interface components {
             genres: string[];
             /** @description Edited or matched by hand: rescans and online matching leave its details alone. */
             metadata_locked?: boolean;
+            next_episode?: null | components["schemas"]["MediaItemSummaryDto"];
             original_title?: string | null;
             people: components["schemas"]["CreditDto"][];
             podcast_meta?: null | components["schemas"]["PodcastEpisodeMetaDto"];
@@ -2554,6 +2555,10 @@ export interface components {
             recent_movies: components["schemas"]["MediaItemSummaryDto"][];
             recent_series: components["schemas"]["MediaItemSummaryDto"][];
             recent_video_podcasts?: components["schemas"]["MediaItemSummaryDto"][];
+            /**
+             * @description The episode after the last finished one of each show, most recently watched show first.
+             *     Episodes here and in `continue_watching` have their show's title as `subtitle`.
+             */
             up_next: components["schemas"]["MediaItemSummaryDto"][];
         };
         WatchPartyChatDto: {

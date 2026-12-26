@@ -1,8 +1,9 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Play, Tv, X } from "lucide-react";
 import type { MediaItemSummaryDto } from "@prism/api-client";
 import { ArtworkImage, Button } from "@prism/ui";
 import { artUrl } from "../features/detail/parts";
+import { focusOnTv } from "../features/tv/tvMode";
 
 const COUNTDOWN_SECS = 10;
 
@@ -25,6 +26,9 @@ export function UpNextOverlay({
   onCancel: () => void;
 }) {
   const [secondsLeft, setSecondsLeft] = useState(COUNTDOWN_SECS);
+  const playNow = useRef<HTMLButtonElement>(null);
+  // After Skip Credits, which appears at the same moment.
+  useEffect(() => focusOnTv(playNow.current), []);
 
   useEffect(() => {
     setSecondsLeft(COUNTDOWN_SECS);
@@ -79,7 +83,7 @@ export function UpNextOverlay({
           <X className="h-3.5 w-3.5" />
           Cancel
         </Button>
-        <Button size="sm" onClick={onPlayNow} data-testid="up-next-play-now">
+        <Button ref={playNow} size="sm" onClick={onPlayNow} data-testid="up-next-play-now">
           <Play className="h-3.5 w-3.5" />
           Play now
         </Button>

@@ -1135,6 +1135,157 @@ async fn list_child_rows(
     .map_err(|e| PrismError::Database(format!("list_children_items failed: {e}")))
 }
 
+/// `e` can play now: one of its files is there, on a source attached to its library.
+const PLAYABLE: &str = "EXISTS (SELECT 1 FROM attached_media_files f WHERE f.item_id = e.id \
+     AND f.role IN ('primary', 'version') AND NOT f.is_missing)";
+
+/// The show of each episode `e`, whether it is filed under a season or the show itself.
+const EPISODE_SHOW: &str =
+    "LEFT JOIN media_items season ON season.id = e.parent_id AND season.item_kind = 'season' \
+     JOIN media_items show ON show.id = COALESCE(season.parent_id, e.parent_id) AND show.item_kind = 'series'";
+
+/// `e` belongs to the show with id `show`, filed under one of its seasons or the show itself. One
+/// list of parents, because an `OR` of the two would read every episode there is.
+fn episode_of(show: &str) -> String {
+    format!(
+        "e.parent_id = ANY (ARRAY(SELECT s.id FROM media_items s \
+         WHERE s.parent_id = {show} AND s.item_kind = 'season') || {show})"
+    )
+}
+
+/// Up Next: for each show the profile finished an episode of, the first unfinished episode after
+/// it that can play, most recently watched show first. Specials (season 0) are never next and
+/// don't move the place. When the next episode is partly watched, Continue Watching has it, so the
+/// show isn't here.
+pub async fn list_up_next(
+    pool: &PgPool,
+    scope: ProfileScope,
+    library_ids: &[Uuid],
+    restrictions: &ContentRestrictions,
+    limit: i64,
+) -> Result<Vec<MediaItemRow>> {
+    let (rank, unrated) = restrictions.sql_binds();
+    sqlx::query_as::<_, MediaItemRow>(&format!(
+        r#"
+        WITH finished AS (
+            SELECT DISTINCT ON (show.id) show.id AS show_id, ed.season_number, ed.episode_number,
+                   MAX(pp.last_played_at) OVER (PARTITION BY show.id) AS last_played
+            FROM playback_progress pp
+            JOIN media_items e ON e.id = pp.item_id AND e.item_kind = 'episode'
+            JOIN episode_details ed ON ed.item_id = e.id
+            {EPISODE_SHOW}
+            WHERE pp.profile_key = $1 AND pp.completed AND show.library_id = ANY($2) AND {show_visible}
+            ORDER BY show.id, ed.season_number = 0, pp.last_played_at DESC,
+                     ed.season_number DESC, ed.episode_number DESC
+        )
+        SELECT mi.id, mi.library_id, mi.parent_id, mi.item_kind, mi.client_tab, mi.identification_state,
+               mi.title, mi.sort_title, mi.original_title, mi.overview, mi.release_date, mi.year, mi.duration_ms,
+               mi.rating_community, mi.content_rating, mi.external_ids, mi.poster_artifact_id,
+               mi.backdrop_artifact_id, mi.trickplay_vtt_artifact_id, mi.trickplay_sprite_artifact_id,
+               mi.metadata_locked, mi.added_at, mi.updated_at
+        FROM (SELECT * FROM finished ORDER BY last_played DESC, show_id) place
+        CROSS JOIN LATERAL (
+            SELECT e.id, COALESCE(pp.position_ms, 0) > 0 AS started
+            FROM media_items e
+            JOIN episode_details ed ON ed.item_id = e.id
+            LEFT JOIN playback_progress pp ON pp.item_id = e.id AND pp.profile_key = $1
+            WHERE e.item_kind = 'episode' AND {of_show} AND ed.season_number > 0
+              AND (ed.season_number, ed.episode_number) > (place.season_number, place.episode_number)
+              AND NOT COALESCE(pp.completed, FALSE)
+              AND {PLAYABLE} AND {visible}
+            ORDER BY ed.season_number, ed.episode_number, e.sort_title, e.id
+            LIMIT 1
+        ) next
+        JOIN media_items mi ON mi.id = next.id
+        WHERE NOT next.started
+        ORDER BY place.last_played DESC, place.show_id
+        LIMIT $5
+        "#,
+        show_visible = rating_predicate("show.id", 3),
+        of_show = episode_of("place.show_id"),
+        visible = rating_predicate("e.id", 3),
+    ))
+    .bind(scope.key())
+    .bind(library_ids)
+    .bind(rank)
+    .bind(unrated)
+    .bind(limit)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| PrismError::Database(format!("list_up_next failed: {e}")))
+}
+
+/// Where a show's page starts: the episode played last when it is partly watched, else the first
+/// unfinished one after it, else the first unfinished, else the first. Only episodes that can play;
+/// never a special.
+pub async fn next_episode(
+    pool: &PgPool,
+    scope: ProfileScope,
+    show_id: Uuid,
+    restrictions: &ContentRestrictions,
+) -> Result<Option<MediaItemRow>> {
+    let (rank, unrated) = restrictions.sql_binds();
+    sqlx::query_as::<_, MediaItemRow>(&format!(
+        r#"
+        WITH episodes AS (
+            SELECT e.id, e.sort_title, ed.season_number AS season, ed.episode_number AS number,
+                   COALESCE(pp.completed, FALSE) AS done,
+                   NOT COALESCE(pp.completed, TRUE) AND pp.position_ms > 0 AS started,
+                   pp.last_played_at, {PLAYABLE} AND {visible} AS playable
+            FROM media_items e
+            JOIN episode_details ed ON ed.item_id = e.id
+            LEFT JOIN playback_progress pp ON pp.item_id = e.id AND pp.profile_key = $1
+            WHERE e.item_kind = 'episode' AND {of_show} AND ed.season_number > 0
+        ), last AS (
+            SELECT id, season, number FROM episodes WHERE done OR started
+            ORDER BY last_played_at DESC, season DESC, number DESC LIMIT 1
+        )
+        SELECT mi.id, mi.library_id, mi.parent_id, mi.item_kind, mi.client_tab, mi.identification_state,
+               mi.title, mi.sort_title, mi.original_title, mi.overview, mi.release_date, mi.year, mi.duration_ms,
+               mi.rating_community, mi.content_rating, mi.external_ids, mi.poster_artifact_id,
+               mi.backdrop_artifact_id, mi.trickplay_vtt_artifact_id, mi.trickplay_sprite_artifact_id,
+               mi.metadata_locked, mi.added_at, mi.updated_at
+        FROM episodes ep
+        LEFT JOIN last ON TRUE
+        JOIN media_items mi ON mi.id = ep.id
+        WHERE ep.playable
+        ORDER BY COALESCE(ep.started AND ep.id = last.id, FALSE) DESC,
+                 COALESCE(NOT ep.done AND (ep.season, ep.number) > (last.season, last.number), FALSE) DESC,
+                 ep.done, ep.season, ep.number, ep.sort_title, ep.id
+        LIMIT 1
+        "#,
+        of_show = episode_of("$2::uuid"),
+        visible = rating_predicate("e.id", 3),
+    ))
+    .bind(scope.key())
+    .bind(show_id)
+    .bind(rank)
+    .bind(unrated)
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| PrismError::Database(format!("next_episode failed: {e}")))
+}
+
+/// The title of each episode's show, for the shows the profile may see.
+pub async fn list_show_titles(
+    pool: &PgPool,
+    episode_ids: &[Uuid],
+    restrictions: &ContentRestrictions,
+) -> Result<Vec<(Uuid, String)>> {
+    let (rank, unrated) = restrictions.sql_binds();
+    sqlx::query_as(&format!(
+        "SELECT e.id, show.title FROM media_items e {EPISODE_SHOW}
+         WHERE e.id = ANY($1) AND e.item_kind = 'episode' AND {}",
+        rating_predicate("show.id", 2)
+    ))
+    .bind(episode_ids)
+    .bind(rank)
+    .bind(unrated)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| PrismError::Database(format!("list_show_titles failed: {e}")))
+}
+
 /// A search result. An episode carries its show's name when the profile may see the show.
 #[derive(Debug, Clone, FromRow)]
 pub struct SearchRow {

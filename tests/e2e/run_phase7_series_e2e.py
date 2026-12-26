@@ -1,18 +1,22 @@
-"""Remember a show's soundtrack and subtitles across Up Next, file layouts and devices."""
+"""Remember a show's soundtrack, subtitles and place across Up Next, file layouts, seasons and devices."""
 
 import subprocess
 import tempfile
 from pathlib import Path
 
-from run_phase6_web_e2e import ADMIN_PASSWORD, episodes_of, go, sign_in, wait_until
+from playwright.sync_api import expect
+
+from run_phase6_web_e2e import ADMIN_PASSWORD, episodes_of, go, sign_in, wait_until, webm
 from run_phase7_audio_e2e import (
     VIDEO, add_subtitles, attach_meter, choose_captions, expect_captions, hear, make_movie, run_media_test,
 )
 from run_phase7_mpv_e2e import ADAPTER, native_engine
+from run_phase7_web_e2e import capture
 
 
 SHOW = "Orbital Flight"
 SESSION = "**/api/v1/playback/session"
+SEASONS = "Harbor Lights"
 
 
 def series(media):
@@ -357,5 +361,117 @@ def playback(ctx, episodes):
     check_combined_tracks(ctx, episodes)
 
 
+def two_seasons(media):
+    """A special, two seasons of two episodes each and nothing else."""
+    root = media / "TV" / f"{SEASONS} (2024) {{tmdb-77712}}"
+    root.mkdir(parents=True)
+    (root / "tvshow.nfo").write_text(f"<tvshow><title>{SEASONS}</title><tmdbid>77712</tmdbid></tvshow>")
+    for index, (season, number, title) in enumerate([
+            (0, 1, "Behind the Lamp"), (1, 1, "Low Tide"), (1, 2, "High Tide"), (2, 1, "Fog"), (2, 2, "Clear Water")]):
+        stem = root / f"Season {season:02}" / f"{SEASONS} - S{season:02}E{number:02} - {title}"
+        webm(stem.with_name(stem.name + ".webm"), 5, 300 + 40 * index)
+        stem.with_name(stem.name + ".nfo").write_text(
+            f"<episodedetails><title>{title}</title><season>{season}</season><episode>{number}</episode>"
+            "<tmdbid>77712</tmdbid></episodedetails>")
+
+
+def filed_seasons(api):
+    def episodes():
+        show = next((s for s in api("GET", "/api/v1/watch/home")["recent_series"] if s["title"] == SEASONS), None)
+        found = [e for season in (api("GET", f"/api/v1/items/{show['id']}/children") if show else [])
+                 for e in api("GET", f"/api/v1/items/{season['id']}/children")]
+        return {(e["season_number"], e["episode_number"]): e["id"] for e in found} if len(found) == 5 else None
+
+    return wait_until(episodes, 90, "both seasons and the special")
+
+
+def finish(page):
+    """Plays the open episode's last moments, as a viewer who stays to the end."""
+    page.wait_for_function("v => v.duration > 0 && v.currentTime > 0", arg=page.get_by_test_id(VIDEO).element_handle(), timeout=60_000)
+    page.get_by_test_id(VIDEO).evaluate("v => { v.currentTime = v.duration - 0.4; return v.play(); }")
+    page.get_by_test_id("up-next-overlay").wait_for(timeout=60_000)
+
+
+def keep_place(ctx, episodes):
+    browser, page, _ = sign_in(ctx, "keeps-place")
+    api = ctx["api"]
+    card = f"media-card-{SEASONS}"
+    play_button = page.get_by_test_id("detail-play-btn")
+    try:
+        # Specials sort first, but a new show opens on its first episode.
+        go(page, "watch", "shows")
+        page.get_by_test_id(card).click(position={"x": 20, "y": 20})
+        expect(play_button).to_have_text("Play S1 E1", timeout=15_000)
+        expect(page.get_by_test_id("season-tab-Season 1")).to_have_attribute("aria-selected", "true")
+        play_button.click()
+        finish(page)
+        page.get_by_test_id("up-next-cancel").click()
+        page.get_by_test_id("close-player-btn").click()
+        expect(play_button).to_have_text("Play S1 E2", timeout=15_000)
+        page.get_by_test_id("detail-back").click()
+
+        # Home keeps the show, saying which one it is; nothing is half watched.
+        go(page, "watch")
+        up_next = page.get_by_test_id("watch-up-next")
+        expect(up_next.get_by_test_id("media-card-High Tide")).to_contain_text("S1 E2 · High Tide", timeout=15_000)
+        expect(up_next.get_by_text(SEASONS, exact=True)).to_be_visible()
+        expect(page.get_by_test_id("watch-continue")).to_have_count(0)
+        capture(page, up_next, "up-next")
+
+        # The season's last episode leads into the next season.
+        up_next.get_by_test_id("media-card-High Tide").click(position={"x": 20, "y": 20})
+        expect(play_button).to_have_text("Play S1 E2", timeout=15_000)
+        play_button.click()
+        finish(page)
+        expect(page.get_by_test_id("up-next-title")).to_contain_text("Fog")
+        page.get_by_test_id("up-next-cancel").click()
+        page.get_by_test_id("close-player-btn").click()
+        expect(play_button).to_have_text("Play S2 E1", timeout=15_000)
+        page.get_by_test_id("detail-back").click()
+        expect(up_next.get_by_test_id("media-card-Fog")).to_contain_text("S2 E1", timeout=15_000)
+        go(page, "watch", "shows")
+        page.get_by_test_id(card).click(position={"x": 20, "y": 20})
+        expect(play_button).to_have_text("Play S2 E1", timeout=15_000)
+        expect(page.get_by_test_id("season-tab-Season 2")).to_have_attribute("aria-selected", "true")
+        expect(page.get_by_test_id("play-episode-S02E01")).to_be_visible()
+        print("[ok] Web: Up Next, the show's page and its season followed the show across seasons, past the special")
+
+        # TV mode, by remote: the show opens on the same episode, and the countdown runs on to the next.
+        page.goto(f"{ctx['base']}/?tv=1")
+        expect(page.get_by_test_id("tv-row-continue").get_by_test_id("tv-continue-Fog")).to_contain_text(SEASONS, timeout=30_000)
+        page.get_by_test_id("tv-nav-shows").focus()
+        page.keyboard.press("Enter")
+        tv_card = page.get_by_test_id(f"tv-card-{SEASONS}")
+        tv_card.wait_for()
+        page.keyboard.press("ArrowDown")
+        expect(tv_card).to_be_focused()
+        page.keyboard.press("Enter")
+        tv_play = page.get_by_test_id("tv-play-btn")
+        expect(tv_play).to_have_text("Play S02E01", timeout=15_000)
+        expect(page.get_by_test_id("tv-episode-S02E01")).to_be_visible()
+        expect(tv_play).to_be_focused()
+        with page.expect_request(SESSION) as opened:
+            page.keyboard.press("Enter")
+        assert opened.value.post_data_json["item_id"] == episodes[2, 1]
+        finish(page)
+        expect(page.get_by_test_id("up-next-play-now")).to_be_focused()
+        with page.expect_request(SESSION) as following:
+            page.keyboard.press("Enter")
+        assert following.value.post_data_json["item_id"] == episodes[2, 2]
+        page.wait_for_function("v => v.duration > 0 && v.currentTime > 0.2", arg=page.get_by_test_id(VIDEO).element_handle(), timeout=60_000)
+        # Left alone, the countdown would have done the same. This is the last episode: no more of them.
+        page.get_by_test_id(VIDEO).evaluate("v => { v.currentTime = v.duration - 0.4; return v.play(); }")
+        page.wait_for_function("v => v.ended", arg=page.get_by_test_id(VIDEO).element_handle(), timeout=60_000)
+        assert page.get_by_test_id("up-next-overlay").count() == 0
+        page.keyboard.press("Escape")
+        page.get_by_test_id("video-player-modal").wait_for(state="detached")
+        home = wait_until(lambda: (lambda h: h if not h["up_next"] else None)(api("GET", "/api/v1/watch/home")), 30, "the finished show to leave Up Next")
+        assert home["continue_watching"] == []
+        print("[ok] TV mode: opened on S2 E1, Play now went on to S2 E2, and the finished show left Up Next")
+    finally:
+        browser.close()
+
+
 if __name__ == "__main__":
     run_media_test(series, prepare, playback)
+    run_media_test(two_seasons, filed_seasons, keep_place)

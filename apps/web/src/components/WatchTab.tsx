@@ -5,6 +5,7 @@ import { ArtworkImage, ActionButton, Badge, Button, Dialog, EmptyState, Field, I
 import { AllTitles } from "../features/watch/AllTitles";
 import { MoviesView } from "../features/watch/movies/MoviesView";
 import { Row } from "../features/watch/shelves";
+import { episodeCard } from "../features/detail/VideoPages";
 import { openTitle } from "../lib/detailStore";
 import { useWatchHome } from "../lib/queries";
 import { resumeAtMs, resumeShare } from "../lib/resume";
@@ -63,9 +64,11 @@ export function WatchTab({ section, onPlayItem, onGoPending }: WatchTabProps) {
     return id ? prismClient.absoluteUrl(`/api/v1/artifacts/${id}`) : null;
   }
 
-  /** Under a card's title: a podcast episode's show, else the year (never the raw kind). */
-  const cardSubtitle = (item: MediaItemSummaryDto) =>
-    item.item_kind === "podcast_episode" ? item.author_or_artist?.trim() || "Podcast" : (item.year ?? undefined);
+  /** A card's title and what's under it: a podcast episode's show, else the year (never the raw kind). */
+  const cardText = (item: MediaItemSummaryDto) =>
+    item.item_kind === "episode"
+      ? episodeCard(item)
+      : { title: item.title, subtitle: item.item_kind === "podcast_episode" ? item.author_or_artist?.trim() || "Podcast" : (item.year ?? undefined) };
   const play = (item: MediaItemSummaryDto) =>
     onPlayItem({ id: item.id, title: item.title, startPositionMs: resumeAtMs(item) });
   const openSeries = openTitle;
@@ -73,8 +76,7 @@ export function WatchTab({ section, onPlayItem, onGoPending }: WatchTabProps) {
   const card = (item: MediaItemSummaryDto, where?: "rail") => (
     <PosterCard
       key={item.id}
-      title={item.title}
-      subtitle={cardSubtitle(item)}
+      {...cardText(item)}
       meta={item.rating_community ? `★ ${item.rating_community.toFixed(1)}` : undefined}
       art={posterUrl(item)}
       placeholderIcon={item.item_kind === "series" ? Tv : item.item_kind === "podcast_episode" ? Mic : Film}
@@ -190,6 +192,9 @@ export function WatchTab({ section, onPlayItem, onGoPending }: WatchTabProps) {
 
           {home && home.continue_watching.length > 0 && (
             <Row title="Continue watching" testid="watch-continue">{home.continue_watching.map((i) => card(i))}</Row>
+          )}
+          {home && home.up_next.length > 0 && (
+            <Row title="Up next" testid="watch-up-next">{home.up_next.map((i) => card(i))}</Row>
           )}
           {movies.length > 0 && <Row title="Movies">{movies.map((i) => card(i))}</Row>}
           {collectionsRail}
