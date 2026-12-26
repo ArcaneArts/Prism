@@ -5582,3 +5582,9 @@ by itself, with its own session. Import finds these uploads again after a restar
   the other, which a full disk had stopped.
 - Both apps build. Whether iOS and Android keep an upload alive in the background
   needs a phone.
+
+## Cycle 254: continue video podcasts in Watch
+
+A video podcast that was left partway showed under Continue in neither tab. Watch
+listed films and episodes only, Listen only audio. Watch now lists it, and
+`finished_test` checks that it leaves the row at its end.
