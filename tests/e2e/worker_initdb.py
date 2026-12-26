@@ -17,14 +17,14 @@ def interrupt(binary, args):
     destination = Path(args[args.index("-D") + 1])
     # Keep the partial files, as after power loss. Let initdb stop its own helpers.
     with subprocess.Popen([binary, "--no-clean", *args]) as child:
-        deadline = time.monotonic() + 20
+        deadline = time.monotonic() + 60
         try:
             while not (destination / "PG_VERSION").is_file():
                 assert child.poll() is None and time.monotonic() < deadline
                 time.sleep(0.002)
         finally:
             child.terminate()
-            status = child.wait(timeout=15)
+            status = child.wait(timeout=60)
     assert status != 0 and (destination / "PG_VERSION").is_file()
     assert not (destination / "global" / "pg_control").exists()
     print("interrupted before pg_control", file=sys.stderr)
@@ -53,7 +53,7 @@ def claim_port(binary, args):
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", port))
         listener.listen()
-        result = subprocess.run([binary, *args], timeout=10)
+        result = subprocess.run([binary, *args], timeout=60)
         assert result.returncode != 0
     sys.exit(result.returncode)
 
@@ -72,7 +72,7 @@ def port_race(root, pg, env, data, token, worker_id):
     for mode, count in (("always", 3), ("fatal", 1)):
         result = subprocess.run(
             [server.WORKER_BIN, "--bind", "127.0.0.1:0", "--data-dir", data],
-            env={**env, "TEST_PG_START": mode}, capture_output=True, timeout=30,
+            env={**env, "TEST_PG_START": mode}, capture_output=True, timeout=120,
         )
         assert result.returncode != 0 and b"private-value-must-stay-in-log" not in result.stderr
         actual = ports.read_text().splitlines()
@@ -127,7 +127,7 @@ def exercise(root):
     marker.write_bytes(b"keep")
     stopped = subprocess.run(
         [server.WORKER_BIN, "--bind", "127.0.0.1:0", "--data-dir", data],
-        env={**env, "PRISM_PG_BIN_DIR": str(tools)}, capture_output=True, timeout=45,
+        env={**env, "PRISM_PG_BIN_DIR": str(tools)}, capture_output=True, timeout=180,
     )
     assert stopped.returncode != 0 and b"interrupted before pg_control" in stopped.stderr, stopped.stderr[-500:]
     assert not (data / "pgdata").exists(), "interrupted initdb published a partial cluster"

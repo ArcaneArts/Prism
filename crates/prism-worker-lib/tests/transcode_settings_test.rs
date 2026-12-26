@@ -402,7 +402,7 @@ async fn player_and_cast_share_running_capacity_but_direct_play_is_free() {
     let waiting = fixture(&worker, &pipe).await;
     let pending = tokio::spawn(play(&worker, waiting, "h264").send());
     let manager = &worker.worker.state.transcoder;
-    let session = timeout(Duration::from_secs(5), async {
+    let session = timeout(Duration::from_secs(10), async {
         loop {
             if let Some((id, _)) = manager.active_sessions().await.first() {
                 break *id;

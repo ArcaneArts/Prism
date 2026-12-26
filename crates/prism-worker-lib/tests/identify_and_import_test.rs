@@ -331,7 +331,7 @@ async fn passive_identification_trickplay_and_import_all_flow() {
 
     // Wait for background ScanSource + ProbeObject + TMDB Identification + Trickplay jobs!
     let mut watch_home: WatchHomeResponse;
-    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(15);
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(90);
     loop {
         watch_home = http
             .get(format!("{base}/api/v1/watch/home"))

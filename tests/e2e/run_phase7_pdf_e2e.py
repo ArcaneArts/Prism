@@ -48,7 +48,7 @@ def expect_previews(page, dialog):
         const ctx = canvas.getContext('2d');
         const data = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
         return data.some((value, i) => i % 4 === 0 && value < 200 && data[i+3] === 255);
-    })""", arg=dialog.element_handle(), timeout=5000)
+    })""", arg=dialog.element_handle(), timeout=30_000)
 
 
 def navigation(ctx, _item):
@@ -61,7 +61,7 @@ def navigation(ctx, _item):
         expect(layer).to_contain_text(f"{TITLE} - Page 1")
         trigger = page.get_by_role("button", name="Go to page or section")
         dialog = page.get_by_test_id("pdf-contents")
-        trigger.press("Enter", timeout=5000)
+        trigger.press("Enter", timeout=30_000)
         expect(dialog).to_be_visible()
         section = lambda title: dialog.get_by_role("button", name=title, exact=True)
         expect(section("Harbor")).to_be_visible()
@@ -73,7 +73,7 @@ def navigation(ctx, _item):
         expect(trigger).to_be_focused()
         expect(layer).to_contain_text(f"{TITLE} - Page 2")
         pane = page.get_by_test_id("pdf-canvas-container").locator("..")
-        page.wait_for_function("el => el.scrollTop > 300", arg=pane.element_handle(), timeout=4000)
+        page.wait_for_function("el => el.scrollTop > 300", arg=pane.element_handle(), timeout=30_000)
         trigger.click()
         section("Harbor").click()
         expect(layer).to_contain_text(f"{TITLE} - Page 7")
@@ -128,7 +128,7 @@ def page_sizing(ctx, item):
                 const dx = width - sheet.offsetWidth, dy = height - sheet.offsetHeight;
                 return sheet.children.length === count && viewport.scrollWidth <= viewport.clientWidth &&
                     dx >= 0 && (mode === 'width' ? dx <= count : dy >= 0 && Math.min(dx,dy) <= count);
-            }""", arg={"sheet": sheet.element_handle(), "mode": mode, "count": count}, timeout=5000)
+            }""", arg={"sheet": sheet.element_handle(), "mode": mode, "count": count}, timeout=30_000)
 
         fits("width")
         for width in (320, 390, 820, 1280, 1920):
@@ -223,10 +223,11 @@ def offline_pdf(ctx, item):
         assert offset == 320
         page.wait_for_function("""() => JSON.parse(localStorage.getItem('prism_progress_queue_v1') || '[]')
             .some(q => q.req.ebook_locator?.page_number === 2 && q.req.ebook_locator.scroll_pct > 0.30 && q.req.ebook_locator.scroll_pct < 0.40)""",
-            timeout=4000)
+            timeout=30_000)
         first.set_offline(False)
+        # Reconnecting has to sync them. An open book also retries by itself every 30 s.
         wait_until(lambda: page.wait_for_timeout(30) or len(api("GET", path + "/annotations")["annotations"]) == 2,
-                   8, "both annotations", interval_s=0)
+                   10, "both annotations", interval_s=0, exact=True)
         saved = api("GET", path + "/annotations")["annotations"]
         assert {a["kind"] for a in saved} == {"bookmark", "highlight"}
         assert all(a["locator"]["page_number"] == 2 for a in saved)
@@ -243,7 +244,7 @@ def offline_pdf(ctx, item):
         card.click()
         reading_page(other, 2)
         other_pane = other.get_by_test_id("pdf-canvas-container").locator("..")
-        other.wait_for_function("el => Math.abs(el.scrollTop - 320) <= 2", arg=other_pane.element_handle(), timeout=4000)
+        other.wait_for_function("el => Math.abs(el.scrollTop - 320) <= 2", arg=other_pane.element_handle(), timeout=30_000)
         expect(other.get_by_test_id("pdf-bookmark-btn")).to_have_attribute("data-bookmarked", "true")
         # Zoom and temporary changes to the available space must not overwrite the saved spot.
         other.get_by_role("button", name="Zoom in", exact=True).click()
@@ -252,11 +253,11 @@ def offline_pdf(ctx, item):
             other.wait_for_function("""({el, height, offset}) => {
                 const zoomed = el.firstElementChild.offsetHeight;
                 return zoomed > height && Math.abs(el.scrollTop - offset * zoomed / height) <= 2;
-            }""", arg={"el": other_pane.element_handle(), "height": height, "offset": offset}, timeout=4000)
+            }""", arg={"el": other_pane.element_handle(), "height": height, "offset": offset}, timeout=30_000)
 
         check_zoomed_position()
         other.set_viewport_size({"width": 1080, "height": 1500})
-        other.wait_for_function("el => el.scrollTop === 0", arg=other_pane.element_handle(), timeout=4000)
+        other.wait_for_function("el => el.scrollTop === 0", arg=other_pane.element_handle(), timeout=30_000)
         other.set_viewport_size({"width": 1080, "height": 540})
         check_zoomed_position()
         other.get_by_test_id("pdf-annotations-btn").click()
@@ -265,14 +266,14 @@ def offline_pdf(ctx, item):
         jump = other.locator('[data-kind="highlight"]').get_by_test_id("annotation-jump")
         jump.press("Enter")
         mark = other.get_by_test_id(f"pdf-highlight-{highlight['id']}").locator(":scope > div").first
-        expect(mark).to_be_in_viewport(timeout=2000)
+        expect(mark).to_be_in_viewport(timeout=30_000)
         other.get_by_test_id("annotations-close").click()
         # A second offline edit on the first browser must not rewind a later page turn.
         first.set_offline(True)
         pane.evaluate("el => { el.scrollTop = 110; }")
         page.wait_for_function("""() => JSON.parse(localStorage.getItem('prism_progress_queue_v1') || '[]')
             .some(q => q.req.ebook_locator?.page_number === 2 && q.req.ebook_locator.scroll_pct < 0.30)""",
-            timeout=4000)
+            timeout=30_000)
         with other.expect_response(lambda r: r.url.endswith(f"/progress/{item}")
                                    and r.request.post_data_json["ebook_locator"]["page_number"] == 3):
             other.get_by_test_id("pdf-next-btn").click()
@@ -359,7 +360,8 @@ def interrupted_storage(ctx, raw):
             assert opening.value.json()["delivery"] == "s3_direct"
             wait_until(lambda: page.wait_for_timeout(30) or failed, 6, "failed storage range", interval_s=0)
             alert = modal.get_by_role("alert")
-            expect(alert).to_be_visible(timeout=5000)
+            # The reader gives up on silent storage after 10 s. These failures must show before that.
+            expect(alert).to_be_visible(timeout=9_000)
             assert "http" not in alert.inner_text() and "token" not in alert.inner_text()
             if title == "Soundings":
                 capture(page, modal, "pdf-storage-retry")
@@ -370,7 +372,7 @@ def interrupted_storage(ctx, raw):
             expect(alert).to_have_count(0)
             truncate = True
             page.get_by_test_id("pdf-next-btn").click()
-            expect(alert).to_be_visible(timeout=6000)
+            expect(alert).to_be_visible(timeout=9_000)
             assert len(interrupted) == 1
             with page.expect_response("**/api/v1/playback/session") as reopened:
                 alert.get_by_role("button", name="Retry").click()
@@ -433,8 +435,8 @@ def interrupted_storage(ctx, raw):
             page.route(route_pattern, lambda route: pending.append(route))
             page.get_by_test_id(f"book-card-{title}").last.click()
             wait_until(lambda: page.wait_for_timeout(20) or pending, 6, "stalled read", interval_s=0)
-            with page.expect_event("requestfailed", predicate=lambda req: req == pending[0].request, timeout=15000):
-                expect(alert).to_be_visible(timeout=15000)
+            with page.expect_event("requestfailed", predicate=lambda req: req == pending[0].request, timeout=40_000):
+                expect(alert).to_be_visible(timeout=40_000)
             assert len(pending) == 1
             pending[0].abort()
             page.unroute(route_pattern)

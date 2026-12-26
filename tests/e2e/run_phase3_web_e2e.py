@@ -46,7 +46,7 @@ from run_phase2_web_e2e import (  # noqa: E402
     pick_free_port,
     sigv4_put_bucket_and_cors,
     snapshot_tree,
-    start_minio,
+    start_minio, stop_minio,
     plain_start,
 )
 
@@ -534,7 +534,7 @@ def main():
         log_fh = open(worker_log, "wb")
         worker_proc = subprocess.Popen([str(worker_bin), "--data-dir", str(data_dir)], env=env, stdout=log_fh, stderr=subprocess.STDOUT)
         base_url = f"http://127.0.0.1:{worker_port}"
-        for _ in range(80):
+        for _ in range(720):
             try:
                 with urllib.request.urlopen(f"{base_url}/api/v1/info", timeout=2) as r:
                     if r.status == 200:
@@ -1902,7 +1902,7 @@ def main():
             print("[debug] worker log tail:\n" + tail)
         mock_srv.shutdown()
         if minio_id:
-            subprocess.run(["docker", "rm", "-f", "-v", minio_id], check=True, stdout=subprocess.DEVNULL)
+            stop_minio(minio_id)
         shutil.rmtree(tmp_dir, ignore_errors=True)
         print("[cleanup] Phase 3 E2E worker, MinIO, and temp fixtures cleaned up")
 

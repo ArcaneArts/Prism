@@ -44,7 +44,7 @@ def watch(ctx, item_id, missing):
     page.get_by_test_id("detail-play-btn").click()
     video = page.get_by_test_id(VIDEO)
     video.wait_for(state="attached")
-    page.wait_for_function("window.starts.length > 0", timeout=10_000)
+    page.wait_for_function("window.starts.length > 0", timeout=60_000)
     first = sessions[0].json()
     assert first["delivery"] == ("s3_direct" if ctx["s3_host"] else "worker_stream")
     assert sessions[0].request.post_data_json["item_id"] == item_id
@@ -55,12 +55,12 @@ def watch(ctx, item_id, missing):
         assert (initial[0] == 0) == (missing == "picture"), initial
         if ctx["s3_host"]:
             convert = page.get_by_role("button", name="Play through worker")
-            convert.wait_for(timeout=5000)
+            convert.wait_for(timeout=30_000)
             assert video.evaluate("video => video.paused") and len(sessions) == 1
             paused_at = video.evaluate("video => video.currentTime")
             convert.press("Enter")
         page.wait_for_function("""limit => window.starts.length > 1 || document.querySelector('video').currentTime > limit""",
-                               arg=10 if ctx["s3_host"] else 2, timeout=10_000)
+                               arg=10 if ctx["s3_host"] else 2, timeout=60_000)
         if len(sessions) != 2:
             state = video.evaluate("video => [video.currentTime, video.videoWidth, video.webkitAudioDecodedByteCount, video.error?.code]")
             raise AssertionError(f"missing {missing}: {len(sessions)} opens, time/width/audio bytes/error = {state}")
@@ -76,7 +76,7 @@ def watch(ctx, item_id, missing):
     else:
         reason = first["decision_reason"]
     page.wait_for_function("([video, start]) => video.videoWidth === 320 && !video.paused && video.currentTime > start + .6",
-                           arg=[video.element_handle(), start_ms / 1000], timeout=10_000)
+                           arg=[video.element_handle(), start_ms / 1000], timeout=60_000)
     assert video.evaluate("video => video.playbackRate") == (1.25 if ctx["s3_host"] else 1)
     pixel = video.evaluate("""video => {
         const draw = document.createElement('canvas').getContext('2d');
@@ -104,7 +104,7 @@ def run(missing, *, remote=False, webkit=False):
         watch(ctx, item_id, missing)
 
     if remote:
-        run_remote(exercise, fixture=fixture)
+        run_remote(exercise, fixture=fixture, link_ttl=None)
     else:
         run_media_test(fixture, prepare, exercise, webkit=webkit)
 

@@ -48,7 +48,7 @@ def interrupt(ctx, item_id):
     assert b"#EXT-X-ENDLIST" not in viewer("GET", job["stream_url"], raw=True)[2]
     (directory / "seg_00000.m4s").unlink()
     retry = page.get_by_role("button", name="Retry playback")
-    retry.wait_for(timeout=25_000)
+    retry.wait_for(timeout=60_000)
     wait_until(lambda: not directory.exists(), 3, "failed job cleanup")
     alert = page.get_by_role("alert").inner_text()
     dashboard = "/api/v1/admin/dashboard/now-playing"
@@ -87,7 +87,7 @@ def interrupt(ctx, item_id):
     rows = api("GET", dashboard)
     assert len(rows) == 1 and rows[0]["transcode_session_id"] == replacement.value.json()["session_id"]
     assert rows[0]["state"] != "failed" and not rows[0].get("transcode_failure")
-    expect(row).not_to_contain_text("Failed", timeout=8000)
+    expect(row).not_to_contain_text("Failed", timeout=30_000)
     close_player(page, sessions, stopped, 2)
     api("PUT", permissions, {"permissions": []})
     for path in (job["stream_url"], job["native_hls_url"]):

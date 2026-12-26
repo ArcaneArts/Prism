@@ -167,7 +167,7 @@ async fn relay_one_to_one_linkage_gate_forwarding_and_revocation() {
         .expect("worker issues relay linkage key when relay enabled");
 
     // Wait for worker to connect outbound to relay and sync linkage keys
-    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(8);
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(60);
     loop {
         let health: serde_json::Value = http
             .get(format!("{relay_base}/_relay/health"))
@@ -253,14 +253,27 @@ async fn relay_one_to_one_linkage_gate_forwarding_and_revocation() {
         .error_for_status()
         .unwrap();
 
-    tokio::time::sleep(std::time::Duration::from_millis(800)).await;
-    let after_revoke = http
-        .get(format!("{relay_base}/api/v1/auth/me"))
-        .header("X-Prism-Relay-Token", relay_tok)
-        .bearer_auth(&mobile_auth.access_token)
-        .send()
-        .await
-        .unwrap();
+    // The worker refuses the device at once. The relay follows at its next sync.
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(15);
+    let after_revoke = loop {
+        let response = http
+            .get(format!("{relay_base}/api/v1/auth/me"))
+            .header("X-Prism-Relay-Token", relay_tok)
+            .bearer_auth(&mobile_auth.access_token)
+            .send()
+            .await
+            .unwrap();
+        assert!(
+            !response.status().is_success(),
+            "a signed-out device was served"
+        );
+        if response.status() == reqwest::StatusCode::FORBIDDEN
+            || tokio::time::Instant::now() >= deadline
+        {
+            break response;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    };
     assert_eq!(after_revoke.status(), reqwest::StatusCode::FORBIDDEN);
     assert_eq!(after_revoke.headers()["x-prism-relay-auth"], "required");
 

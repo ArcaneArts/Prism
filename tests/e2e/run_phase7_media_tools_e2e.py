@@ -83,10 +83,10 @@ def exercise(root, media, mode):
                 return next((line for line in (root / "worker.log").read_bytes().splitlines()
                              if b"Cannot start ffprobe" in line), None)
 
-            warning = wait_until(probe_failure, 15, "missing probe diagnostic")
+            warning = wait_until(probe_failure, 60, "missing probe diagnostic")
             assert b"PRISM_MEDIA_TOOLS_DIR" in warning
             assert bytes(root) not in warning and api.token.encode() not in warning
-            wait_until(lambda: api("GET", "/api/v1/watch/home")["recent_movies"], 15, "named movie")
+            wait_until(lambda: api("GET", "/api/v1/watch/home")["recent_movies"], 60, "named movie")
             install(tools)
             api("POST", f"/api/v1/admin/libraries/{library['id']}/reidentify")
             print("[ok] Missing configured probe produced a redacted warning. Retrying identification")
@@ -100,7 +100,7 @@ def exercise(root, media, mode):
                         assert file["video_codec"] == "h264" and file["audio_codec"] == "aac"
                         return film["id"]
 
-        item = wait_until(indexed, 35, "stream probe and seek previews")
+        item = wait_until(indexed, 120, "stream probe and seek previews")
         assert "software" in api("GET", "/api/v1/admin/system/hwaccel")["backends"]
         request = remux_request(item, 0)
         job = api("POST", "/api/v1/playback/session", request)

@@ -274,7 +274,7 @@ impl Harness {
 /// the first one rather than directly by the barrier. Ignore unrelated locks.
 pub async fn wait_for_blocked_writers(pool: &sqlx::PgPool, blocker: i32, count: i64) {
     let mut waiting = 0;
-    tokio::time::timeout(Duration::from_secs(10), async {
+    tokio::time::timeout(Duration::from_secs(60), async {
         loop {
             waiting = sqlx::query_scalar(
                 "WITH RECURSIVE activity AS MATERIALIZED (

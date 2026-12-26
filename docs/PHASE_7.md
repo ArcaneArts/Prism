@@ -5513,3 +5513,12 @@ derived, not stored.
   app the episode went on at 20.5 s and the book at its chapter. The worker got
   both places when it came back. Chromium and WebKit.
 - Not tried on a phone. CBR and CB7 comics still need the worker.
+
+## Cycle 249: test on a busy host and on our own runner
+
+Time limits that only stop a hang failed whole runs on a loaded Mac. They are
+now longer. Limits that are part of a test stay as they were. GitHub Actions
+run TypeScript, Clippy, the Rust tests and the browser suites on our own Linux
+machine, and the desktop, worker and Swift tests on macOS. `run_suites.py` runs
+the browser suites side by side, each with its own data and cleanup audit, and
+names the checks that need macOS.

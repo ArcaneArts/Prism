@@ -17,7 +17,7 @@ def library(media):
 
 
 def prepare(api):
-    songs = [wait_until(lambda: listen_item(api, "track", title), 30, title)["id"] for title in SONGS]
+    songs = [wait_until(lambda: listen_item(api, "track", title), 120, title)["id"] for title in SONGS]
     playlist = api("POST", "/api/v1/playlists", {"name": "On the bus", "kind": "manual"})["playlist"]["id"]
     api("POST", f"/api/v1/playlists/{playlist}/items", {"item_ids": songs})
     api("POST", "/api/v1/me/profiles", {

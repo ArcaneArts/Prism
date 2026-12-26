@@ -132,7 +132,7 @@ async fn playback_decision_hls_remux_transcode_and_direct_encrypted_s3() {
         .unwrap();
 
     let mut pending: Vec<PendingObjectDto>;
-    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(60);
     loop {
         pending = http
             .get(format!("{base}/api/v1/pending"))

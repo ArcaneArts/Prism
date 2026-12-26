@@ -3,41 +3,54 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 source tests/e2e/acceptance_fixtures.sh
 
+# A new PostgreSQL child briefly shows its parent's command line, so one sample can hold an extra process.
+expect_processes() {
+  local expected actual
+  expected="$(printf '%s\n' "$@" | sort -n)"
+  for _ in {1..100}; do
+    actual="$(fixture_processes | sort -n)" || true
+    if [[ "$actual" == "$expected" ]]; then return; fi
+    sleep 0.1
+  done
+  echo "Expected processes $expected, found $actual" >&2
+  return 1
+}
+
 pnpm --filter @prism/web build
 build_acceptance_worker
 RUST_LOG=info ./target/debug/prism-worker --bind 127.0.0.1:0 --data-dir "$TEST_DATA_DIR/worker" >"$TEST_DATA_DIR/worker.log" 2>&1 &
 worker=$!
-for _ in {1..150}; do
+for _ in {1..1200}; do
   if grep -q 'prism-worker listening' "$TEST_DATA_DIR/worker.log"; then break; fi
   sleep 0.1
 done
 postgres="$(head -1 "$TEST_DATA_DIR/worker/pgdata/postmaster.pid")"
-expected="$(printf '%s\n' "$worker" "$postgres" | sort -n)"
-[[ "$(fixture_processes | sort -n)" == "$expected" ]]
+expect_processes "$worker" "$postgres"
 binary="$PWD/target/debug/prism-worker"
 mkfifo "$TEST_DATA_DIR/control"
 (cd "$TEST_DATA_DIR" && exec "$binary" --prism-supervise-hls < control) &
 helper=$!
 exec 3>"$TEST_DATA_DIR/control"
-for _ in {1..50}; do
+for _ in {1..300}; do
   if fixture_processes | grep -qx "$helper"; then break; fi
   sleep 0.1
 done
-[[ "$(fixture_processes | sort -n)" == "$(printf '%s\n' "$worker" "$postgres" "$helper" | sort -n)" ]]
+expect_processes "$worker" "$postgres" "$helper"
 exec 3>&-
 result=0
 wait "$helper" || result=$?
-[[ "$result" == 1 && "$(fixture_processes | sort -n)" == "$expected" ]]
+[[ "$result" == 1 ]]
+expect_processes "$worker" "$postgres"
 (cd "$TEST_DATA_DIR" && exec ffmpeg -v error -nostdin -re -f lavfi -i sine -t 600 -f null -) &
 encoder=$!
-for _ in {1..50}; do
+for _ in {1..300}; do
   if fixture_processes | grep -qx "$encoder"; then break; fi
   sleep 0.1
 done
-[[ "$(fixture_processes | sort -n)" == "$(printf '%s\n' "$worker" "$postgres" "$encoder" | sort -n)" ]]
+expect_processes "$worker" "$postgres" "$encoder"
 kill -TERM "$encoder"
 wait "$encoder" || true
-[[ "$(fixture_processes | sort -n)" == "$expected" ]]
+expect_processes "$worker" "$postgres"
 python3 - "$TEST_DATA_DIR/worker.log" <<'PY'
 import pathlib, re, subprocess, sys, time, urllib.error, urllib.request
 
@@ -49,7 +62,7 @@ with subprocess.Popen(["pnpm", "--filter", "@prism/web", "build"], stdout=subpro
     failures = 0
     while build.poll() is None:
         try:
-            with urllib.request.urlopen(url, timeout=5) as response:
+            with urllib.request.urlopen(url, timeout=60) as response:
                 failures += response.read() != expected
         except urllib.error.HTTPError:
             failures += 1
@@ -94,7 +107,7 @@ RUN
   label="$(cat "$TEST_DATA_DIR/child-label")"
   left="$(docker ps -aq --filter "label=$label" && docker volume ls -q --filter "label=$label")"
   [[ -z "$left" ]]
-  [[ "$(fixture_processes | sort -n)" == "$expected" ]]
+  expect_processes "$worker" "$postgres"
   curl -fsS "http://127.0.0.1:$MINIO_PORT/minio/health/ready" >/dev/null
   docker volume inspect "$volume" >/dev/null
   docker network inspect "$network" >/dev/null

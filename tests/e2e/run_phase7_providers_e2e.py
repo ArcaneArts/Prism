@@ -130,13 +130,13 @@ def change_settings(ctx, key, token, calls, held, release):
     with ThreadPoolExecutor(max_workers=1) as executor:
         first = executor.submit(api, "GET", SEARCH + "Held", token=member)
         try:
-            assert held.wait(5)
+            assert held.wait(60)
             store(token)
             assert api("GET", SEARCH + "New", token=member)[0]["title"] == "New"
             assert ("Held", "key") in calls and ("New", "token") in calls
         finally:
             release.set()
-        assert first.result(timeout=8)[0]["title"] == "Held"
+        assert first.result(timeout=60)[0]["title"] == "Held"
     browser.close()
     print("[ok] A new member search used the replacement bearer token while a key-based request was still open")
 

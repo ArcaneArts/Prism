@@ -38,7 +38,7 @@ def desktop(root):
         def command(request, expected):
             if request:
                 print(request, file=process.stdin, flush=True)
-            reply = events.get(timeout=40)
+            reply = events.get(timeout=180)
             event, _, value = reply.partition(" ")
             assert event == expected, (event, expected)
             return value
@@ -51,11 +51,11 @@ def desktop(root):
                 print("quit", file=process.stdin, flush=True)
                 process.stdin.close()
                 try:
-                    process.wait(timeout=20)
+                    process.wait(timeout=60)
                 except subprocess.TimeoutExpired:
                     process.terminate()
                     try:
-                        process.wait(timeout=15)
+                        process.wait(timeout=30)
                     except subprocess.TimeoutExpired:
                         process.kill()
                         process.wait()
@@ -99,7 +99,7 @@ def exercise(root):
         request = urllib.request.Request(f"{url}/api/v1/stream/{first['media_file_id']}", headers={
             "Authorization": f"Bearer {api.token}", "Range": "bytes=32768-",
         })
-        with urllib.request.urlopen(request, timeout=20) as stream:
+        with urllib.request.urlopen(request, timeout=60) as stream:
             assert stream.status == 206
             prefix = stream.read(65536)
             assert prefix == original[32768:98304]

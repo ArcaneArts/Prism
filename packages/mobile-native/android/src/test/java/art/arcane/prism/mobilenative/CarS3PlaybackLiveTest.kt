@@ -29,8 +29,8 @@ class CarS3PlaybackLiveTest {
         val connection = URL(url).openConnection() as HttpURLConnection
         try {
             connection.useCaches = false
-            connection.connectTimeout = 5_000
-            connection.readTimeout = 15_000
+            connection.connectTimeout = 30_000
+            connection.readTimeout = 60_000
             connection.setRequestProperty("Range", "bytes=$start-${start + 63}")
             assertEquals(status, connection.responseCode)
             return connection.contentType to if (status == 206) connection.inputStream.use { it.readBytes() } else byteArrayOf()
@@ -74,7 +74,7 @@ class CarS3PlaybackLiveTest {
     }
 
     private fun readyAt(engine: Player, position: Long) {
-        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(15)
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(60)
         while (engine.playbackState != Player.STATE_READY || engine.currentPosition != position) {
             engine.playerError?.let { throw it }
             check(System.nanoTime() < deadline) { "Expected $position ms, got ${engine.currentPosition} ms" }

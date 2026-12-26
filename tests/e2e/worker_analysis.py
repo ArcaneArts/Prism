@@ -40,7 +40,7 @@ path = Path(sys.argv[-1])
 if path.is_relative_to({str(scratch)!r}):
     with path.open("rb"):
         Path({str(held)!r}).write_text(str(path))
-        until = time.monotonic() + 30
+        until = time.monotonic() + 120
         while os.getppid() == parent and time.monotonic() < until:
             time.sleep(0.02)
     sys.exit(1)
@@ -60,12 +60,12 @@ os.execv(binary, [binary, *sys.argv[1:]])
             import_files(page, [original])
             browser.close()
             assert not ctx["page_errors"], ctx["page_errors"]
-        copy = wait_until(lambda: held.exists() and held.read_text(), 15, "probe to open decrypted film")
+        copy = wait_until(lambda: held.exists() and held.read_text(), 60, "probe to open decrypted film")
         copy = Path(copy)
         assert copy.read_bytes() == source and copy.stat().st_mode & 0o077 == 0
         assert scratch.stat().st_mode & 0o077 == 0
         worker.kill()
-        assert worker.wait(timeout=10) == -signal.SIGKILL
+        assert worker.wait(timeout=60) == -signal.SIGKILL
     finally:
         stop_worker(worker, log)
 

@@ -41,8 +41,8 @@ class CarPlaybackLiveTest {
         try {
             connection.instanceFollowRedirects = false
             connection.useCaches = false
-            connection.connectTimeout = 5_000
-            connection.readTimeout = 10_000
+            connection.connectTimeout = 30_000
+            connection.readTimeout = 60_000
             val code = connection.responseCode
             assertTrue("HTTP $code", code in expected)
             return if (code == 200) connection.inputStream.use { it.readBytes() } else byteArrayOf()
@@ -77,7 +77,7 @@ class CarPlaybackLiveTest {
             CarNode(id, id, null, null, false, true, id, "track", duration, 7_000),
         )
         fun await(expected: String, done: () -> Boolean) {
-            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(15)
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(60)
             while (!done()) {
                 shadowOf(Looper.getMainLooper()).idleFor(20, TimeUnit.MILLISECONDS)
                 if (!done()) player.playerError?.let { throw it }
@@ -87,7 +87,7 @@ class CarPlaybackLiveTest {
         }
         fun ready() = await("Media3 readiness") { player.playbackState == Player.STATE_READY }
         fun current() = URL(engine.currentMediaItem!!.localConfiguration!!.uri.toString())
-        fun drain() = io.submit {}.get(15, TimeUnit.SECONDS)
+        fun drain() = io.submit {}.get(60, TimeUnit.SECONDS)
         try {
             player.setMediaItems(listOf(item(track, 24_000), item(direct, 12_000)), 0, 8_000)
             player.prepare()
@@ -163,7 +163,7 @@ class CarPlaybackLiveTest {
         } finally {
             player.release()
             io.shutdown()
-            assertTrue(io.awaitTermination(20, TimeUnit.SECONDS))
+            assertTrue(io.awaitTermination(60, TimeUnit.SECONDS))
             loopback.stop()
         }
     }

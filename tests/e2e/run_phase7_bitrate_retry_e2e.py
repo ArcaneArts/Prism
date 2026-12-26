@@ -47,7 +47,7 @@ def finished(api, job):
         assert status == 200, status
         return body.decode().splitlines() if b"#EXT-X-ENDLIST" in body else None
 
-    return wait_until(manifest, 15, "finished HLS")
+    return wait_until(manifest, 120, "finished HLS")
 
 
 def segments(lines):
@@ -125,7 +125,7 @@ def repeated_copy(page, video):
     track = page.get_by_role("combobox", name="Audio track", exact=True)
     track.select_option("2")
     retry = page.get_by_role("button", name="Retry playback")
-    retry.wait_for(timeout=12_000)
+    retry.wait_for(timeout=30_000)
     assert str(LIMIT) in page.get_by_role("alert").inner_text()
     assert [body.get("retry_capped_video", False) for body in requests] == [False, True]
     with page.expect_response("**" + SESSION) as manual:
@@ -175,7 +175,7 @@ def watch(ctx, item_id):
         repeated_copy(page, video)
     sessions, stopped = observe_jobs(page)
     with page.expect_response(lambda response: response.url.endswith(SESSION) and
-                              response.request.post_data_json.get("retry_capped_video"), timeout=15_000) as retry:
+                              response.request.post_data_json.get("retry_capped_video"), timeout=60_000) as retry:
         page.get_by_role("combobox", name="Audio track", exact=True).select_option("2")
     assert len(sessions) == 2 and "remux" in sessions[0].json()["decision_reason"]
     request = retry.value.request.post_data_json
@@ -195,7 +195,7 @@ def watch(ctx, item_id):
     video.evaluate("video => video.play()")
     hear(video, 880)
     page.wait_for_function("video => video.currentTime > 16 && video.videoWidth > 0 && !video.error",
-                           arg=video.element_handle(), timeout=12_000)
+                           arg=video.element_handle(), timeout=60_000)
     tone = hear(video, 880)
     close_player(page, sessions, stopped, 2)
     print(f"[ok] played past the burst at 1.25x with {tone} Hz and no extra session")
@@ -204,4 +204,4 @@ def watch(ctx, item_id):
 
 if __name__ == "__main__":
     run_movie_test(variable_movie, watch)
-    run_remote(watch, fixture=variable_movie)
+    run_remote(watch, fixture=variable_movie, link_ttl=None)

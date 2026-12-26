@@ -48,7 +48,7 @@ def import_folder(ctx, library):
         assert chooser.value.element.evaluate("input => input.webkitdirectory")
         chooser.value.set_files(folder)
         expect(section.locator('[data-testid^="import-row-"]')).to_have_count(len(files))
-        expect(section.get_by_text("Identifying…")).to_have_count(0, timeout=10000)
+        expect(section.get_by_text("Identifying…")).to_have_count(0, timeout=60_000)
         assert sorted(probes) == sorted(files) and not uploads and not puts, probes
         capture(page, section.locator(":scope > div").first, "folder-actions")
         capture(page, section, "folder-review")
@@ -67,7 +67,7 @@ def import_folder(ctx, library):
                 row.get_by_label("Upload anyway").check()
         expect(section.get_by_test_id("start-import-upload-btn")).to_have_accessible_name("Upload 5 files")
         section.get_by_test_id("start-import-upload-btn").tap()
-        expect(section.locator('[data-testid^="import-done-"]')).to_have_count(len(files), timeout=30000)
+        expect(section.locator('[data-testid^="import-done-"]')).to_have_count(len(files), timeout=120_000)
         assert sorted(uploads) == sorted(files)
         assert len(puts) == len(set(puts)) == len(files)
         print("[ok] Folder reviewed before transfer, all five paths preserved in direct encrypted uploads")
@@ -84,7 +84,7 @@ def import_folder(ctx, library):
                 result[path] = (file["id"], item["id"], item["item_kind"])
         return result if result.keys() == files.keys() else None
 
-    items = wait_until(indexed, 20, "all encrypted paths")
+    items = wait_until(indexed, 120, "all encrypted paths")
     for name, original in files.items():
         status, _, data = api("GET", f"/api/v1/stream/{items[name][0]}", raw=True)
         assert status == 200 and data == original == (root / name).read_bytes(), name
@@ -148,8 +148,8 @@ def drag_and_drop(ctx, _movie):
         drop_files(page, section, [folder, direct])
         expect(section.get_by_role("alert")).to_have_count(0)
         rows = section.locator('[data-testid^="import-row-"]')
-        expect(rows).to_have_count(104, timeout=10000)
-        expect(section.get_by_text("Identifying…")).to_have_count(0, timeout=20000)
+        expect(rows).to_have_count(104, timeout=60_000)
+        expect(section.get_by_text("Identifying…")).to_have_count(0, timeout=120_000)
         expected = [p.relative_to(root).as_posix() for p in [direct, *folder.rglob("*.srt")] if not p.name.startswith(".")]
         assert sorted(probes) == sorted(expected)
         assert not list((root / "Inbox").rglob("*.srt"))
@@ -161,7 +161,7 @@ def drag_and_drop(ctx, _movie):
         send = section.get_by_test_id("start-import-upload-btn")
         expect(send).to_have_accessible_name("Upload 2 files")
         send.click()
-        expect(section.get_by_test_id("import-done-Intro.srt")).to_have_count(2, timeout=10000)
+        expect(section.get_by_test_id("import-done-Intro.srt")).to_have_count(2, timeout=60_000)
         uploaded = {f.relative_to(root / "Inbox"): f.read_bytes() for f in (root / "Inbox").rglob("*.srt")}
         assert uploaded == {f.relative_to(root): f.read_bytes() for f in [direct, nested]}
         print("[ok] Dropped a file and a folder with 103 visible files. Only the two approved paths reached disk")

@@ -118,7 +118,7 @@ def through_relay(ctx, files):
 
         page.on("request", observe)
         page.route(receiver.base + UPLOADS + "/**", interrupt)
-        with page.expect_response(receiver.base + UPLOADS + "/targets", timeout=12000) as targets:
+        with page.expect_response(receiver.base + UPLOADS + "/targets", timeout=30_000) as targets:
             import_files(page, files)
         assert targets.value.ok and stored_file_keys(page) == 0
         trace = page.evaluate("window.finishImportTrace()")
@@ -184,7 +184,7 @@ def classified(api, library, files):
         assert api("GET", f"/api/v1/items/{item}")["summary"]["identification_state"] == "uncategorized"
         return item
 
-    pending = wait_until(ready, 20, "tagged podcast and TV episode awaiting review")
+    pending = wait_until(ready, 120, "tagged podcast and TV episode awaiting review")
     api("POST", f"/api/v1/items/{pending}/identify", {
         "provider": "manual", "external_id": "sherlock-holmes-1954", "item_kind": "episode",
         "title": "Sherlock Holmes", "year": 1954, "season_number": 1, "episode_number": 1,
@@ -199,7 +199,7 @@ def play_podcasts(ctx):
     sessions = []
     page.on("response", lambda res: sessions.append(res) if res.url.endswith("/playback/session") else None)
     section = page.get_by_test_id("watch-video-podcasts-section")
-    section.get_by_text("Storage Engines", exact=True).first.wait_for(timeout=8000)
+    section.get_by_text("Storage Engines", exact=True).first.wait_for(timeout=30_000)
     section.locator('[data-testid$="-play"]').first.click()
     video = page.get_by_test_id(VIDEO)
     if ctx["s3_host"]:
@@ -207,12 +207,12 @@ def play_podcasts(ctx):
         page.wait_for_function("""() => {
             const video = document.querySelector('[data-testid=prism-video-element]');
             return video?.error || video?.currentTime > 0.2;
-        }""", timeout=10000)
+        }""", timeout=60_000)
         assert len(sessions) == 1 and sessions[0].json()["delivery"] == "s3_direct"
         if video.evaluate("v => !!v.error"):
-            page.get_by_role("button", name="Play through worker").click(timeout=5000)
+            page.get_by_role("button", name="Play through worker").click(timeout=30_000)
     page.wait_for_function("v => v.videoWidth === 320 && v.currentTime > 0.2 && !v.error",
-                           arg=video.element_handle(), timeout=10000)
+                           arg=video.element_handle(), timeout=60_000)
     assert video.evaluate("v => v.getVideoPlaybackQuality().totalVideoFrames > 0 && v.webkitAudioDecodedByteCount > 0")
     assert 1 <= len(sessions) <= 2
     if len(sessions) == 2:
@@ -220,12 +220,12 @@ def play_podcasts(ctx):
         assert job["delivery"] == "worker_hls" and job["media_file_id"] == sessions[0].json()["media_file_id"]
     print("[ok] Watch delivery", [r.json()["delivery"] for r in sessions])
     page.get_by_test_id("close-player-btn").click()
-    page.get_by_test_id("video-player-modal").wait_for(state="detached", timeout=8000)
+    page.get_by_test_id("video-player-modal").wait_for(state="detached", timeout=30_000)
     go(page, "listen", "music")
     page.get_by_test_id("browse-tile-podcasts").click()
-    page.get_by_test_id("play-podcast-0").click(timeout=8000)
+    page.get_by_test_id("play-podcast-0").click(timeout=30_000)
     page.wait_for_function("a => a.currentTime > 0.2 && !a.error",
-                           arg=page.get_by_test_id("prism-audio-element").element_handle(), timeout=10000)
+                           arg=page.get_by_test_id("prism-audio-element").element_handle(), timeout=60_000)
     assert page.get_by_test_id("prism-audio-element").evaluate("a => a.webkitAudioDecodedByteCount > 0")
     browser.close()
     print("[ok] A second browser played the imported Watch and Listen podcast episodes")

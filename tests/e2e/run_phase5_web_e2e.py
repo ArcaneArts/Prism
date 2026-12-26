@@ -70,7 +70,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from playwright.sync_api import sync_playwright  # noqa: E402
 
 from android_live import run_android_live  # noqa: E402
-from run_phase2_web_e2e import pick_free_port, plain_start, sigv4_put_bucket_and_cors, start_minio, stored_file_keys  # noqa: E402
+from run_phase2_web_e2e import pick_free_port, plain_start, sigv4_put_bucket_and_cors, start_minio, stop_minio, stored_file_keys  # noqa: E402
 from run_phase3_web_e2e import make_epub  # noqa: E402
 from run_phase4_web_e2e import MPV_BRIDGE_SCRIPT, Api, go, unauthed_get, wait_until  # noqa: E402
 
@@ -650,13 +650,13 @@ def section_cast_receiver(ctx):
         response = route.fetch()
         assert response.headers["cache-control"] == "no-store"
         data = response.json()
-        data["expires_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + 2))
+        data["expires_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + 10))
         route.fulfill(response=response, json=data)
 
     rpage.route("**/api/v1/cast/direct/*", shorten_expiry, times=1)
     expiring = load_receiver()
     assert range_status(expiring) == 206
-    wait_until(lambda: range_status(expiring) == 410, 5, "receiver expired cached data")
+    wait_until(lambda: range_status(expiring) == 410, 30, "receiver expired cached data")
     assert not rec["worker_media"] and library_bytes(api, ctx["library"]["id"]) == after
     print("[ok] Opaque Cast URL retired after replacement, stop, finish and a shortened credential deadline")
 
@@ -2116,7 +2116,7 @@ def main():
         log_fh = open(worker_log, "wb")
         worker_proc = subprocess.Popen([str(worker_bin), "--data-dir", str(data_dir)], env=env, stdout=log_fh, stderr=subprocess.STDOUT)
         base = f"http://127.0.0.1:{port}"
-        for _ in range(120):
+        for _ in range(720):
             try:
                 with urllib.request.urlopen(f"{base}/api/v1/info", timeout=2) as r:
                     if r.status == 200:
@@ -2191,7 +2191,7 @@ def main():
         if log_fh:
             log_fh.close()
         if minio_id:
-            subprocess.run(["docker", "rm", "-f", "-v", minio_id], check=True, stdout=subprocess.DEVNULL)
+            stop_minio(minio_id)
         if not ok and worker_log.exists():
             print("[debug] worker log tail:\n" + worker_log.read_bytes()[-6000:].decode(errors="replace"))
         shutil.rmtree(tmp_dir, ignore_errors=True)

@@ -18,6 +18,10 @@ def edit(page, text):
     expect(page.get_by_test_id("annotation-note")).to_have_text(text)
 
 
+# Reconnecting has to sync a change. An open book also retries by itself every 30 s.
+RECONNECT_MS = 10_000
+
+
 def interrupted_changes(browser, page, api, path, row):
     endpoint = "/api/v1/annotations/" + row["id"]
     pending = page.get_by_test_id("annotations-pending")
@@ -30,7 +34,7 @@ def interrupted_changes(browser, page, api, path, row):
     expect(pending).to_be_visible()
     api("PATCH", endpoint, {"note_markdown": "Other reader"})
     browser.set_offline(False)
-    expect(conflict).to_be_visible()
+    expect(conflict).to_be_visible(timeout=RECONNECT_MS)
     expect(text).to_have_text("Local revision")
     assert api("GET", path)["annotations"][0]["note_markdown"] == "Other reader"
     with page.expect_download() as export:
@@ -67,11 +71,11 @@ def interrupted_changes(browser, page, api, path, row):
         expect(pending).to_be_visible()
         page.route("**" + endpoint + "*", lose_change, times=1)
         browser.set_offline(False)
-        wait_until(lambda: page.wait_for_timeout(20) or changes, 5, method, interval_s=0)
+        wait_until(lambda: page.wait_for_timeout(20) or changes, RECONNECT_MS / 1000, method, interval_s=0, exact=True)
         assert changes == [(method, status)]
         # The event socket may already have reconnected. Focus also retries the draft.
         page.evaluate("window.dispatchEvent(new Event('focus'))")
-        expect(pending).to_have_count(0)
+        expect(pending).to_have_count(0, timeout=RECONNECT_MS)
         expect(conflict).to_have_count(0)
         rows = api("GET", path)["annotations"]
         if method == "PATCH":
@@ -88,7 +92,7 @@ def interrupted_changes(browser, page, api, path, row):
     page.get_by_test_id("annotation-note-input").fill("Still typing at reconnect")
     expect(pending).to_be_visible()
     browser.set_offline(False)
-    expect(pending).to_have_count(0)
+    expect(pending).to_have_count(0, timeout=RECONNECT_MS)
     page.get_by_test_id("annotation-note-save").click()
     expect(text).to_have_text("Still typing at reconnect")
     expect(conflict).to_have_count(0)

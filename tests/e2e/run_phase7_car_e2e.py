@@ -8,7 +8,7 @@ from pathlib import Path
 
 from android_live import run_android_live
 from run_phase5_web_e2e import library_bytes
-from run_phase6_web_e2e import ROOT, S3_BUCKET, Api, audio, listen_item, sigv4, start_minio, start_worker, stop_worker, wait_until
+from run_phase6_web_e2e import ROOT, S3_BUCKET, Api, audio, listen_item, sigv4, start_minio, stop_minio, start_worker, stop_worker, wait_until
 from run_phase7_audio_e2e import add_library
 
 
@@ -19,8 +19,8 @@ def exercise(api, media, env, output):
           tags={**tags, "title": "Western Reach", "track": "1"})
     audio(album / "02 Tide.mp3", 12, 440, tags={**tags, "title": "Tide", "track": "2"})
     add_library(api, media)
-    track = wait_until(lambda: listen_item(api, "track", "Western Reach"), 35, "high bitrate track")["id"]
-    direct = wait_until(lambda: listen_item(api, "track", "Tide"), 35, "low bitrate track")["id"]
+    track = wait_until(lambda: listen_item(api, "track", "Western Reach"), 120, "high bitrate track")["id"]
+    direct = wait_until(lambda: listen_item(api, "track", "Tide"), 120, "low bitrate track")["id"]
     api("PUT", "/api/v1/admin/settings/transcode", {"max_concurrent_transcodes": 1, "hls_segment_duration_secs": 2})
     profile = api("POST", "/api/v1/me/profiles", {
         "name": "Road trip", "is_kids": True, "allow_unrated": True, "max_content_rating": "PG",
@@ -32,7 +32,7 @@ def exercise(api, media, env, output):
     subprocess.run([
         "swift", "test", "--package-path", str(package), "--filter", "CarPlaybackLiveTests",
     ], env={**env, "PRISM_LIVE_WORKER_URL": api.base, "PRISM_LIVE_TRACK": track, "PRISM_LIVE_DIRECT_TRACK": direct,
-            "PRISM_LIVE_ACCESS_TOKEN": companion["access_token"], "PRISM_LIVE_RESULT": str(output)}, check=True, timeout=150)
+            "PRISM_LIVE_ACCESS_TOKEN": companion["access_token"], "PRISM_LIVE_RESULT": str(output)}, check=True, timeout=600)
     saved = int(output.read_text())
     progress = api("GET", f"/api/v1/items/{track}")["summary"]["progress"]
     assert progress["position_ms"] == saved and not progress["completed"], progress
@@ -53,7 +53,7 @@ def exercise(api, media, env, output):
     pcm = subprocess.check_output([
         "ffmpeg", "-v", "error", "-xerror", "-i", str(root / "converted.mp4"), "-map", "0:a:0",
         "-ac", "1", "-ar", "16000", "-f", "s16le", "-",
-    ], timeout=15)
+    ], timeout=120)
     assert len(pcm) > 32_000 and any(pcm), len(pcm)
     print(f"[ok] Android Auto: Media3 HLS, {len(pcm) // 2} decoded samples, {saved} ms saved, Next, stop, revoke")
 
@@ -68,7 +68,7 @@ def exercise_s3(api, media, env, root):
         host = f"127.0.0.1:{port}"
         wait_until(lambda: sigv4(host, "PUT", f"/{S3_BUCKET}") == 200, 60, "MinIO bucket")
         library = add_library(api, media, host)
-        track = wait_until(lambda: listen_item(api, "track", "Far Shore"), 35, "raw S3 track")["id"]
+        track = wait_until(lambda: listen_item(api, "track", "Far Shore"), 120, "raw S3 track")["id"]
         assert not api("GET", f"/api/v1/items/{track}")["files"][0]["is_encrypted_s3"]
         before = library_bytes(api, library["id"])
         for platform in ("ios", "android"):
@@ -80,14 +80,14 @@ def exercise_s3(api, media, env, root):
                       "PRISM_LIVE_RAW_TRACK": track, "PRISM_LIVE_RESULT": str(result)}
             if platform == "ios":
                 subprocess.run(["swift", "test", "--package-path", str(ROOT / "packages/mobile-native/ios/PrismNativeCore"),
-                                "--filter", "CarRawPlaybackLiveTests"], env=native, check=True, timeout=150)
+                                "--filter", "CarRawPlaybackLiveTests"], env=native, check=True, timeout=600)
             else:
                 run_android_live(root, native, "CarS3PlaybackLiveTest.rawTrackAfterExpiry")
             assert result.read_bytes() == original[1024:1088] + original[2500000:2500064]
             assert library_bytes(api, library["id"]) == before, "raw S3 car playback used worker media bytes"
             print(f"[ok] {platform}: raw S3 ranges matched before and after expiry, revoked renewal 502, closed URL 404, zero worker media bytes")
     finally:
-        subprocess.run(["docker", "rm", "-f", "-v", container], check=True, stdout=subprocess.DEVNULL)
+        stop_minio(container)
 
 
 def main():

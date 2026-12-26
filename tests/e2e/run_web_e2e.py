@@ -184,7 +184,7 @@ def main():
         )
 
         # Wait until worker is serving /api/v1/info
-        deadline = time.time() + 25
+        deadline = time.time() + 180
         while time.time() < deadline:
             try:
                 with urllib.request.urlopen(f"{worker_url}/api/v1/info", timeout=1) as resp:

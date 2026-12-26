@@ -11,11 +11,6 @@ on:
       suites:
         description: Phase 7 suites to run, for example "seek long_play". All of them when empty.
         default: ""
-      runner:
-        description: Where the Linux jobs run
-        type: choice
-        options: [default, dans-builder, github]
-        default: default
 
 permissions:
   contents: read
@@ -29,19 +24,15 @@ env:
   CARGO_PROFILE_DEV_DEBUG: 0
   CARGO_TERM_COLOR: never
   NODE_VERSION: 24
+  # Short, because PostgreSQL limits the length of its socket path.
+  PRISM_TEST_ROOT: /tmp/prism-${{ github.run_id }}
 
-# Set the repository variable USE_DANS_BUILDER to true to run the Linux jobs on our own machine. It has
-# neither Docker nor sudo and keeps its files between jobs. The organization has to open its runner group to
-# public repositories first. Pull requests can come from anyone, so they never run there.
+# Runs on our own machine, never on a hosted one. It has neither Docker nor sudo, keeps its files between jobs
+# and runs several at once. The organization has to open its runner group to this public repository.
 jobs:
   suites:
-    name: Browser suites ${{ matrix.shard }}
-    strategy:
-      fail-fast: false
-      matrix:
-        # Our own machine runs them all at once.
-        shard: ${{ fromJSON(github.event_name != 'pull_request' && (inputs.runner == 'dans-builder' || (inputs.runner || 'default') == 'default' && vars.USE_DANS_BUILDER == 'true') && '[1]' || '[1, 2, 3, 4, 5, 6, 7, 8]') }}
-    runs-on: ${{ github.event_name != 'pull_request' && (inputs.runner == 'dans-builder' || (inputs.runner || 'default') == 'default' && vars.USE_DANS_BUILDER == 'true') && fromJSON('["self-hosted", "linux", "x64", "dans-builder"]') || 'ubuntu-24.04' }}
+    name: Browser suites
+    runs-on: [self-hosted, linux, x64, dans-builder]
     timeout-minutes: 240
     steps:
       - uses: actions/checkout@v7
@@ -58,7 +49,6 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: linux
-          save-if: ${{ matrix.shard == 1 }}
       - uses: ./.github/actions/prism-tools
       - uses: actions/setup-python@v6
         with:
@@ -70,7 +60,7 @@ jobs:
           echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
           echo "PLAYWRIGHT_BROWSERS_PATH=$RUNNER_TEMP/browsers" >> "$GITHUB_ENV"
           export PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/browsers"
-          "$RUNNER_TEMP/venv/bin/playwright" install ${{ runner.environment == 'github-hosted' && '--with-deps' || '' }} chromium webkit
+          "$RUNNER_TEMP/venv/bin/playwright" install chromium webkit
       - run: pnpm install --frozen-lockfile
       - run: pnpm --filter @prism/web build
       - run: |
@@ -79,10 +69,12 @@ jobs:
           cargo build --locked -p prism-cli --bin prism
       - env:
           SUITES: ${{ inputs.suites }}
-        run: python -Bu tests/e2e/run_suites.py --shard "${{ matrix.shard }}/${{ strategy.job-total }}" $SUITES
+        run: |
+          mkdir "$PRISM_TEST_ROOT"
+          python -Bu tests/e2e/run_suites.py $SUITES
       - name: Leave nothing behind
         if: always()
         run: |
           pkill -f "$RUNNER_TEMP/(tools|postgres|minio|browsers|venv)" || true
-          rm -rf /tmp/prism-accept.* /tmp/prism-suite-logs-* "$RUNNER_TEMP"/tools "$RUNNER_TEMP"/browsers "$RUNNER_TEMP"/venv "$RUNNER_TEMP"/postgres "$RUNNER_TEMP"/minio
+          rm -rf "$PRISM_TEST_ROOT" "$RUNNER_TEMP"/tools "$RUNNER_TEMP"/browsers "$RUNNER_TEMP"/venv "$RUNNER_TEMP"/postgres "$RUNNER_TEMP"/minio
           git clean -ffdxq

@@ -251,7 +251,7 @@ async fn dashboard_counts_traffic_and_shows_what_is_playing() {
 
     // Traffic: every byte above, the relay's apart; plays and the feed from the heartbeats.
     let expected = 1000 + file.size_bytes + 500 + playlist.len() as i64;
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
     let s = loop {
         let s: DashboardSummaryDto = h.get("/api/v1/admin/dashboard?range=24h").await;
         if s.traffic_bytes >= expected || tokio::time::Instant::now() > deadline {

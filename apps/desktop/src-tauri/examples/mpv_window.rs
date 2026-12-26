@@ -78,7 +78,7 @@ mod macos {
             })
             .unwrap();
         receiver
-            .recv_timeout(Duration::from_secs(3))
+            .recv_timeout(Duration::from_secs(30))
             .unwrap()
             .unwrap()
     }
@@ -180,7 +180,7 @@ mod macos {
             &["play", "seek", "subtitle", "resize", "end", "replay"]
         };
         for &stage in stages {
-            let deadline = Instant::now() + Duration::from_secs(6);
+            let deadline = Instant::now() + Duration::from_secs(30);
             loop {
                 match receive.recv_timeout(Duration::from_millis(50)) {
                     Ok(MpvEvent::PlaybackError { message } | MpvEvent::Error { message }) => {
@@ -241,6 +241,7 @@ mod macos {
                 );
             }
             if stage == "cleared PGS" {
+                engine.set_rate(1.0).unwrap();
                 engine.pause().unwrap();
                 engine.seek(2500).unwrap();
             } else if (stage == "play" && stream_start_ms.is_none()) || stage == "after cue" {
@@ -268,10 +269,13 @@ mod macos {
                 }
                 if stream_start_ms.is_some() {
                     assert!(overlay.selected);
+                    // Slow enough for a busy host to capture each cue.
+                    engine.set_rate(0.25).unwrap();
                 } else {
                     engine.set_subtitle_track(Some(overlay.id)).unwrap();
                 }
             } else if stage == "subtitle" && sidecar.is_none() {
+                engine.set_rate(0.25).unwrap();
                 engine.play().unwrap();
             } else if stage == "subtitle" || stage == "rewind into PGS" {
                 engine.set_subtitle_track(None).unwrap();

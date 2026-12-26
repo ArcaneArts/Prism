@@ -11,8 +11,8 @@ def run_android_live(root, env, test):
         "PRISM_ANDROID_BUILD_DIR": str(root / "android"), "ORG_GRADLE_PROJECT_kotlin.project.persistent.dir": str(root / "kotlin"),
         "PRISM_LIVE_ANDROID_DIR": str(root),
     }
-    subprocess.run(["pnpm", "exec", "cap", "sync", "android"], cwd=mobile, env=env, check=True, timeout=60)
+    subprocess.run(["pnpm", "exec", "cap", "sync", "android"], cwd=mobile, env=env, check=True, timeout=300)
     subprocess.run([
         "./gradlew", "--no-daemon", "--console=plain", ":prism-mobile-native:testDebugUnitTest",
         "--tests", f"*.{test}",
-    ], cwd=mobile / "android", env=build_env, check=True, timeout=240)
+    ], cwd=mobile / "android", env=build_env, check=True, timeout=900)

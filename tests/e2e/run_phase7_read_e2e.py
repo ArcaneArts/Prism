@@ -19,7 +19,7 @@ def library(media):
 
 def prepare(api):
     return wait_until(lambda: next((b["id"] for b in api("GET", "/api/v1/read/home")["all_books"]
-                                   if b["title"] == TITLE), None), 30, "indexed EPUB")
+                                   if b["title"] == TITLE), None), 120, "indexed EPUB")
 
 
 def open_notes(page, item):

@@ -23,10 +23,11 @@ from run_phase5_web_e2e import import_files, library_bytes, movie_by_title, rang
 from run_phase6_web_e2e import ADMIN_PASSWORD, ROOT, S3_BUCKET, Api, audio, go, listen_item, pick_free_port, wait_until
 from run_phase7_adaptive_e2e import movie
 from run_phase7_audio_e2e import (
-    FILM, VIDEO, add_subtitles, choose_captions, expect_captions, hear, make_subtitled_movie, prepare, run_media_test, sign_in,
+    APPLE_HLS, FILM, VIDEO, add_subtitles, choose_captions, expect_captions, hear, make_subtitled_movie, on_macos, prepare,
+    run_media_test, sign_in,
 )
 from run_phase7_listen_e2e import attach_listen_meter
-from run_phase7_mpv_e2e import ADAPTER, native_engine, subtitled_movie
+from run_phase7_mpv_e2e import ADAPTER, BRIDGE, native_engine, subtitled_movie
 from run_phase7_native_hls_e2e import decode
 import run_phase7_players_e2e as players
 from run_phase7_renewal_e2e import run as run_remote
@@ -48,7 +49,7 @@ def relay(api):
     finally:
         process.send_signal(signal.SIGINT)
         try:
-            process.wait(timeout=8)
+            process.wait(timeout=60)
         except subprocess.TimeoutExpired:
             process.kill()
             process.wait()
@@ -103,7 +104,7 @@ def raw_ranges(ctx, item_id):
         }
         url = receiver.base + stream
         before = api("GET", dashboard)["relay_bytes"]
-        with urlopen(Request(url, headers=headers, method="HEAD"), timeout=10) as response:
+        with urlopen(Request(url, headers=headers, method="HEAD"), timeout=60) as response:
             assert response.status == 200 and int(response.headers["Content-Length"]) == size
             assert not response.read()
         assert api("GET", dashboard)["relay_bytes"] == before
@@ -111,7 +112,7 @@ def raw_ranges(ctx, item_id):
         for spec, start, end in [(None, 0, size), ("123-34603013", 123, 34603014),
                                  ("-1350000", size - 1350000, size), (f"{size - 4321}-", size - 4321, size)]:
             selected = {**headers, "Range": f"bytes={spec}"} if spec else headers
-            with urlopen(Request(url, headers=selected), timeout=15) as response, movie_path.open("rb") as original:
+            with urlopen(Request(url, headers=selected), timeout=60) as response, movie_path.open("rb") as original:
                 assert response.status == (206 if spec else 200)
                 actual = int(response.headers["Content-Length"])
                 assert actual == end - start, (spec, response.status, actual, end - start)
@@ -126,16 +127,16 @@ def raw_ranges(ctx, item_id):
                 total += count
         delivered = api("GET", dashboard)["relay_bytes"]
         assert delivered - before == total, (delivered - before, total)
-        with urlopen(Request(url, headers=headers), timeout=15) as response:
+        with urlopen(Request(url, headers=headers), timeout=60) as response:
             assert len(response.read(65536)) == 65536
             started = api("GET", dashboard)["relay_bytes"] - delivered
             assert 65536 <= started < size, (started, size)
         time.sleep(0.5)
         cancelled = api("GET", dashboard)["relay_bytes"] - delivered
         assert started <= cancelled < size // 2, (started, cancelled, size)
-        with urlopen(Request(receiver.base + "/api/v1/auth/me", headers=headers), timeout=5) as response:
+        with urlopen(Request(receiver.base + "/api/v1/auth/me", headers=headers), timeout=60) as response:
             assert response.status == 200
-        with urlopen(Request(url, headers=headers), timeout=15) as response:
+        with urlopen(Request(url, headers=headers), timeout=60) as response:
             assert len(response.read(65536)) == 65536
             assert api("POST", "/api/v1/auth/logout", token=login["access_token"], raw=True)[0] == 204
             try:
@@ -179,7 +180,7 @@ def raw_players(ctx, _items):
                 page.get_by_test_id(f"media-card-{players.FILM}").first.click(position={"x": 20, "y": 20})
             else:
                 attach_listen_meter(page)
-            with page.expect_response(receiver.base + session, timeout=12000) as opened:
+            with page.expect_response(receiver.base + session, timeout=60_000) as opened:
                 if watch:
                     page.get_by_test_id("detail-play-btn").click()
                 else:
@@ -190,7 +191,7 @@ def raw_players(ctx, _items):
             assert all(status in (200, 206) and not query for status, query in delivered), delivered
             player = page.get_by_test_id(VIDEO if watch else "prism-audio-element")
             page.wait_for_function("media => media.error || media.currentTime > 0.5",
-                                   arg=player.element_handle(), timeout=10000)
+                                   arg=player.element_handle(), timeout=60_000)
             assert delivered and all(status in (200, 206) and not query for status, query in delivered), delivered
             path = data["stream_url"]
             assert player.evaluate("media => media.currentSrc") == receiver.base + path
@@ -202,7 +203,7 @@ def raw_players(ctx, _items):
             assert receiver("HEAD", path, raw=True)[0] == 200
             player.evaluate("media => { media.currentTime = 35; }")
             page.wait_for_function("media => !media.seeking && media.currentTime > 35.3",
-                                   arg=player.element_handle(), timeout=10000)
+                                   arg=player.element_handle(), timeout=60_000)
             if watch:
                 assert player.evaluate("video => video.videoWidth > 0 && video.getVideoPlaybackQuality().totalVideoFrames > 0")
                 kids = api("POST", "/api/v1/me/profiles", {
@@ -266,22 +267,22 @@ def cold_start(ctx, _item_id, *, rotate=False):
 
         page.on("response", observe)
         if rotate:
-            before = page.wait_for_function(key_state, arg=1, timeout=3000).json_value()
+            before = page.wait_for_function(key_state, arg=1, timeout=30_000).json_value()
             other = browser.new_page()
             other.goto(api.base)
             other.get_by_test_id(f"media-card-{FILM}").first.wait_for()
             page.route(api.base + "/api/v1/watch/home*", lambda route: route.fulfill(status=401), times=1)
-            with page.expect_response(api.base + "/api/v1/auth/refresh", timeout=10000) as refresh:
+            with page.expect_response(api.base + "/api/v1/auth/refresh", timeout=30_000) as refresh:
                 page.reload(wait_until="domcontentloaded")
             assert refresh.value.status == 200
             token = refresh.value.json()["access_token"]
-            page.get_by_test_id(f"media-card-{FILM}").first.wait_for(timeout=8000)
+            page.get_by_test_id(f"media-card-{FILM}").first.wait_for(timeout=30_000)
             assert not handshakes
             wait_until(lambda: page.evaluate(key_state, 1) not in (False, before), 5, "link saved after token rotation")
             print("[ok] Direct refresh updated the encrypted relay credential before restart")
             # A tab opened before the refresh has never needed the relay, and its own token is spent.
             other.route(api.base + "/api/v1/**", lambda route: route.abort("connectionrefused"))
-            with other.expect_response(lambda r: r.url.startswith(receiver.base + "/api/v1/items/"), timeout=10_000) as opened:
+            with other.expect_response(lambda r: r.url.startswith(receiver.base + "/api/v1/items/"), timeout=30_000) as opened:
                 other.get_by_test_id(f"media-card-{FILM}").first.click(position={"x": 20, "y": 20})
             assert opened.value.status == 200, opened.value.status
             other.close()
@@ -290,12 +291,12 @@ def cold_start(ctx, _item_id, *, rotate=False):
         page.reload(wait_until="domcontentloaded")
         wait_until(lambda: page.wait_for_timeout(60) or handshakes, 8, "linked relay after restart")
         assert direct and handshakes == [200], (direct, handshakes)
-        page.wait_for_function(key_state, arg=1, timeout=3000)
+        page.wait_for_function(key_state, arg=1, timeout=30_000)
         assert page.evaluate("""() => Object.keys(JSON.parse(localStorage.getItem('prism_session_v1')).relay).sort()""") == [
             "keyId", "url",
         ]
-        page.get_by_test_id(f"media-card-{FILM}").first.click(position={"x": 20, "y": 20}, timeout=8000)
-        with page.expect_response(receiver.base + "/api/v1/playback/session", timeout=10000) as opened:
+        page.get_by_test_id(f"media-card-{FILM}").first.click(position={"x": 20, "y": 20}, timeout=30_000)
+        with page.expect_response(receiver.base + "/api/v1/playback/session", timeout=60_000) as opened:
             page.get_by_test_id("detail-play-btn").click()
         assert opened.value.json()["delivery"] == "worker_stream"
         player = page.get_by_test_id(VIDEO)
@@ -305,7 +306,7 @@ def cold_start(ctx, _item_id, *, rotate=False):
             assert state[0] > 0 and state[1] > 0.3 and not state[2], state
             return state
 
-        frame = wait_until(playing, 14, "video after restart")
+        frame = wait_until(playing, 60, "video after restart")
         deliveries = [response.json()["delivery"] for response in sessions]
         assert deliveries in (["worker_stream"], ["worker_stream", "worker_hls"]), deliveries
         print(f"[ok] {ctx['browser'].browser_type.name} after reload: {deliveries}, {frame[0]}px at {frame[1]:.3f} s")
@@ -322,7 +323,7 @@ def cold_start(ctx, _item_id, *, rotate=False):
             page.get_by_test_id("sign-out-btn").click()
         assert logged_out.value.status == 204
         page.get_by_test_id("auth-username").wait_for()
-        page.wait_for_function(key_state, arg=0, timeout=3000)
+        page.wait_for_function(key_state, arg=0, timeout=30_000)
         assert api("GET", "/api/v1/auth/me", token=token, raw=True)[0] == 401
         page.reload(wait_until="networkidle")
         assert handshakes == [200]
@@ -353,16 +354,16 @@ def linked_captions(ctx, _item_id):
         page.on("response", observe)
         page.route(api.base + "/api/v1/playback/session", lambda route: route.abort("connectionrefused"))
         page.get_by_test_id(f"media-card-{FILM}").first.click(position={"x": 20, "y": 20})
-        with page.expect_response(receiver.base + "/api/v1/playback/session", timeout=12000) as opened:
+        with page.expect_response(receiver.base + "/api/v1/playback/session", timeout=60_000) as opened:
             page.get_by_test_id("detail-play-btn").click()
         session = opened.value.json()
         assert session["delivery"] == "worker_stream" and len(session["subtitles"]) == 2
         video = page.get_by_test_id(VIDEO)
         page.wait_for_function("video => video.videoWidth && video.currentTime > 0.25",
-                               arg=video.element_handle(), timeout=10000)
+                               arg=video.element_handle(), timeout=60_000)
         video.evaluate("video => { video.pause(); video.currentTime = 7.33; }")
         page.wait_for_function("video => !video.seeking && Math.abs(video.currentTime - 7.33) < 0.1",
-                               arg=video.element_handle(), timeout=8000)
+                               arg=video.element_handle(), timeout=30_000)
         expect_captions(video, "en", "English: Red", 7, 8)
         assert reads == [(200, False, True, True)], reads
         private_track = session["subtitles"][0]["url"]
@@ -370,7 +371,7 @@ def linked_captions(ctx, _item_id):
         api("PUT", grants, {"permissions": []})
         assert receiver("GET", private_track, raw=True)[0] == 403
         choose_captions(video, "fr")
-        page.get_by_text("Select the track again to retry.", exact=False).wait_for(timeout=5000)
+        page.get_by_text("Select the track again to retry.", exact=False).wait_for(timeout=30_000)
         assert reads[-1] == (403, False, True, True), reads
         assert video.evaluate("video => !video.error && video.paused && Math.abs(video.currentTime - 7.33) < 0.01")
         choose_captions(video, None)
@@ -384,7 +385,7 @@ def linked_captions(ctx, _item_id):
         assert len(set(sources)) == 2 and all(source.startswith("blob:") for source in sources)
         page.get_by_test_id("close-player-btn").click()
         page.wait_for_function("""async sources => (await Promise.all(sources.map(source =>
-            fetch(source).then(() => false, () => true)))).every(Boolean)""", arg=sources, timeout=5000)
+            fetch(source).then(() => false, () => true)))).every(Boolean)""", arg=sources, timeout=30_000)
         browser.close()
         print("[ok] Captions used headers, denied French after revocation, retried in place and released both tracks")
 
@@ -428,21 +429,21 @@ def linked_mpv(ctx, _item_id, *, capped=False):
         if capped:
             page.get_by_test_id("profile-switcher-btn").click()
             page.get_by_test_id("profile-option-Limited").click()
-            page.locator('[data-testid="profile-switcher-btn"][data-active-profile="Limited"]').wait_for(timeout=8000)
+            page.locator('[data-testid="profile-switcher-btn"][data-active-profile="Limited"]').wait_for(timeout=30_000)
         page.get_by_test_id(f"media-card-{FILM}").first.click(position={"x": 20, "y": 20})
         page.route(api.base + session, lambda route: route.abort("connectionrefused"))
-        with page.expect_response(receiver.base + session, timeout=15000) as opened:
+        with page.expect_response(receiver.base + session, timeout=60_000) as opened:
             page.get_by_test_id("detail-play-btn").click()
         data = opened.value.json()
         expected = "worker_hls" if capped else "s3_direct" if storage else "worker_stream"
         assert data["delivery"] == expected, data["delivery"]
         stage = page.get_by_test_id("mpv-stage")
-        wait_until(lambda: int(stage.get_attribute("data-position-ms", timeout=1000)) > 250, 12, "linked mpv")
+        wait_until(lambda: int(stage.get_attribute("data-position-ms", timeout=1000)) > 250, 60, "linked mpv")
         assert len(loaded) == 1 and len(loaded[0]) == 3
         menu = page.get_by_test_id("mpv-subtitle-select")
         for language, label in [("es", "Spanish"), ("fr", "French")]:
             option = menu.locator("option").filter(has_text=label)
-            menu.select_option(option.get_attribute("value", timeout=3000))
+            menu.select_option(option.get_attribute("value", timeout=30_000))
             selected = next(sub["id"] for sub in data["subtitles"] if sub["language"] == language)
             wait_until(lambda: menu.locator("option:checked").inner_text(timeout=1000).startswith(label) and
                        any(track["sidecar_id"] == selected and track["selected"] for track in tracks[-1]),
@@ -505,7 +506,7 @@ def reading_files(media):
 
 
 def books_ready(api):
-    wait_until(lambda: len(api("GET", "/api/v1/read/home")["all_books"]) == 3, 45, "three books")
+    wait_until(lambda: len(api("GET", "/api/v1/read/home")["all_books"]) == 3, 120, "three books")
 
 
 def raw_readers(ctx, _items):
@@ -528,15 +529,15 @@ def raw_readers(ctx, _items):
         page.on("response", observe)
         go(page, "read", "library")
         page.route(api.base + "/api/v1/playback/session", lambda route: route.abort("connectionrefused"))
-        page.get_by_test_id("book-card-Sea Glass").click(timeout=8000)
-        page.get_by_test_id("epub-content-viewport").filter(has_text="The tide fell.").wait_for(timeout=8000)
+        page.get_by_test_id("book-card-Sea Glass").click(timeout=30_000)
+        page.get_by_test_id("epub-content-viewport").filter(has_text="The tide fell.").wait_for(timeout=30_000)
         page.get_by_test_id("epub-next-btn").click()
-        page.get_by_test_id("epub-content-viewport").filter(has_text="We found the shells.").wait_for(timeout=8000)
+        page.get_by_test_id("epub-content-viewport").filter(has_text="We found the shells.").wait_for(timeout=30_000)
         page.get_by_test_id("close-epub-btn").click()
-        page.get_by_test_id("book-card-Field Notes").click(timeout=8000)
-        page.get_by_text("Page 1 of 3").wait_for(timeout=8000)
+        page.get_by_test_id("book-card-Field Notes").click(timeout=30_000)
+        page.get_by_text("Page 1 of 3").wait_for(timeout=30_000)
         page.get_by_test_id("pdf-next-btn").click()
-        page.get_by_text("Page 2 of 3").wait_for(timeout=8000)
+        page.get_by_text("Page 2 of 3").wait_for(timeout=30_000)
         page.get_by_test_id("close-pdf-btn").click()
         comic = page.get_by_test_id("book-card-Vault Rangers #9: Cipher Night")
         comic.scroll_into_view_if_needed()
@@ -544,7 +545,7 @@ def raw_readers(ctx, _items):
             const cover = card.querySelector('img');
             return cover?.complete && cover.naturalWidth > 0 &&
                 card.closest('[data-card-text]').style.getPropertyValue('--card-accent');
-        }""", arg=comic.element_handle(), timeout=5000)
+        }""", arg=comic.element_handle(), timeout=30_000)
         assert images == [(200, False, True)], images
         source = comic.locator("img").first.evaluate("img => img.src")
         assert source.startswith("blob:")
@@ -556,7 +557,7 @@ def raw_readers(ctx, _items):
         assert len({path for path, _ in reads}) == 3 and reads[-1][1] == 206
         page.get_by_test_id("close-comic-btn").click()
         go(page, "watch", "movies")
-        page.wait_for_function("async source => fetch(source).then(() => false, () => true)", arg=source, timeout=5000)
+        page.wait_for_function("async source => fetch(source).then(() => false, () => true)", arg=source, timeout=30_000)
         browser.close()
         print(f"[ok] Relay opened EPUB, PDF and CBZ and advanced each to the second chapter or page in {len(reads)} file reads")
 
@@ -644,22 +645,9 @@ def exercise(ctx, item_id):
         headers["Authorization"] = "Bearer " + refreshed.json()["access_token"]
         url = receiver.base + path
         tone = decode(url, 440)
-        page = ctx["browser"].new_page()
-        page.set_content("<video muted playsinline></video>")
-        page.evaluate("""url => {
-            const video = document.querySelector('video');
-            video.src = url;
-            video.play().catch(() => {});
-        }""", url)
-        page.wait_for_function("""() => {
-            const video = document.querySelector('video');
-            return video.error || (video.videoWidth && video.currentTime > 0.3);
-        }""", timeout=15000)
-        width, elapsed, error = page.locator("video").evaluate(
-            "video => [video.videoWidth, video.currentTime, video.error?.code]")
-        assert not error and width == 320 and elapsed > 0.3, (width, elapsed, error)
-        page.close()
-        print(f"[ok] After refresh FFmpeg decoded {tone} Hz and native WebKit played {width}px at {elapsed:.3f}s")
+        if on_macos("a relayed conversion in WebKit", APPLE_HLS):
+            native_relay(ctx, url)
+        print(f"[ok] After refresh FFmpeg decoded {tone} Hz")
         settings = "/api/v1/admin/settings/relay"
         config = api("GET", settings)
         assert not config.get("worker_secret")
@@ -699,6 +687,25 @@ def exercise(ctx, item_id):
         client.close()
 
 
+def native_relay(ctx, url):
+    page = ctx["browser"].new_page()
+    page.set_content("<video muted playsinline></video>")
+    page.evaluate("""url => {
+        const video = document.querySelector('video');
+        video.src = url;
+        video.play().catch(() => {});
+    }""", url)
+    page.wait_for_function("""() => {
+        const video = document.querySelector('video');
+        return video.error || (video.videoWidth && video.currentTime > 0.3);
+    }""", timeout=60_000)
+    width, elapsed, error = page.locator("video").evaluate(
+        "video => [video.videoWidth, video.currentTime, video.error?.code]")
+    assert not error and width == 320 and elapsed > 0.3, (width, elapsed, error)
+    page.close()
+    print(f"[ok] Native WebKit played {width}px at {elapsed:.3f}s over the relay")
+
+
 def fallback(ctx, item_id, *, lose_reply=False):
     api = ctx["api"]
     api("PUT", "/api/v1/admin/settings/transcode", {"max_concurrent_transcodes": 1, "hls_segment_duration_secs": 2})
@@ -710,7 +717,7 @@ def fallback(ctx, item_id, *, lose_reply=False):
         browser, page, _ = sign_in(ctx, "relay-player")
         page.get_by_test_id("profile-switcher-btn").click()
         page.get_by_test_id("profile-option-Away").click()
-        page.locator('[data-testid="profile-switcher-btn"][data-active-profile="Away"]').wait_for(timeout=8000)
+        page.locator('[data-testid="profile-switcher-btn"][data-active-profile="Away"]').wait_for(timeout=30_000)
         page.get_by_test_id(f"media-card-{FILM}").first.click(position={"x": 20, "y": 20})
         play = page.get_by_test_id("detail-play-btn")
         play.wait_for()
@@ -754,7 +761,7 @@ def fallback(ctx, item_id, *, lose_reply=False):
         page.route(api.base + "/api/v1/playback/session", disconnect)
         with page.expect_response(
             lambda response: response.url == receiver.base + "/api/v1/playback/session"
-            and response.request.method == "POST", timeout=10000,
+            and response.request.method == "POST", timeout=60_000,
         ) as opened:
             play.click()
         assert opened.value.status == 200 and attempts == ["POST"], (opened.value.status, attempts)
@@ -770,7 +777,7 @@ def fallback(ctx, item_id, *, lose_reply=False):
             print("[ok] Recovered one conversion after losing its direct reply and replaced its private URL")
         video = page.get_by_test_id(VIDEO)
         page.wait_for_function("""video => video.error || (video.currentTime > 0.5 && video.videoWidth)""",
-                               arg=video.element_handle(), timeout=15000)
+                               arg=video.element_handle(), timeout=60_000)
         state = video.evaluate("video => [video.error?.code, video.currentTime, video.videoWidth]")
         assert not state[0] and state[2] > 0, state
         assert 1 <= len(jobs) <= 2, len(jobs)
@@ -780,6 +787,9 @@ def fallback(ctx, item_id, *, lose_reply=False):
         assert video.evaluate("(video, url) => video.src === url", receiver.base + job["native_hls_url"]) == native
         assert handshakes == [200], handshakes
         if lose_reply:
+            # WebKit stops a seek at the end of what has been converted.
+            page.wait_for_function("video => video.seekable.length && video.seekable.end(0) > 8",
+                                   arg=video.element_handle(), timeout=60_000)
             video.evaluate("video => { video.pause(); video.currentTime = 7.33; }")
             choose_captions(video, "fr")
             expect_captions(video, "fr", "Français: Red", 7, 8)
@@ -793,7 +803,7 @@ def fallback(ctx, item_id, *, lose_reply=False):
         wait_until(lambda: receiver("GET", "/_relay/health")["linked_devices"] >= 2, 8, "reconnect")
         with page.expect_response(lambda response: response.request.method == "DELETE" and response.status == 204
                                   and response.url == receiver.base + "/api/v1/transcode/" + job["session_id"],
-                                  timeout=8000) as stop:
+                                  timeout=30_000) as stop:
             page.get_by_test_id("close-player-btn").click()
         assert stop.value.status == 204
         assert handshakes == [200, 200], handshakes
@@ -828,7 +838,7 @@ def encrypted(ctx, _movie):
     with relay(api) as receiver:
         browser, page, _ = sign_in(ctx, "relay-s3")
         import_files(page, [track])
-        item = wait_until(lambda: listen_item(api, "track", title), 60, "encrypted track")
+        item = wait_until(lambda: listen_item(api, "track", title), 120, "encrypted track")
         detail = api("GET", f"/api/v1/items/{item['id']}")
         assert detail["files"][0]["is_encrypted_s3"]
         go(page, "listen", "music")
@@ -874,7 +884,7 @@ def encrypted(ctx, _movie):
         }""", source)
         assert sample[0] == 206 and bytes(sample[1]) == original[65518:65682]
         print(f"[ok] Listen decoded {first_tone} Hz after {first} of {len(original)} bytes and matched a cross-chunk sample")
-        page.wait_for_timeout(max(0, (12 - (time.monotonic() - started)) * 1000))
+        page.wait_for_timeout(max(0, (32 - (time.monotonic() - started)) * 1000))
         previous_reads = len(reads)
         renewed = receiver.base + session + "/" + result["session_id"] + "/renew"
         with page.expect_response(renewed) as renewal:
@@ -902,7 +912,7 @@ def encrypted(ctx, _movie):
               f"{control_bytes} control body bytes and zero worker or relay media bytes. Stop returned 410")
         film_title, clip = range_movie(track.parent)
         import_files(page, [clip])
-        wait_until(lambda: movie_by_title(api, film_title), 60, "encrypted film")
+        wait_until(lambda: movie_by_title(api, film_title), 120, "encrypted film")
         browser.close()
         revoke_playback(ctx, receiver, library_id, title, watch=False)
         revoke_playback(ctx, receiver, library_id, film_title, watch=True)
@@ -956,7 +966,7 @@ def revoke_playback(ctx, receiver, library_id, title, *, watch):
         hear(player, 480)
     source = player.evaluate("media => { media.pause(); return media.src; }")
     api("PUT", grants, {"permissions": []})
-    page.wait_for_timeout(11000)
+    page.wait_for_timeout(31_000)
     previous = len(reads)
     denied = page.evaluate("""async url => {
         try {
@@ -965,7 +975,7 @@ def revoke_playback(ctx, receiver, library_id, title, *, watch):
         } catch { return true; }
     }""", source)
     assert denied and len(reads) == previous, (denied, previous, len(reads))
-    alert.filter(has_text="renew").wait_for(timeout=5000)
+    alert.filter(has_text="renew").wait_for(timeout=30_000)
     retired = page.evaluate("async url => (await fetch(url, {method:'HEAD'})).status", source)
     assert (renewals, handshakes, retired) == ([403], [200], 410), (renewals, handshakes, retired)
     if watch:
@@ -1061,14 +1071,18 @@ if __name__ == "__main__":
     run_media_test(fixture, prepare, cold_start, webkit=True)
     run_media_test(make_subtitled_movie, prepare, lambda ctx, item: cold_start(ctx, item, rotate=True))
     run_media_test(make_subtitled_movie, prepare, linked_captions)
-    run_media_test(mpv_movie, prepare, linked_mpv)
-    run_media_test(lambda media: mpv_movie(media, capped=True), prepare, lambda ctx, item: linked_mpv(ctx, item, capped=True))
-    run_remote(linked_mpv, fixture=mpv_movie)
+    if on_macos("mpv over the relay", BRIDGE):
+        run_media_test(mpv_movie, prepare, linked_mpv)
+        run_media_test(lambda media: mpv_movie(media, capped=True), prepare,
+                       lambda ctx, item: linked_mpv(ctx, item, capped=True))
+        run_remote(linked_mpv, fixture=mpv_movie, link_ttl=None)
     run_media_test(reading_files, books_ready, raw_readers)
     run_media_test(fixture, prepare, exercise, webkit=True)
-    run_media_test(fixture, prepare, fallback, webkit=True)
+    native = on_macos("relay recovery in WebKit instead of Chromium", APPLE_HLS)
+    if native:
+        run_media_test(fixture, prepare, fallback, webkit=True)
     run_media_test(lambda media: add_subtitles(fixture(media)), prepare,
-                   lambda ctx, item: fallback(ctx, item, lose_reply=True), webkit=True)
+                   lambda ctx, item: fallback(ctx, item, lose_reply=True), webkit=native)
     run_media_test(fixture, prepare, fallback)
-    run_remote(encrypted, fixture=fixture)
+    run_remote(encrypted, fixture=fixture, link_ttl=30)
     run_media_test(fixture, prepare, lost_replies)

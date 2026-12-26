@@ -6,6 +6,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 sys.dont_write_bytecode = True
@@ -21,6 +22,17 @@ from run_phase7_web_e2e import capture
 
 FILM = "Daylight Signal"
 VIDEO = "prism-video-element"
+
+
+APPLE_HLS = "the HLS player WebKit has on Apple systems"
+
+
+def on_macos(part, needs):
+    """Some checks need software these tests only have on macOS. Say what that leaves out elsewhere."""
+    if sys.platform == "darwin":
+        return True
+    print(f"[skipped on {sys.platform}] {part}: needs {needs}")
+    return False
 
 
 def make_movie(media):
@@ -84,7 +96,7 @@ def expect_captions(video, language, text, start=None, end=None):
             assert abs(cues[0][1] - start) < 0.01 and abs(cues[0][2] - end) < 0.01, showing
         return True
 
-    wait_until(matched, 3, f"active subtitle: {language} {text}", 0.05)
+    wait_until(matched, 20, f"active subtitle: {language} {text}", 0.05)
     print(f"[ok] {language or 'Off'}: {text or 'no active cue'} at {video.evaluate('video => video.currentTime'):.3f} s")
 
 
@@ -121,7 +133,7 @@ def prepare(api):
                 if len(detail["files"][0].get("audio_streams", [])) == 2:
                     return movie["id"]
 
-    return wait_until(ready, 45, "two probed soundtracks")
+    return wait_until(ready, 120, "two probed soundtracks")
 
 
 def attach_meter(video):
@@ -148,14 +160,21 @@ def hear(video, hz):
             raise AssertionError(f"heard {measured} Hz")
         return measured
 
-    return wait_until(matched, 10, f"{hz} Hz in browser output", 0.1)
+    return wait_until(matched, 60, f"{hz} Hz in browser output", 0.1)
+
+
+def started_near(media, start, began):
+    """Playback started at `start` some time after `began`, so it can't be further on than that allows."""
+    at, rate = media.evaluate("media => [media.currentTime, media.playbackRate]")
+    assert start - 0.1 <= at <= start + rate * (time.monotonic() - began) + 0.1, (start, at)
+    return at
 
 
 def check_position(video, target=7.33):
     video.page.wait_for_function("""() => {
         const video = document.querySelector('video[data-testid="prism-video-element"]');
         return video?.readyState >= 2 && !video.seeking && video.videoWidth > 0;
-    }""", timeout=12_000)
+    }""", timeout=60_000)
     state = video.evaluate("""video => {
         const draw = document.createElement('canvas').getContext('2d');
         draw.drawImage(video, 0, 0);
@@ -213,7 +232,7 @@ def growing_playlist(route, count):
         if playlist.count("#EXTINF:") >= count:
             return response, playlist
 
-    response, playlist = wait_until(generated, 5, f"{count} generated segments", 0.05)
+    response, playlist = wait_until(generated, 60, f"{count} generated segments", 0.05)
     assert "#EXT-X-PLAYLIST-TYPE:EVENT" in playlist
     prefix = "#EXTINF:".join(playlist.split("#EXTINF:")[:count + 1]).split("#EXT-X-ENDLIST")[0]
     route.fulfill(response=response, body=prefix)
@@ -237,7 +256,7 @@ def check_recovery(api, page, video, track):
     with page.expect_response(lambda response: response.url == fragment.request.url) as missing:
         fragment.continue_()
     assert missing.value.status == 404, missing.value.status
-    retry.wait_for(timeout=8000)
+    retry.wait_for(timeout=30_000)
     assert "stream ended" in page.get_by_role("alert").inner_text()
     badge = page.get_by_test_id("playback-delivery-badge")
     assert badge.get_attribute("data-reason") == session["decision_reason"]
@@ -259,6 +278,7 @@ def check_recovery(api, page, video, track):
     expect_captions(video, "fr", "Français: Red", 7, 8)
     print("[ok] stopped HLS after seeking from 5.25 to 7.33 s, retry restored track 2 at 7.33 s")
     fragment = take_request(page, held)
+    resumed = time.monotonic()
     video.evaluate("video => video.play()")
     page.wait_for_function("document.querySelector('video[data-testid=prism-video-element]').currentTime > 8.15")
     interrupted = video.evaluate("video => video.currentTime")
@@ -267,13 +287,14 @@ def check_recovery(api, page, video, track):
                               response.url.endswith(f"/api/v1/transcode/{session_id}")) as stopped:
         fragment.fulfill(status=403, body="forbidden")
     assert stopped.value.ok
-    retry.wait_for(timeout=8000)
+    retry.wait_for(timeout=30_000)
+    latest = 7.33 + 1.25 * (time.monotonic() - resumed) + 0.1
     assert "no longer have access" in page.get_by_role("alert").inner_text()
     with page.expect_response(endpoint) as restart:
         retry.press("Enter")
     restarted = restart.value.request.post_data_json
     assert restarted["audio_stream_index"] == 2
-    assert interrupted - 0.05 <= restarted["start_position_ms"] / 1000 < interrupted + 0.5, restarted["start_position_ms"]
+    assert interrupted - 0.05 <= restarted["start_position_ms"] / 1000 < latest, (restarted["start_position_ms"], latest)
     attach_meter(video)
     heard = hear(video, 880)
     assert video.evaluate("video => !video.paused && video.playbackRate === 1.25")
@@ -283,7 +304,7 @@ def check_recovery(api, page, video, track):
     page.route("**/api/v1/stream/**", lambda route: route.fulfill(
         status=200, content_type="video/webm", body=b"not a video"), times=1)
     track.select_option("1")
-    retry.wait_for(timeout=8000)
+    retry.wait_for(timeout=30_000)
     assert "decode" in page.get_by_role("alert").inner_text()
     with page.expect_response(endpoint) as direct:
         retry.tap()
@@ -322,7 +343,7 @@ def check_incompatible_hls(page, video, track):
     page.route(endpoint, incompatible_worker, times=2)
     track.select_option("2")
     retry = page.get_by_role("button", name="Retry playback")
-    retry.wait_for(timeout=10_000)
+    retry.wait_for(timeout=60_000)
     assert "format" in page.get_by_role("alert").inner_text()
     assert len(attempts) == 2 and len(set(opened)) == 2
     wait_until(both_stopped, 5, "both incompatible sessions stopped", 0.05)
@@ -356,7 +377,7 @@ def section_audio(ctx, item_id):
     expect_captions(video, "en", "English: Red", 7, 8)
     print(f"[ok] original {original} Hz, paused at {before:.3f} s")
     track = page.get_by_role("combobox", name="Audio track", exact=True)
-    track.wait_for(timeout=5000)
+    track.wait_for(timeout=30_000)
     assert track.input_value() == "1"
     labels = track.locator("option").all_inner_texts()
     assert len(labels) == 2 and "English" in labels[0] and "French" in labels[1] and "Commentary" in labels[1], labels
@@ -381,7 +402,7 @@ def section_audio(ctx, item_id):
     page.route(playlist, lambda route: growing_playlist(route, next(snapshots)), times=2)
     track.focus()
     # The player asks for the next segment as soon as it has the first playlist.
-    with page.expect_response("**/transcode/**/index.m3u8?_HLS_msn=1") as refreshed:
+    with page.expect_response("**/transcode/**/index.m3u8?_HLS_msn=1", timeout=30_000) as refreshed:
         with page.expect_response(playlist) as first, page.expect_response("**/api/v1/playback/session") as pending:
             track.press("f")
         session = pending.value.json()
@@ -403,6 +424,7 @@ def section_audio(ctx, item_id):
     alternate = hear(video, 880)
     print(f"[ok] paused switch to {alternate} Hz at {after:.3f} s, same frame")
     wait_until(lambda: video.evaluate("video => video.currentTime") > 8.5, 5, "alternate advancing")
+    began = time.monotonic()
     playing_at = video.evaluate("video => video.currentTime")
     with page.expect_response(lambda response: response.request.method == "DELETE" and
                               response.url.endswith(f"/api/v1/transcode/{session['session_id']}")) as stopping:
@@ -410,8 +432,7 @@ def section_audio(ctx, item_id):
     assert stopping.value.ok, stopping.value.status
     page.get_by_text("Worker Direct Play", exact=True).wait_for()
     restored = hear(video, 440)
-    returned = video.evaluate("video => video.currentTime")
-    assert playing_at - 0.1 <= returned < playing_at + 2, (playing_at, returned)
+    returned = started_near(video, playing_at, began)
     print(f"[ok] playing switch to {restored} Hz at {returned:.3f} s, previous HLS stopped")
     video.evaluate("video => { video.pause(); video.currentTime = 21.45; }")
     check_position(video, 21.45)
@@ -419,7 +440,7 @@ def section_audio(ctx, item_id):
         track.select_option("2")
     assert abs(late.value.json()["stream_start_ms"] - 20000) <= 20
     check_position(video, 21.45)
-    with page.expect_response("**/api/v1/playback/session", timeout=7000) as back:
+    with page.expect_response("**/api/v1/playback/session", timeout=30_000) as back:
         video.evaluate("video => { video.currentTime = 7.33; }")
     assert back.value.request.post_data_json["audio_stream_index"] == 2
     resumed = back.value.json()

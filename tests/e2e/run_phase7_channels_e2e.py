@@ -54,12 +54,12 @@ def verify_mix(api, sessions, item_id):
         fragment.extend(data)
     probe = subprocess.run([
         "ffprobe", "-v", "error", "-select_streams", "a", "-show_entries", "stream=channels", "-of", "csv=p=0", "pipe:0",
-    ], input=fragment, capture_output=True, check=True, timeout=10)
+    ], input=fragment, capture_output=True, check=True, timeout=120)
     assert probe.stdout.strip() == b"2", probe.stdout
     pcm = subprocess.run([
         "ffmpeg", "-nostdin", "-v", "error", "-xerror", "-i", "pipe:0", "-ss", "0.2", "-t", "1", "-map", "0:a:0",
         "-ar", "48000", "-f", "s16le", "-",
-    ], input=fragment, capture_output=True, check=True, timeout=10)
+    ], input=fragment, capture_output=True, check=True, timeout=120)
     samples = array("h", pcm.stdout)
     assert len(samples) == 96_000, len(samples)
     for side in (samples[::2], samples[1::2]):
@@ -75,7 +75,7 @@ def play_movie(page, *, direct_s3=False):
     video.wait_for()
     if direct_s3:
         page.wait_for_function("video => video.currentTime > 0.5 && video.webkitAudioDecodedByteCount > 0 && !video.paused",
-                               arg=video.element_handle(), timeout=10_000)
+                               arg=video.element_handle(), timeout=60_000)
     else:
         attach_meter(video)
         hear(video, 880)
@@ -83,7 +83,7 @@ def play_movie(page, *, direct_s3=False):
 
 
 def exercise(ctx, item_id):
-    song = wait_until(lambda: listen_item(ctx["api"], "track", SONG), 45, "surround song")
+    song = wait_until(lambda: listen_item(ctx["api"], "track", SONG), 120, "surround song")
     browser, page, token = sign_in(ctx, "stereo", touch=True)
     api = Api(ctx["base"], token)
     go(page, "settings", "general")
@@ -112,7 +112,7 @@ def exercise(ctx, item_id):
     mixed = sessions[-1].json()["session_id"]
     video.evaluate("video => { video.currentTime = 7.33; }")
     page.wait_for_function("video => video.currentTime > 7.4 && !video.seeking && !video.paused",
-                           arg=video.element_handle(), timeout=10_000)
+                           arg=video.element_handle(), timeout=60_000)
     hear(video, 880)
     with page.expect_response(SESSION) as alternate:
         page.get_by_role("combobox", name="Audio track", exact=True).select_option("2")

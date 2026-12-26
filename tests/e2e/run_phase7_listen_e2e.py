@@ -1,13 +1,17 @@
 """Play converted songs and audiobook parts, recover failures and switch to direct play."""
 
+import re
 import subprocess
 import sys
+import time
 from urllib.parse import urlsplit
 
 sys.dont_write_bytecode = True
 
+from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
+
 from run_phase6_web_e2e import audio, go, listen_item, media_state, sign_in, wait_until
-from run_phase7_audio_e2e import hear, remote_seek, run_media_test, take_request
+from run_phase7_audio_e2e import hear, remote_seek, run_media_test, started_near, take_request
 
 
 SONGS = [("Night Tide", 440, "256k"), ("Harbor Lights", 880, "64k")]
@@ -32,13 +36,13 @@ def library(media):
 
 
 def tracks(api):
-    songs = [wait_until(lambda: listen_item(api, "track", title), 35, title)["id"] for title, _, _ in SONGS]
-    book = wait_until(lambda: listen_item(api, "audiobook", BOOK), 35, BOOK)
+    songs = [wait_until(lambda: listen_item(api, "track", title), 120, title)["id"] for title, _, _ in SONGS]
+    book = wait_until(lambda: listen_item(api, "audiobook", BOOK), 120, BOOK)
     def both_parts():
         chapters = api("GET", f"/api/v1/items/{book['id']}")["chapters"]
         return chapters if len(chapters) >= 2 else None
 
-    chapters = wait_until(both_parts, 35, "book chapters")
+    chapters = wait_until(both_parts, 120, "book chapters")
     assert len(chapters) == 2 and abs(chapters[1]["start_ms"] - 6000) < 100, chapters
     return songs, chapters
 
@@ -87,7 +91,8 @@ def listen(ctx, prepared):
                 stopped.append((path.rsplit("/", 1)[1], response.status))
             else:
                 # The private link stands alone: no account token in a header or the address.
-                private = "/native/" in path and not urlsplit(response.url).query
+                query = urlsplit(response.url).query
+                private = "/native/" in path and (not query or re.fullmatch(r"_HLS_msn=\d+", query))
                 assets.append((path.rsplit("/", 1)[1], response.status,
                                private and "authorization" not in response.request.headers))
 
@@ -101,7 +106,7 @@ def listen(ctx, prepared):
     assert opening.value.request.post_data_json["item_id"] == items[0]
     assert session["delivery"] == "worker_hls" and "128 kbps" in session["decision_reason"]
     element = page.get_by_test_id("prism-audio-element")
-    page.wait_for_function(f"{PLAYER}.error || {PLAYER}.currentTime > 0.4", timeout=12_000)
+    page.wait_for_function(f"{PLAYER}.error || {PLAYER}.currentTime > 0.4", timeout=60_000)
     state = element.evaluate("audio => [audio.error?.code, audio.readyState, audio.duration, audio.currentTime]")
     print(f"[listen] {[response.json()['decision_reason'] for response in sessions]}, state {state}")
     assert not state[0] and state[1] >= 2 and abs(state[2] - 24) < 0.15, state
@@ -121,7 +126,7 @@ def listen(ctx, prepared):
         timeline.press("End")
     assert seek.value.ok, (seek.value.request.post_data_json['start_position_ms'], seek.value.status, seek.value.json().get('message'))
     assert abs(seek.value.json()["stream_start_ms"] - 23000) < 100
-    page.wait_for_function(f"{PLAYER}.readyState >= 2 && !{PLAYER}.seeking && {PLAYER}.currentTime > 23.8", timeout=10_000)
+    page.wait_for_function(f"{PLAYER}.readyState >= 2 && !{PLAYER}.seeking && {PLAYER}.currentTime > 23.8", timeout=30_000)
     assert element.evaluate("audio => audio.paused")
     with page.expect_response(SESSION) as back:
         timeline.press("ArrowLeft")
@@ -156,10 +161,9 @@ def listen(ctx, prepared):
 
     session_id, request = seek_holding_segment("ArrowLeft")
     api("DELETE", f"/api/v1/transcode/{session_id}", token=token)
-    with page.expect_response(lambda response: response.url == request.request.url) as missing:
-        request.continue_()
-    assert missing.value.status == 404
-    page.get_by_test_id("mini-player-subtitle").filter(has_text="stream ended").wait_for(timeout=7000)
+    # A playlist request that waits for the next segment may hear of it first and cancel this one.
+    request.continue_()
+    page.get_by_test_id("mini-player-subtitle").filter(has_text="stream ended").wait_for(timeout=30_000)
     before = len(sessions)
     with page.expect_response(SESSION) as retry:
         toggle.click()
@@ -169,16 +173,17 @@ def listen(ctx, prepared):
     hear(element, 440)
     _, request = seek_holding_segment("Home")
     request.fulfill(status=403, body="forbidden")
-    page.get_by_test_id("mini-player-subtitle").filter(has_text="no longer have access").wait_for(timeout=7000)
+    page.get_by_test_id("mini-player-subtitle").filter(has_text="no longer have access").wait_for(timeout=30_000)
     assert element.evaluate("audio => audio.paused && !audio.hasAttribute('src')")
+    began = time.monotonic()
     with page.expect_response(SESSION) as direct:
         page.get_by_test_id("mini-player").get_by_role("button", name="Next", exact=True).click()
-        page.get_by_test_id("mini-player-title").filter(has_text=SONGS[1][0]).wait_for(timeout=5000)
+        page.get_by_test_id("mini-player-title").filter(has_text=SONGS[1][0]).wait_for(timeout=30_000)
     assert direct.value.json()["delivery"] == "worker_stream" and direct.value.request.post_data_json["item_id"] == items[1]
     assert not direct.value.request.post_data_json["start_position_ms"]
     frequency = hear(element, 880)
-    position = element.evaluate("audio => audio.currentTime")
-    assert position < 2 and len(sessions) == before + 3, (position, len(sessions))
+    position = started_near(element, 0, began)
+    assert len(sessions) == before + 3, len(sessions)
     assert [response.json()["session_id"] for response in sessions[:-1]] == [job for job, _ in stopped]
     assert all(status == 204 for _, status in stopped), stopped
     page.unroute(first_segment, intercept_first_segment)
@@ -229,12 +234,14 @@ def listen(ctx, prepared):
         timeline.press("ArrowLeft")
     assert earlier.value.ok and earlier.value.json()["media_file_id"] == chapters[0]["media_file_id"]
     page.wait_for_function(f"{PLAYER}.readyState >= 2 && !{PLAYER}.seeking && Math.abs({PLAYER}.currentTime - 5) < 0.15")
-    with page.expect_response(SESSION, timeout=10_000) as continued:
+    began = time.monotonic()
+    with page.expect_response(SESSION, timeout=30_000) as continued:
         toggle.click()
     assert continued.value.ok and continued.value.json()["media_file_id"] == chapters[1]["media_file_id"]
     assert not continued.value.request.post_data_json["start_position_ms"]
     frequency = hear(element, 660)
-    assert element.evaluate("audio => !audio.paused && audio.playbackRate === 1.5 && audio.currentTime < 2")
+    assert element.evaluate("audio => !audio.paused && audio.playbackRate === 1.5")
+    started_near(element, 0, began)
     with page.expect_response(lambda response: response.request.method == "DELETE" and "/transcode/" in response.url):
         page.get_by_test_id("mini-player").get_by_role("button", name="Stop", exact=True).click()
     jobs = [resp.json()["session_id"] for resp in sessions if resp.json()["delivery"] == "worker_hls"]
@@ -256,13 +263,13 @@ def mixed_library(media):
 def mixed_progress(api):
     _, chapters = tracks(api)
     book = listen_item(api, "audiobook", BOOK)
-    episode = wait_until(lambda: listen_item(api, "podcast_episode", "The Long Wave"), 35, "podcast")
+    episode = wait_until(lambda: listen_item(api, "podcast_episode", "The Long Wave"), 120, "podcast")
 
     def all_songs():
         songs = api("GET", "/api/v1/listen/items?kind=track")
         return songs if len(songs) == 20 else None
 
-    songs = wait_until(all_songs, 35, "twenty songs")
+    songs = wait_until(all_songs, 120, "twenty songs")
     positions = [(book, 10000), (episode, 5250)] + [(song, 2000) for song in songs]
     for item, position in positions:
         api("PUT", f"/api/v1/progress/{item['id']}", {
@@ -285,8 +292,9 @@ def resume_shelves(ctx, prepared):
             ("podcasts", episode, 5250, 550),
         ]:
             page.get_by_test_id(f"browse-tile-{category}").click()
-            heading.wait_for(timeout=7000)
+            heading.wait_for(timeout=30_000)
             card = heading.locator("../..").get_by_test_id(f"audio-card-{item['title']}-play")
+            began = time.monotonic()
             with page.expect_response(SESSION) as opened:
                 card.press("Enter")
             request = opened.value.request.post_data_json
@@ -296,8 +304,7 @@ def resume_shelves(ctx, prepared):
                 assert opened.value.json()["media_file_id"] == second["media_file_id"]
             element = page.get_by_test_id("prism-audio-element")
             measured = hear(element, tone)
-            seconds = element.evaluate("audio => audio.currentTime")
-            assert offset / 1000 - 0.1 <= seconds < offset / 1000 + 2, seconds
+            seconds = started_near(element, offset / 1000, began)
             print(f"[ok] After twenty newer songs, {category} resumed at {seconds:.3f} s in file, {measured} Hz")
             page.get_by_test_id("mini-player").get_by_role("button", name="Stop", exact=True).click()
             page.get_by_test_id("mini-player").wait_for(state="hidden")
@@ -349,8 +356,12 @@ def finished_titles(ctx, prepared):
         return api("GET", f"/api/v1/items/{item['id']}")["summary"]["progress"]
 
     def session_from(button):
-        with page.expect_response(SESSION, timeout=60000) as opened:
-            button.press("Enter")
+        try:
+            with page.expect_response(SESSION, timeout=60000) as opened:
+                button.press("Enter")
+        except PlaywrightTimeoutError:
+            raise AssertionError("nothing played", page.evaluate("document.activeElement?.outerHTML?.slice(0, 200)"),
+                                 page.get_by_test_id("mini-player").all_inner_texts(), page.inner_text("main")[:400]) from None
         request = opened.value.request.post_data_json
         assert opened.value.ok, opened.value.status
         stream["start"] = (opened.value.json().get("stream_start_ms") or 0) / 1000
@@ -427,8 +438,8 @@ def finished_titles(ctx, prepared):
         ]:
             for seconds, expected in ((290, 0), (120, 120_000)):
                 assert leave_at(film, seconds)["completed"] == (expected == 0)
-                go(page, "watch")
                 page.reload()
+                go(page, "watch")
                 page.get_by_test_id(f"media-card-{FILM}").first.wait_for()
                 assert session_from(start()) == (film["id"], expected), (name, seconds)
                 page.get_by_test_id("close-player-btn").press("Enter")

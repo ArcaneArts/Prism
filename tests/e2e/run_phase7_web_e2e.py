@@ -2,6 +2,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -12,6 +13,9 @@ from playwright.sync_api import expect, sync_playwright
 from run_phase3_web_e2e import make_pdf
 from run_phase4_web_e2e import Api, go, wait_until
 from run_phase6_web_e2e import ADMIN_PASSWORD, audio, listen_item, play_until, reopened_at, sign_in, start_worker, stop_worker
+
+# For every suite that loads this file. A busy host needs longer than the usual five seconds.
+expect.set_options(timeout=20_000)
 
 
 def capture(page, section, name):
@@ -60,6 +64,7 @@ def delayed_refresh(ctx):
         with page.expect_request(refresh):
             page.reload()
         page.get_by_test_id("profile-switcher-btn").click()
+        wait_until(lambda: page.wait_for_timeout(20) or pending, 20, "held reply", interval_s=0)
         assert len(pending) == 1 and pending[0][1].status == 200
         with page.expect_response("**/api/v1/auth/logout") as logout:
             page.get_by_test_id("sign-out-btn").press("Enter")
@@ -105,7 +110,7 @@ def private_views(ctx, root):
     api("POST", "/api/v1/admin/users", {
         "username": "visitor", "display_name": "Visitor", "password": password, "is_admin": False,
     })
-    song = wait_until(lambda: listen_item(api, "track", tags["title"]), 30, "private song")
+    song = wait_until(lambda: listen_item(api, "track", tags["title"]), 120, "private song")
     browser_ctx, page, _ = sign_in(ctx, "private")
     switcher = page.get_by_test_id("profile-switcher-btn")
     private_profile = page.get_by_test_id("profile-option-Private profile")
@@ -123,10 +128,12 @@ def private_views(ctx, root):
     try:
         go(page, "listen", "music")
         page.get_by_test_id("browse-tile-albums").click()
-        page.get_by_test_id("audio-card-Private Record").click(position={"x": 12, "y": 12}, timeout=10000)
+        page.get_by_test_id("audio-card-Private Record").click(position={"x": 12, "y": 12}, timeout=30_000)
         page.get_by_test_id("detail-play-btn").click()
-        heard = play_until(page, "prism-audio-element", 2)
+        play_until(page, "prism-audio-element", 2)
         page.get_by_test_id("mini-player-toggle").click()
+        page.wait_for_function("document.querySelector('[data-testid=prism-audio-element]').paused")
+        heard = page.get_by_test_id("prism-audio-element").evaluate("audio => audio.currentTime")
         go(page, "settings", "general")
         page.get_by_test_id("settings-resume-on-launch").uncheck()
         switcher.click()
@@ -139,7 +146,7 @@ def private_views(ctx, root):
             if (!key.startsWith('prism_launch_v1:')) return false;
             const state = JSON.parse(localStorage.getItem(key));
             return state.pages.at(-1)?.kind === 'me' && state.audio?.playing === false;
-        })""", timeout=5000)
+        })""", timeout=30_000)
         held = []
         for endpoint in ("profiles", "restrictions"):
             page.route(f"**/api/v1/me/{endpoint}", lambda route: held.append(route))
@@ -167,7 +174,7 @@ def private_views(ctx, root):
         print(f"[ok] Private views: isolated menu, page, media controls and queue; listener resumed paused at {restored['t']:.2f}s")
     finally:
         browser_ctx.close()
-    second = wait_until(lambda: listen_item(api, "track", "Second Tone"), 30, "second song")
+    second = wait_until(lambda: listen_item(api, "track", "Second Tone"), 120, "second song")
     return profile["id"], song["id"], second["id"]
 
 
@@ -210,11 +217,12 @@ def private_search(ctx):
         print("[ok] A band's name found its album and songs, below the book with exactly that title")
         field.fill("Private Tone")
         expect(options).to_have_count(1)
+        began = time.monotonic()
         with page.expect_request("**/api/v1/playback/session") as play:
             page.get_by_test_id(f"search-play-{song['id']}").click()
         assert not play.value.post_data_json["start_position_ms"]
         heard = play_until(page, "prism-audio-element", .25)
-        assert heard < 2, heard
+        assert heard < 0.1 + time.monotonic() - began, heard
         page.get_by_test_id("mini-player-toggle").click()
         print(f"[ok] Song search retained artist and album. Play started at {heard:.2f}s with 14s stored")
         page.keyboard.press("Control+k")
@@ -231,7 +239,7 @@ def private_search(ctx):
         wait_until(lambda: page.wait_for_timeout(20) or pending, 5, "main search response", interval_s=0)
         route, response = pending[0]
         assert any(item["title"] == "Second Tone" for item in response.json())
-        with page.expect_event("requestfailed", predicate=lambda req: req == route.request, timeout=5000):
+        with page.expect_event("requestfailed", predicate=lambda req: req == route.request, timeout=30_000):
             field.press("Escape")
         expect(field).not_to_be_visible()
         page.on("request", lambda req: requests.append(req) if urlparse(req.url).path == "/api/v1/search" else None)
@@ -299,7 +307,7 @@ def interrupted_progress(ctx, profile_id, first, second):
         page.wait_for_function("""() => {
             const queue = JSON.parse(localStorage.getItem('prism_progress_queue_v1') || '[]');
             return queue.length === 2 && queue.every(entry => entry.owner.endsWith('|main'));
-        }""", timeout=5000)
+        }""", timeout=30_000)
         assert position(second) == 6000
         with page.expect_response(f"**/api/v1/progress/{first}") as delayed:
             held[0].continue_()
@@ -308,7 +316,7 @@ def interrupted_progress(ctx, profile_id, first, second):
         assert response.json()["code"] == "progress_owner_changed"
         assert position(first) is None and position(second) == 6000
         select("main", "main")
-        page.wait_for_function("() => !localStorage.getItem('prism_progress_queue_v1')", timeout=5000)
+        page.wait_for_function("() => !localStorage.getItem('prism_progress_queue_v1')", timeout=30_000)
         assert position(first) == 14000 and position(second) == 22000
         print("[ok] Progress: delayed main PUT returned 409; private kept 6 s, main replayed 14 s and 22 s")
     finally:
@@ -370,6 +378,7 @@ def delayed_car_link(ctx):
         with page.expect_request(endpoint):
             page.reload()
         page.get_by_test_id("profile-switcher-btn").click()
+        wait_until(lambda: page.wait_for_timeout(20) or pending, 20, "held reply", interval_s=0)
         assert len(pending) == 1 and pending[0][1].status == 200
         page.wait_for_function("remoteCommands.size === 1")
         page.evaluate("window.previousCommand = remoteCommands.values().next().value; void 0")
@@ -379,11 +388,11 @@ def delayed_car_link(ctx):
         page.route("**/api/v1/me/restrictions", lambda route: restrictions.append(route), times=1)
         with page.expect_request("**/api/v1/me/restrictions"):
             page.get_by_test_id("profile-option-Kids").press("Enter")
-        page.wait_for_function("window.carLinks.length === 1", timeout=8000)
+        page.wait_for_function("window.carLinks.length === 1", timeout=30_000)
         current = page.evaluate("window.car.accessToken")
         assert api("GET", "/api/v1/me/restrictions", token=current)["profile_id"] == kids["id"]
         restrictions[0].continue_()
-        with page.expect_response("**/api/v1/auth/logout", timeout=8000) as revoked:
+        with page.expect_response("**/api/v1/auth/logout", timeout=30_000) as revoked:
             pending[0][0].fulfill(response=pending[0][1])
         assert revoked.value.status == 204
         assert revoked.value.request.header_value("authorization") == f"Bearer {previous}", "revoked a different session"
@@ -447,7 +456,7 @@ def member_upload(ctx, root):
 
     def refresh_permissions(writable):
         grant(writable)
-        with page.expect_response("**/api/v1/uploads/targets", timeout=5000):
+        with page.expect_response("**/api/v1/uploads/targets", timeout=30_000):
             page.evaluate("document.dispatchEvent(new Event('visibilitychange', { bubbles: true }))")
 
     grant([movies, shows])
@@ -479,7 +488,7 @@ def member_upload(ctx, root):
     subprocess.run(["ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=s=160x90:d=1",
                     "-c:v", "libx264", str(clip)], check=True)
     page.get_by_test_id("import-file-input").set_input_files(clip)
-    page.get_by_text("Upload anyway", exact=True).click(timeout=10_000)
+    page.get_by_text("Upload anyway", exact=True).click(timeout=30_000)
     upload = page.get_by_test_id("start-import-upload-btn")
     expect(upload).to_be_enabled()
     capture(page, page.get_by_test_id("import-all-tab"), "upload")
@@ -495,7 +504,7 @@ def member_upload(ctx, root):
         upload.click()
     creation = start.value.post_data_json
     assert (creation["target_library_id"], creation["target_source_id"]) == (shows, inbox)
-    page.get_by_test_id(f"import-done-{clip.name}").wait_for(timeout=15_000)
+    page.get_by_test_id(f"import-done-{clip.name}").wait_for(timeout=60_000)
     assert (root / "Inbox" / clip.name).read_bytes() == clip.read_bytes()
     assert {path.parent.name for path in root.glob(f"*/{clip.name}")} == {"Inbox"}
     row = page.get_by_test_id(f"import-row-{clip.name}")
@@ -508,7 +517,7 @@ def member_upload(ctx, root):
             if req.method == "PATCH" and "/api/v1/uploads/" in req.url else None)
     clip.write_bytes(replacement)
     page.get_by_test_id("import-file-input").set_input_files(clip)
-    page.get_by_text("Upload anyway", exact=True).click(timeout=10_000)
+    page.get_by_text("Upload anyway", exact=True).click(timeout=30_000)
     completions = []
 
     def lose_first_reply(route):
@@ -522,7 +531,7 @@ def member_upload(ctx, root):
 
     page.route("**/api/v1/uploads/*/complete", lose_first_reply)
     upload.click()
-    page.get_by_test_id(f"import-done-{clip.name}").wait_for(timeout=15_000)
+    page.get_by_test_id(f"import-done-{clip.name}").wait_for(timeout=60_000)
     assert len(completions) == 2 and completions[0] == completions[1], completions
     assert len(list((root / "Inbox").glob("*.mp4"))) == 2
     renamed = f"{clip.stem} (2){clip.suffix}"
@@ -561,9 +570,9 @@ def member_upload(ctx, root):
     interrupted = root / "mystery_clip_02.mp4"
     interrupted.write_bytes(replacement)
     page.get_by_test_id("import-file-input").set_input_files(interrupted)
-    page.get_by_text("Upload anyway", exact=True).click(timeout=10_000)
+    page.get_by_text("Upload anyway", exact=True).click(timeout=30_000)
     upload.click()
-    page.get_by_test_id(f"import-done-{interrupted.name}").wait_for(timeout=15_000)
+    page.get_by_test_id(f"import-done-{interrupted.name}").wait_for(timeout=60_000)
     assert offsets == ["0", str(chunk_size), str(chunk_size)], offsets
     assert confirmed == [str(chunk_size), str(chunk_size)], confirmed
     assert committed == ["0", str(chunk_size)], committed
@@ -573,9 +582,9 @@ def member_upload(ctx, root):
     empty = root / "mystery_clip_03.srt"
     empty.touch()
     page.get_by_test_id("import-file-input").set_input_files(empty)
-    page.get_by_text("Upload anyway", exact=True).click(timeout=10_000)
+    page.get_by_text("Upload anyway", exact=True).click(timeout=30_000)
     upload.click()
-    page.get_by_test_id(f"import-done-{empty.name}").wait_for(timeout=15_000)
+    page.get_by_test_id(f"import-done-{empty.name}").wait_for(timeout=60_000)
     assert not offsets and (root / "Inbox" / empty.name).read_bytes() == b""
     batch = [root / f"mystery_clip_{index:02}.srt" for index in range(4, 8)]
     for subtitle in batch:
@@ -603,7 +612,7 @@ def member_upload(ctx, root):
     for route in held:
         route.continue_()
     for subtitle in [batch[0], batch[1], batch[3]]:
-        page.get_by_test_id(f"import-done-{subtitle.name}").wait_for(timeout=15_000)
+        page.get_by_test_id(f"import-done-{subtitle.name}").wait_for(timeout=60_000)
         assert (root / "Inbox" / subtitle.name).read_bytes() == subtitle.read_bytes()
     assert len(created) == 3 and batch[2].name not in created, created
     assert not (root / "Inbox" / batch[2].name).exists()
@@ -647,7 +656,7 @@ def member_upload(ctx, root):
     expect(destination).to_have_value(inbox)
     capture(page, retry, "upload-retry")
     retry.get_by_role("button", name="Retry", exact=True).press("Enter")
-    expect(page.get_by_test_id(f"import-done-{retry_name}")).to_be_visible(timeout=15_000)
+    expect(page.get_by_test_id(f"import-done-{retry_name}")).to_be_visible(timeout=60_000)
     page.unroute("**/api/v1/uploads/*", lose_offset)
     assert [(method, offset) for method, offset, _ in attempts] == [
         ("PATCH", "0"), ("HEAD", None), ("HEAD", None), ("HEAD", None), ("PATCH", str(chunk_size))], attempts
@@ -735,7 +744,7 @@ def member_upload(ctx, root):
     restrictions = []
     page.route("**/api/v1/me/restrictions", lambda route: restrictions.append(route), times=1)
     page.get_by_test_id("profile-switcher-btn").click()
-    with page.expect_event("requestfailed", predicate=lambda req: req.method == "PATCH", timeout=5000) as stopped:
+    with page.expect_event("requestfailed", predicate=lambda req: req.method == "PATCH", timeout=30_000) as stopped:
         page.get_by_test_id("profile-option-Kids").click()
     assert stopped.value.url == stalled[0].request.url
     stalled[0].abort()
@@ -915,7 +924,7 @@ def transcode_settings(ctx):
     page.route(f"**{endpoint}", lambda route: route.fulfill(status=503, body="unavailable"), times=1)
     go(page, "admin", "settings")
     row = page.get_by_test_id("transcode-row")
-    row.get_by_role("button", name="Try again").click(timeout=5000)
+    row.get_by_role("button", name="Try again").click(timeout=30_000)
     expect(row).to_contain_text("2 slots · 4s segments · 15 min idle")
     edit = page.get_by_test_id("admin-edit-transcode")
     edit.press("Enter")

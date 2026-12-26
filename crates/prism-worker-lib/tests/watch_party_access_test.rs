@@ -215,7 +215,7 @@ impl Party {
 }
 
 async fn next(socket: &mut Socket) -> Value {
-    let frame = tokio::time::timeout(Duration::from_secs(5), socket.next())
+    let frame = tokio::time::timeout(Duration::from_secs(30), socket.next())
         .await
         .expect("room did not respond")
         .unwrap()
@@ -224,7 +224,7 @@ async fn next(socket: &mut Socket) -> Value {
 }
 
 async fn next_non_presence(socket: &mut Socket) -> Value {
-    tokio::time::timeout(Duration::from_secs(5), async {
+    tokio::time::timeout(Duration::from_secs(60), async {
         loop {
             let event = next(socket).await;
             if event["type"] != "members" {
@@ -243,7 +243,7 @@ async fn expect_closed(socket: &mut Socket) {
         "received a private frame after losing access: {event}"
     );
     assert!(matches!(
-        tokio::time::timeout(Duration::from_secs(2), socket.next())
+        tokio::time::timeout(Duration::from_secs(10), socket.next())
             .await
             .unwrap(),
         Some(Ok(Message::Close(_))) | None

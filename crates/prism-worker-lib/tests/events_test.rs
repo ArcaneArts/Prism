@@ -67,7 +67,7 @@ impl Socket {
         let started = Instant::now();
         while self.count(&pred) == 0 {
             assert!(
-                started.elapsed() < Duration::from_secs(15),
+                started.elapsed() < Duration::from_secs(60),
                 "{} never got {what}; got {:?}",
                 self.name,
                 self.events.lock().unwrap()
@@ -94,7 +94,7 @@ impl Socket {
                 return;
             }
             assert!(
-                started.elapsed() < Duration::from_secs(15),
+                started.elapsed() < Duration::from_secs(60),
                 "{} was never closed",
                 self.name
             );
@@ -451,9 +451,15 @@ async fn each_socket_gets_only_its_events() {
         json!({"profile_id": null, "pin": null, "password": "admin-password"}),
     )
     .await;
-    tokio::time::sleep(Duration::from_secs(6)).await;
-    state.activity.touch();
-    kids_ws.expect("admin events after leaving the kids profile", is("jobs_changed")).await;
+    let switched = Instant::now();
+    while kids_ws.count(&is("jobs_changed")) == 0 {
+        assert!(
+            switched.elapsed() < Duration::from_secs(60),
+            "no admin events after leaving the kids profile"
+        );
+        state.activity.touch();
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
 
     // An ended session closes its socket.
     call(&h, reqwest::Method::POST, &bob, "/api/v1/auth/logout", json!({})).await;

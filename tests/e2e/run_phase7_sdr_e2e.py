@@ -11,7 +11,7 @@ from run_phase6_web_e2e import go
 from run_phase7_audio_e2e import Api, FILM, VIDEO, prepare, run_media_test, sign_in, wait_until
 from run_phase7_encoder_e2e import SETTINGS
 from run_phase7_hdr_e2e import check_watch, movie, variants
-from run_phase7_mpv_e2e import SESSION, desktop, native_engine
+from run_phase7_mpv_e2e import BRIDGE, SESSION, desktop, native_engine, on_macos
 from run_phase7_native_hls_e2e import decode
 from run_phase7_renewal_e2e import run as run_remote
 from run_phase7_seek_e2e import close_player, observe_jobs
@@ -24,7 +24,7 @@ def play(page):
     video = page.get_by_test_id(VIDEO)
     video.wait_for()
     page.wait_for_function("media => !media.paused && media.readyState >= 2 && media.videoWidth && media.currentTime > .3",
-                           arg=video.element_handle(), timeout=15_000)
+                           arg=video.element_handle(), timeout=60_000)
     return video
 
 
@@ -85,7 +85,7 @@ def watch(ctx, item_id):
     with page.expect_response(SESSION) as swapped:
         page.get_by_role("combobox", name="Audio track", exact=True).select_option("2")
     page.wait_for_function("media => media.paused && media.readyState >= 2 && !media.seeking && media.currentTime > .2",
-                           arg=video.element_handle(), timeout=12_000)
+                           arg=video.element_handle(), timeout=60_000)
     assert swapped.value.request.post_data_json["audio_stream_index"] == 2
     check_watch(video, hdr, webm=True)
     converted(api, sessions[before:], item_id, hdr, 880)
@@ -116,7 +116,7 @@ def mpv(ctx, item_id):
         sessions, stopped = observe_jobs(page)
         page.get_by_test_id("detail-play-btn").click()
         stage = page.get_by_test_id("mpv-stage")
-        wait_until(lambda: int(stage.get_attribute("data-position-ms")) > 300, 10, "mpv SDR playback")
+        wait_until(lambda: int(stage.get_attribute("data-position-ms")) > 300, 60, "mpv SDR playback")
         assert "hevc" in sessions[0].request.post_data_json["capabilities"]["video_codecs"]
         converted(Api(ctx["base"], token), sessions, item_id, "HDR10", 440)
         close_player(page, sessions, stopped, 1)
@@ -126,4 +126,5 @@ def mpv(ctx, item_id):
 if __name__ == "__main__":
     run_media_test(lambda media: movie(media, "HDR10", webm=True), prepare, watch)
     run_remote(watch, fixture=lambda media: movie(media, "HLG", webm=True))
-    run_media_test(lambda media: movie(media, "HDR10"), prepare, mpv)
+    if on_macos("SDR conversion in mpv", BRIDGE):
+        run_media_test(lambda media: movie(media, "HDR10"), prepare, mpv)

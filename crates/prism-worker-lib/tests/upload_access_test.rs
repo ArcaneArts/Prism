@@ -588,7 +588,7 @@ async fn interrupted_local_publish_retries_without_stealing_another_file() {
         StatusCode::CONFLICT
     );
     let pool = importer.worker.worker.state.db.pool();
-    tokio::time::timeout(Duration::from_secs(15), async {
+    tokio::time::timeout(Duration::from_secs(60), async {
         loop {
             let row = catalog::get_upload_session(pool, expired)
                 .await

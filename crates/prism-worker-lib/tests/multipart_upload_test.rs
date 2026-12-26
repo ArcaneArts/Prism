@@ -312,7 +312,7 @@ async fn interrupted_publication(recovery: Recovery, encrypted: bool) {
             finish(&worker, upload, json!([receipt])).await.status(),
             StatusCode::CONFLICT
         );
-        tokio::time::timeout(std::time::Duration::from_secs(15), async {
+        tokio::time::timeout(std::time::Duration::from_secs(60), async {
             loop {
                 let session = catalog::get_upload_session(pool, upload)
                     .await

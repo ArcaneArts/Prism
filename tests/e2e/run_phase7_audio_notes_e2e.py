@@ -18,7 +18,7 @@ def spoken_library(media):
 def prepare(api):
     _, chapters = tracks(api)
     book = listen_item(api, "audiobook", BOOK)
-    episode = wait_until(lambda: listen_item(api, "podcast_episode", "The Long Wave"), 35, "podcast")
+    episode = wait_until(lambda: listen_item(api, "podcast_episode", "The Long Wave"), 120, "podcast")
     return book["id"], chapters, episode["id"]
 
 
@@ -67,7 +67,7 @@ def offline_audio(ctx, prepared):
                 base = chapters[1]["start_ms"] if item == book and target == 10000 else 0
                 expect(timeline).to_have_attribute("data-position-ms", str(target))
                 page.wait_for_function(f"{PLAYER}.paused && {PLAYER}.readyState >= 2 && !{PLAYER}.seeking && "
-                                       f"Math.abs({PLAYER}.currentTime * 1000 - {target - base}) < 150", timeout=8000)
+                                       f"Math.abs({PLAYER}.currentTime * 1000 - {target - base}) < 150", timeout=30_000)
             clock = element.evaluate("el => Math.round(el.currentTime * 1000)") + base
             browser.set_offline(True)
             page.get_by_test_id("audio-bookmark-btn").press("Enter")
@@ -79,7 +79,7 @@ def offline_audio(ctx, prepared):
             page.get_by_test_id("mini-player-expand").click()
             browser.set_offline(False)
             marks = wait_until(lambda: page.wait_for_timeout(30) or api("GET", path)["annotations"],
-                               8, "bookmark replay with panel closed", interval_s=0)
+                               10, "bookmark replay with panel closed", interval_s=0, exact=True)
             mark, = marks
             assert mark["kind"] == "bookmark" and mark["note_markdown"] == note
             assert mark["locator"]["type"] == "audio_time"
@@ -114,14 +114,14 @@ def after_restart(ctx, saved):
             assert download_notes(page) == markdown
             jump = mark.get_by_test_id("annotation-jump")
             if item == book:
-                with page.expect_response(SESSION, timeout=8000) as opened:
+                with page.expect_response(SESSION, timeout=30_000) as opened:
                     jump.press("Enter")
                 assert opened.value.json()["media_file_id"] == chapters[1]["media_file_id"]
                 position -= chapters[1]["start_ms"]
             else:
                 jump.press("Enter")
             page.wait_for_function(f"{PLAYER}.paused && {PLAYER}.readyState >= 2 && !{PLAYER}.seeking && "
-                                   f"Math.abs({PLAYER}.currentTime * 1000 - {position}) < 150", timeout=8000)
+                                   f"Math.abs({PLAYER}.currentTime * 1000 - {position}) < 150", timeout=30_000)
             page.get_by_test_id("mini-player-toggle").click()
             measured = hear(element, 660 if item == book else 550)
             print(f"[ok] After restart, second browser jumped to {text} while paused and decoded {measured} Hz")

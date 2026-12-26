@@ -538,7 +538,7 @@ async fn profile_changes_during_cast_startup_cannot_publish_an_old_link() {
         .json(&json!({"item_id":item,"receiver":"chromecast"}))
         .send();
     let finish_switch = async {
-        tokio::time::timeout(Duration::from_secs(20), async {
+        tokio::time::timeout(Duration::from_secs(60), async {
             while !sqlx::query_scalar::<_, bool>(
                 "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid)))",
             ).bind(blocker).fetch_one(pool).await.unwrap() {

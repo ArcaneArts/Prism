@@ -39,9 +39,9 @@ def output_limit(ctx, item):
         assert settings["max_output_mib"] == int(value or 0) and settings["max_concurrent_transcodes"] == 1
 
     edit.click()
-    save("2")
+    save("6")
     edit.click()
-    expect(output).to_have_value("2")
+    expect(output).to_have_value("6")
     page.get_by_test_id(f"media-card-{FILM}").first.click(position={"x": 20, "y": 20})
     sessions, stopped = observe_jobs(page)
     page.get_by_test_id("detail-play-btn").click()
@@ -64,18 +64,18 @@ def output_limit(ctx, item):
     save("")
     assert "#EXT-X-ENDLIST" not in (directory / "main.m3u8").read_text()
     started = time.monotonic()
-    wait_until(lambda: not directory.exists(), 8, "running conversion cleanup", 0.05)
+    wait_until(lambda: not directory.exists(), 180, "running conversion cleanup", 0.05)
     elapsed = time.monotonic() - started
     rows = api("GET", DASHBOARD)
     assert len(rows) == 1 and rows[0]["state"] == "failed" and not rows[0].get("transcode_session_id")
     assert rows[0]["id"] == job["session_id"]
     message = rows[0]["transcode_failure"]
-    assert "2 MiB limit per conversion" in message and not list(scratch.iterdir()), message
+    assert "6 MiB limit per conversion" in message and not list(scratch.iterdir()), message
     for path in (job["stream_url"], job["native_hls_url"]):
         status, _, payload = viewer("GET", path, raw=True)
         assert status == 404 and json.loads(payload) == {"code": "transcode_error", "message": message}
     retry = page.get_by_role("button", name="Retry playback")
-    retry.wait_for(timeout=10_000)
+    retry.wait_for(timeout=30_000)
     expect(page.get_by_role("alert")).to_have_text(message)
     assert len(sessions) == opens
     print(f"[ok] {message} Cleaned up in {elapsed:.2f}s after the settings change.")
@@ -89,16 +89,16 @@ def output_limit(ctx, item):
     tone = hear(video, 880)
     directory = scratch / fresh["session_id"]
     for name in ("main.m3u8", "low.m3u8"):
-        wait_until(lambda: "#EXT-X-ENDLIST" in (directory / name).read_text(), 20, name)
+        wait_until(lambda: "#EXT-X-ENDLIST" in (directory / name).read_text(), 180, name)
         url = ctx["base"] + urljoin(fresh["native_hls_url"], name)
         decode(url, 880)
         decoded = subprocess.run([
             "ffmpeg", "-nostdin", "-v", "error", "-xerror", "-i", url, "-map", "0:v:0", "-map", "0:a:0",
             "-f", "null", "-",
-        ], capture_output=True, timeout=20)
+        ], capture_output=True, timeout=120)
         assert decoded.returncode == 0 and not decoded.stderr, name
     total = sum(path.stat().st_size for path in directory.iterdir() if path.suffix in (".m4s", ".mp4", ".m3u8"))
-    assert total > 2 * 1024 * 1024 and video.evaluate("media => !media.error && media.currentTime > 4")
+    assert total > 6 * 1024 * 1024 and video.evaluate("media => !media.error && media.currentTime > 4")
     close_player(page, sessions, stopped, opens + 1)
     assert not list(scratch.iterdir())
     print(f"[ok] Retry reused the only slot, {total} bytes, both qualities decoded, Chromium played {tone} Hz")
@@ -119,4 +119,4 @@ def output_limit(ctx, item):
 
 
 if __name__ == "__main__":
-    run_movie_test(lambda media: movie(media, duration=20, gop=48), output_limit, pace_hls=True)
+    run_movie_test(lambda media: movie(media, duration=60, gop=48), output_limit, pace_hls=True)

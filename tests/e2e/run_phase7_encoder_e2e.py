@@ -106,7 +106,7 @@ if ('-f', 'hls') in zip(args, args[1:]):
         assert [file.name for file in Path.cwd().iterdir()] == ['.prism-hls']
     elif mode == 'software':
         start = args.index('-i')
-        args[start:start] = ['-readrate', '2']
+        args[start:start] = ['-readrate', '1']
 os.execv(binary, [binary, *args])
 """)
     wrapper.chmod(0o700)
@@ -125,7 +125,7 @@ def verify_output(api, job, limit):
             return payload
 
         name = f"{variant}.m3u8"
-        wait_until(lambda: b"#EXT-X-ENDLIST" in fetch(name), 15, "complete adaptive output")
+        wait_until(lambda: b"#EXT-X-ENDLIST" in fetch(name), 120, "complete adaptive output")
         playlist = fetch(name).decode().splitlines()
         lengths = [float(line[8:].split(",")[0]) for line in playlist if line.startswith("#EXTINF:")]
         assert len(lengths) == 5 and abs(sum(lengths) - 17.75) < 0.1, lengths
@@ -140,7 +140,7 @@ def verify_output(api, job, limit):
             probe = subprocess.run([
                 "ffprobe", "-v", "error", "-show_entries", "stream=codec_name,width,start_time:packet=stream_index,flags",
                 "-of", "json", "pipe:0",
-            ], input=fragment, capture_output=True, check=True, timeout=10)
+            ], input=fragment, capture_output=True, check=True, timeout=120)
             data = json.loads(probe.stdout)
             video, audio = data["streams"]
             assert (video["codec_name"], video["width"], audio["codec_name"]) == ("h264", width, "aac")
@@ -148,7 +148,7 @@ def verify_output(api, job, limit):
             starts.append(float(video["start_time"]))
             assert abs(starts[-1] - float(audio["start_time"])) < 0.1, (video, audio)
             subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-xerror", "-i", "pipe:0", "-f", "null", "-"],
-                           input=fragment, check=True, timeout=10)
+                           input=fragment, check=True, timeout=120)
         assert len(starts) == len(lengths)
         if limit is not None:
             # The policy counts a tail under two seconds with the preceding fragment.

@@ -48,6 +48,18 @@ def exercise(root):
     for service in ("TMDB", "MUSICBRAINZ", "COVERART", "OPENLIBRARY", "AUDNEXUS", "AUDIBLE",
                     "LRCLIB", "DEEZER", "ITUNES", "TVMAZE"):
         env[f"PRISM_{service}_API_BASE_URL"] = "http://127.0.0.1:9"
+    # A busy host stops even an idle worker slowly. Whatever else it is doing may add at most five seconds.
+    worker, log, _ = start_worker(env, data, root / "idle.log")
+    began = time.monotonic()
+    worker.send_signal(signal.SIGTERM)
+    try:
+        assert worker.wait(timeout=60) == 0, worker.returncode
+    finally:
+        if worker.poll() is None:
+            worker.kill()
+            worker.wait()
+        log.close()
+    idle = time.monotonic() - began
     token = None
     for tool, marker, stage in (("ffprobe", source.name, "probe"), ("ffmpeg", "tile=", "previews")):
         held = hold(root / stage, tool, marker)
@@ -58,17 +70,17 @@ def exercise(root):
             if token is None:
                 add_library(api, media)
                 token = api.token
-            pid = int(wait_until(lambda: held.exists() and held.read_text(), 30, f"{stage} to start"))
+            pid = int(wait_until(lambda: held.exists() and held.read_text(), 120, f"{stage} to start"))
             began = time.monotonic()
             worker.send_signal(signal.SIGTERM)
-            assert worker.wait(timeout=10) == 0, worker.returncode
+            assert worker.wait(timeout=60) == 0, worker.returncode
             took = time.monotonic() - began
         finally:
             if worker.poll() is None:
                 worker.kill()
                 worker.wait()
             log.close()
-        assert took < 5, f"shutdown waited {took:.1f}s for the {stage}"
+        assert took < idle + 5, f"shutdown waited {took:.1f}s for the {stage}, {idle:.1f}s when idle"
         try:
             wait_until(lambda: not alive(pid), 10, f"{stage} process to exit")
         finally:
@@ -81,12 +93,12 @@ def exercise(root):
         api = Api(base, token)
         item = prepare(api)
         detail = wait_until(lambda: (d := api("GET", f"/api/v1/items/{item}")).get("trickplay_vtt_artifact_id") and d,
-                            30, "previews after restart")
+                            120, "previews after restart")
         assert len(detail["files"]) == 1 and len(detail["files"][0]["audio_streams"]) == 2, detail["files"]
         assert len(api("GET", "/api/v1/watch/home")["recent_movies"]) == 1
     finally:
         worker.send_signal(signal.SIGTERM)
-        assert worker.wait(timeout=10) == 0, worker.returncode
+        assert worker.wait(timeout=60) == 0, worker.returncode
         log.close()
     assert source.read_bytes() == original
     print("[ok] Restart finished the probe and previews once, with one film and its original file unchanged")

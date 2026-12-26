@@ -79,8 +79,9 @@ final class CarEncryptedPlaybackLiveTests: XCTestCase {
             defer { audio.stop() }
             var failure: Error?
             audio.onError = { failure = $0 }
+            let began = Date()
             audio.load(itemId: item, startPositionMs: 5_000)
-            let deadline = Date().addingTimeInterval(15)
+            let deadline = Date().addingTimeInterval(60)
             while audio.positionMs < 5_500 {
                 if let failure { throw failure }
                 guard Date() < deadline else { throw URLError(.timedOut) }
@@ -91,7 +92,7 @@ final class CarEncryptedPlaybackLiveTests: XCTestCase {
             XCTAssertEqual(source.delivery, "s3_direct")
             XCTAssertEqual(source.url.host, "127.0.0.1")
             XCTAssertEqual(audio.player.currentItem?.status, .readyToPlay)
-            XCTAssertLessThan(audio.positionMs, 7_000)
+            XCTAssertLessThan(Double(audio.positionMs), 5_100 + 1_000 * Date().timeIntervalSince(began))
             if let vaultHit { await fulfillment(of: [vaultHit], timeout: 1) }
             var request = URLRequest(url: source.url, cachePolicy: .reloadIgnoringLocalCacheData)
             request.setValue("bytes=1024-1087", forHTTPHeaderField: "Range")
@@ -106,7 +107,7 @@ final class CarEncryptedPlaybackLiveTests: XCTestCase {
                 XCTAssertTrue(afterPause == bytes, "range changed after link expiry")
                 audio.seek(to: 22_000)
                 audio.setPlaying(true)
-                let resumedBy = Date().addingTimeInterval(10)
+                let resumedBy = Date().addingTimeInterval(60)
                 while audio.positionMs < 22_300 {
                     if let failure { throw failure }
                     guard Date() < resumedBy else { throw URLError(.timedOut) }
@@ -143,7 +144,7 @@ final class CarPlaybackLiveTests: XCTestCase {
         audio.onEnd = { ended += 1 }
         audio.onPositioned = { positioned += 1 }
         func wait(line: UInt = #line, _ condition: () -> Bool) async throws {
-            let deadline = Date().addingTimeInterval(15)
+            let deadline = Date().addingTimeInterval(60)
             while !condition() {
                 if let failure { throw failure }
                 guard Date() < deadline else {
@@ -160,6 +161,7 @@ final class CarPlaybackLiveTests: XCTestCase {
             XCTAssertTrue(active ? code == 200 : [401, 403, 404].contains(code), "HTTP \(code)")
         }
 
+        let began = Date()
         audio.load(itemId: track, startPositionMs: 8_000)
         try await wait { positioned == 1 && audio.player.currentTime().seconds >= 0.5 }
         let first = try XCTUnwrap(audio.source)
@@ -169,7 +171,8 @@ final class CarPlaybackLiveTests: XCTestCase {
         XCTAssertEqual(try XCTUnwrap(audio.durationMs), 24_000, accuracy: 100)
         audio.setPlaying(false)
         let saved = audio.positionMs
-        XCTAssertTrue((8_480...10_000).contains(saved), "resumed at \(saved) ms")
+        XCTAssertGreaterThanOrEqual(saved, 8_480)
+        XCTAssertLessThan(Double(saved), 8_100 + 1_000 * Date().timeIntervalSince(began))
         try await client.reportProgress(itemId: track, positionMs: saved, durationMs: audio.durationMs,
                                         playbackRate: 1, completed: false)
         try await checkLink(first, active: true)

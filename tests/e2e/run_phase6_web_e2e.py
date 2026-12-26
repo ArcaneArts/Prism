@@ -82,7 +82,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from playwright.sync_api import sync_playwright  # noqa: E402
 
-from run_phase2_web_e2e import pick_free_port, start_minio  # noqa: E402
+from run_phase2_web_e2e import pick_free_port, start_minio, stop_minio  # noqa: E402
 from run_phase3_web_e2e import make_epub  # noqa: E402
 from run_phase4_web_e2e import Api, go, wait_until  # noqa: E402
 
@@ -408,7 +408,7 @@ def sign_in(ctx, label, username="admin", password=ADMIN_PASSWORD, new_device=Fa
     page.get_by_test_id("auth-password").fill(password)
     page.get_by_test_id("auth-submit").click()
     # A new device opens wherever the account's last device was, maybe not on Watch.
-    page.get_by_test_id("desktop-sidebar" if new_device else "watch-tab").wait_for(state="attached", timeout=15_000)
+    page.get_by_test_id("desktop-sidebar" if new_device else "watch-tab").wait_for(state="attached", timeout=60_000)
     return bctx, page, session_token(page)
 
 
@@ -1316,7 +1316,7 @@ def section_link_renewal(ctx):
     try:
         wait_until(lambda: sigv4(host, "PUT", f"/{S3_BUCKET}") == 200, 60, "MinIO to take the bucket", interval_s=0.5)
         film = ctx["tmp"] / "s3" / f"{RENEW_FILM} (2021).webm"
-        webm(film, 40, 420)
+        webm(film, 90, 420)
         key = f"/{S3_BUCKET}/media/Movies/{RENEW_FILM} (2021)/{film.name}"
         assert sigv4(host, "PUT", key, film.read_bytes()) == 200
         title = "Incoming Tide"
@@ -1370,7 +1370,7 @@ def section_link_renewal(ctx):
         bctx.close()
         denied_renewal(ctx, library["id"], title, host)
     finally:
-        subprocess.run(["docker", "rm", "-f", "-v", minio_id], check=True, stdout=subprocess.DEVNULL)
+        stop_minio(minio_id)
 
 
 AUDIT_SIZES = (("phone", 390, 844), ("tablet", 820, 1180), ("desktop", 1280, 900), ("wide", 1920, 1080))
@@ -1603,7 +1603,9 @@ def start_worker(base_env, data_dir: Path, log_path: Path, *worker_args, port=No
     log_fh = open(log_path, "wb")
     proc = subprocess.Popen([str(WORKER_BIN), "--data-dir", str(data_dir), *worker_args], env=env, stdout=log_fh, stderr=subprocess.STDOUT)
     base = f"http://127.0.0.1:{port}"
-    for _ in range(120):
+    # A new data directory runs initdb and every migration first.
+    deadline = time.monotonic() + 180
+    while time.monotonic() < deadline and proc.poll() is None:
         try:
             with urllib.request.urlopen(f"{base}/api/v1/info", timeout=2) as r:
                 if r.status == 200:
@@ -1617,7 +1619,7 @@ def start_worker(base_env, data_dir: Path, log_path: Path, *worker_args, port=No
 def stop_worker(proc, log_fh):
     proc.send_signal(signal.SIGTERM)
     try:
-        proc.wait(timeout=15)
+        proc.wait(timeout=60)
     except subprocess.TimeoutExpired:
         proc.kill()
         proc.wait()

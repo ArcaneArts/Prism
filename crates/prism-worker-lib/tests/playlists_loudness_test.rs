@@ -845,7 +845,7 @@ async fn verify_interrupted_analysis(handle: PrismWorkerHandle, item: Uuid) {
     )
     .await
     .unwrap();
-    tokio::time::timeout(Duration::from_secs(10), async {
+    tokio::time::timeout(Duration::from_secs(60), async {
         while !handle.state.activity.snapshot().contains_key(&job.id) {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }

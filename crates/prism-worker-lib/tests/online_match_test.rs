@@ -247,7 +247,8 @@ async fn shutdown_requeues_a_blocked_catalog_request_and_restart_completes_it_on
         .unwrap();
         let started = tokio::time::Instant::now();
         let mut stop = std::pin::pin!(harness.worker.shutdown());
-        let stopped = tokio::time::timeout(Duration::from_secs(5), &mut stop).await;
+        // The provider request gives up by itself after 20 s.
+        let stopped = tokio::time::timeout(Duration::from_secs(15), &mut stop).await;
         pause.resume.notify_one();
         if stopped.is_err() {
             stop.await;

@@ -201,7 +201,7 @@ async fn phase2_six_type_scan_listen_read_podcasts_and_direct_encrypted_s3() {
         .unwrap();
 
     // 2. Wait for background worker to scan Music, Audiobooks, Video & Audio Podcasts, EPUB & PDF!
-    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(12);
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(90);
     let (listen_home, read_home, watch_home) = loop {
         let lh: ListenHomeResponse = http
             .get(format!("{base}/api/v1/listen/home"))

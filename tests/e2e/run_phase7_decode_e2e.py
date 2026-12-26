@@ -1,11 +1,14 @@
 """Recover from a real decoder rejection after the browser recognizes an MP4."""
 
 import sys
+import time
 
 sys.dont_write_bytecode = True
 
 from run_phase6_web_e2e import put_progress_from
-from run_phase7_audio_e2e import FILM, VIDEO, attach_meter, hear, prepare, run_media_test, sign_in
+from run_phase7_audio_e2e import (
+    APPLE_HLS, FILM, VIDEO, attach_meter, hear, on_macos, prepare, run_media_test, sign_in,
+)
 from run_phase7_native_hls_e2e import decode
 from run_phase7_partial_playback_e2e import movie
 from run_phase7_renewal_e2e import run as run_remote
@@ -24,7 +27,7 @@ def switch_audio(ctx, video, position, file_id):
     assert job["media_file_id"] == file_id and "decode" in job["decision_reason"]
     url = ctx["base"] + job["native_hls_url"]
     page.wait_for_function("""([media, url]) => media.src === url && media.paused && !media.seeking &&
-        media.readyState >= 2 && media.videoWidth > 0""", arg=[video.element_handle(), url], timeout=12_000)
+        media.readyState >= 2 && media.videoWidth > 0""", arg=[video.element_handle(), url], timeout=60_000)
     assert video.evaluate("video => video.playbackRate") == 1.25
     assert abs(job["stream_start_ms"] / 1000 + video.evaluate("video => video.currentTime") - position) < .12
     print(f"[ok] paused switch at {position:.3f} s kept conversion, 1.25x and track 2 ({decode(url, 880)} Hz)")
@@ -56,12 +59,13 @@ def watch(ctx, item_id, *, native=False, legacy=False):
         }, true);
     }""")
     page.get_by_test_id(f"media-card-{FILM}").first.click(position={"x": 20, "y": 20})
+    began = time.monotonic()
     page.get_by_test_id("detail-play-btn").click()
     video = page.get_by_test_id(VIDEO)
     alert = page.get_by_test_id("video-player-modal").get_by_role("alert")
     if ctx["s3_host"]:
         convert = page.get_by_role("button", name="Play through worker")
-        convert.or_(alert).wait_for(timeout=8000)
+        convert.or_(alert).wait_for(timeout=30_000)
         assert convert.is_visible() and len(sessions) == 1 and not renewals, (len(sessions), len(renewals))
         assert video.evaluate("video => video.paused")
         convert.press("Enter")
@@ -70,7 +74,7 @@ def watch(ctx, item_id, *, native=False, legacy=False):
         return document.querySelector('[data-testid=video-player-modal] [role=alert]') ||
             (video && !video.paused && !video.seeking && video.readyState >= 2 &&
              video.currentTime > ('nativeHls' in video.dataset ? .6 : 7.93));
-    }""", timeout=12_000)
+    }""", timeout=60_000)
     errors = page.evaluate("window.decodeErrors")
     assert sessions[0].json()["delivery"] == ("s3_direct" if ctx["s3_host"] else "worker_stream")
     assert sessions[0].request.post_data_json["start_position_ms"] == 7330
@@ -107,7 +111,7 @@ def watch(ctx, item_id, *, native=False, legacy=False):
         return [video.currentTime, [...draw.getImageData(30, 30, 1, 1).data]];
     }""")
     position += offset
-    assert 7.93 <= position < 12 and pixel[0] > 210 and max(pixel[1:3]) < 55, (position, pixel)
+    assert 7.93 <= position < 7.83 + time.monotonic() - began and pixel[0] > 210 and max(pixel[1:3]) < 55, (position, pixel)
     print(f"[ok] {len(sessions)} opens, {len(renewals)} renewals, red frame at {position:.3f} s, {tone} Hz")
     if native:
         switch_audio(ctx, video, position, sessions[0].json()["media_file_id"])
@@ -130,6 +134,7 @@ def local(ctx, item_id):
 
 if __name__ == "__main__":
     run_media_test(profile_one, prepare, local, webkit=True)
-    run_remote(lambda ctx, item_id: watch(ctx, item_id, native=True),
-               fixture=lambda media: movie(media, "vp9", "libopus", vp9_format="yuv444p10le"), webkit=True)
+    if on_macos("a refused S3 film converted for WebKit", APPLE_HLS):
+        run_remote(lambda ctx, item_id: watch(ctx, item_id, native=True),
+                   fixture=lambda media: movie(media, "vp9", "libopus", vp9_format="yuv444p10le"), webkit=True, link_ttl=None)
     run_media_test(profile_one, prepare, watch)

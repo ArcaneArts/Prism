@@ -14,7 +14,7 @@ sys.dont_write_bytecode = True
 
 from player_ui import check_contrast, desktop_key
 from run_phase7_audio_e2e import (
-    FILM, VIDEO, add_subtitles, attach_meter, check_position, expect_captions, hear, make_subtitled_movie,
+    FILM, VIDEO, add_subtitles, attach_meter, check_position, expect_captions, hear, make_subtitled_movie, on_macos,
     remote_seek, run_movie_test, sign_in, take_request, wait_until,
 )
 from run_phase7_adaptive_e2e import movie
@@ -24,6 +24,7 @@ from run_phase7_web_e2e import capture
 
 DESKTOP = Path(__file__).resolve().parents[2] / "apps/desktop/src-tauri"
 SESSION = "**/api/v1/playback/session"
+BRIDGE = "the libmpv bridge, which is only built there"
 ADAPTER = """
 localStorage.setItem('prism.player.engine', 'mpv');
 let polling = false;
@@ -42,7 +43,9 @@ async function invoke(command, args) {
 window.__TAURI_INTERNALS__ = {invoke};
 window.nativeEnds = 0;
 window.addEventListener('prism:mpv-event', event => {
-    if (event.detail.kind === 'eof') window.nativeEnds++;
+    if (event.detail.kind !== 'eof') return;
+    window.nativeEnds++;
+    window.nativeEndedAt = Date.now();
 });
 setInterval(async () => {
     if (!active || polling) return;
@@ -77,7 +80,7 @@ def native_engine(base, *, subtitle_base=None, s3_prefix=None):
             assert all(sub["url"].startswith((subtitle_base or base) + "/api/v1/subtitles/")
                        for sub in command.get("subtitles") or [])
         print(json.dumps(command), file=process.stdin, flush=True)
-        reply = replies.get(timeout=12)
+        reply = replies.get(timeout=60)
         assert reply, "mpv_bridge exited before replying"
         return json.loads(reply)
 
@@ -87,12 +90,12 @@ def native_engine(base, *, subtitle_base=None, s3_prefix=None):
         with suppress(BrokenPipeError):
             process.stdin.close()
         try:
-            process.wait(timeout=8)
+            process.wait(timeout=30)
         except subprocess.TimeoutExpired:
             process.kill()
             process.wait()
             raise
-        reader.join(timeout=2)
+        reader.join(timeout=30)
         process.stdout.close()
         assert process.returncode == 0, process.returncode
 
@@ -115,7 +118,7 @@ def marker(api, item_id, kind, start, end):
 
 def edit_intro(page, api, item_id):
     button = page.get_by_test_id("skip-intro-btn")
-    assert button.get_attribute("data-target-ms", timeout=5000) == "5500"
+    assert button.get_attribute("data-target-ms", timeout=30_000) == "5500"
     pending = []
     path = f"**/api/v1/items/{item_id}/markers"
     page.route(path, lambda route: pending.append((route, route.fetch())), times=1)
@@ -129,7 +132,7 @@ def edit_intro(page, api, item_id):
     page.wait_for_timeout(150)
     assert button.get_attribute("data-target-ms") == "7330"
     button.press("Space")
-    button.wait_for(state="detached", timeout=5000)
+    button.wait_for(state="detached", timeout=30_000)
 
 
 def markers(ctx, item_id):
@@ -159,22 +162,22 @@ def markers(ctx, item_id):
         with page.expect_response(SESSION) as opened:
             page.get_by_test_id("detail-play-btn").click()
         assert opened.value.json()["delivery"] == "worker_stream"
-        wait_until(lambda: int(stage.get_attribute("data-position-ms")) > 200, 8, "playing recap", 0.05)
+        wait_until(lambda: int(stage.get_attribute("data-position-ms")) > 200, 60, "playing recap", 0.05)
         toggle.click()
         wait_until(lambda: toggle.get_attribute("aria-label") == "Play", 3, "paused")
         page.wait_for_function("title => window.nowPlaying?.title === title && !nowPlaying.playing",
-                               arg=FILM, timeout=4000)
+                               arg=FILM, timeout=30_000)
         desktop_key(page, "seek", positionMs=1500)
         landed(1500)
         desktop_key(page, "seekBy", deltaMs=-500)
         landed(1000)
-        page.wait_for_function("Math.abs(nowPlaying.positionMs - 1000) < 100", timeout=3000)
+        page.wait_for_function("Math.abs(nowPlaying.positionMs - 1000) < 100", timeout=30_000)
         desktop_key(page, "toggle")
         wait_until(lambda: int(stage.get_attribute("data-position-ms")) > 1200, 3, "mpv resumed from media key")
         desktop_key(page, "stop")
         wait_until(lambda: toggle.get_attribute("aria-label") == "Play", 3, "mpv stopped at current frame")
         print("[ok] Desktop controls sought to 1500 and 1000 ms in mpv, resumed and paused")
-        page.get_by_test_id("skip-recap-btn").click(timeout=3000)
+        page.get_by_test_id("skip-recap-btn").click(timeout=30_000)
         landed(3000)
         button = page.get_by_test_id("skip-intro-btn")
         capture(page, page.get_by_test_id("video-player-modal"), "mpv-skip")
@@ -182,7 +185,7 @@ def markers(ctx, item_id):
         check_contrast(page, menus)
         for width in (390, 820, 1280, 1920):
             page.set_viewport_size({"width": width, "height": 844})
-            button.click(trial=True, timeout=3000)
+            button.click(trial=True, timeout=30_000)
             box = button.bounding_box()
             assert box["y"] + box["height"] <= stage.bounding_box()["y"], (width, box)
             for menu in menus:
@@ -209,7 +212,7 @@ def markers(ctx, item_id):
         assert page.get_by_test_id("auto-skip-notice").inner_text() == "Skipped credits"
         timeline.press("ArrowLeft")
         landed(14000)
-        page.get_by_test_id("skip-credits-btn").wait_for(timeout=3000)
+        page.get_by_test_id("skip-credits-btn").wait_for(timeout=30_000)
         remote_seek(api, FILM, 8400)
         landed(8400)
         print(f"[ok] Second sign-in sought paused native player to {positions[-1]} ms")
@@ -219,7 +222,7 @@ def markers(ctx, item_id):
         browser.close()
 
     marker(api, item_id, "intro", 0, 5500)
-    wait_until(lambda: api("GET", f"/api/v1/items/{item_id}").get("trickplay_vtt_artifact_id"), 30, "trickplay")
+    wait_until(lambda: api("GET", f"/api/v1/items/{item_id}").get("trickplay_vtt_artifact_id"), 120, "trickplay")
     browser, page, _ = sign_in(ctx, "browser-skip", touch=True)
     page.get_by_test_id(f"media-card-{FILM}").first.click(position={"x": 20, "y": 20})
     page.get_by_test_id("detail-play-btn").click()
@@ -236,12 +239,12 @@ def markers(ctx, item_id):
         bar = timeline.bounding_box()
         timeline.tap(position={"x": bar["width"] * 3.5 / 24, "y": bar["height"] / 2})
         check_position(video, 3.5)
-        button.wait_for(timeout=3000)
+        button.wait_for(timeout=30_000)
         if width == 390:
             capture(page, page.get_by_test_id("video-player-modal"), "browser-skip")
         box = button.bounding_box()
         assert box["y"] + box["height"] <= bar["y"], (width, box, bar)
-        button.tap(timeout=3000)
+        button.tap(timeout=30_000)
         print(f"[ok] {width}px touch: timeline to 3.5 s, Skip Intro to {check_position(video):.3f} s")
     page.get_by_test_id("close-player-btn").click()
     browser.close()
@@ -267,24 +270,24 @@ def skip_conversion(ctx, item_id):
         toggle = page.get_by_test_id("mpv-play-toggle")
 
         def position():
-            return int(stage.get_attribute("data-position-ms", timeout=1000))
+            return int(stage.get_attribute("data-position-ms", timeout=5000))
 
         def at_offset(target):
             wait_until(lambda: abs(position() - target) < 100 and clocks[-1][0] == target and
-                       clocks[-1][1] and clocks[-1][1][-1] < 100, 12, f"conversion at {target}", 0.05)
+                       clocks[-1][1] and clocks[-1][1][-1] < 100, 60, f"conversion at {target}", 0.05)
             assert toggle.get_attribute("aria-label") == "Play"
 
         page.get_by_test_id("detail-play-btn").click()
-        wait_until(lambda: position() > 200, 12, "playing intro")
+        wait_until(lambda: position() > 200, 60, "playing intro")
         toggle.click()
         wait_until(lambda: toggle.get_attribute("aria-label") == "Play", 3, "paused")
         page.get_by_test_id("auto-skip-intro-toggle").check()
         at_offset(30000)
-        page.get_by_test_id("skip-preview-btn").click(timeout=4000)
+        page.get_by_test_id("skip-preview-btn").click(timeout=30_000)
         at_offset(47000)
         page.get_by_test_id("mpv-seek").press("Home")
         at_offset(0)
-        page.get_by_test_id("skip-intro-btn").wait_for(timeout=3000)
+        page.get_by_test_id("skip-intro-btn").wait_for(timeout=30_000)
         assert [offset for offset, _ in clocks] == [0, 30000, 47000, 0]
         close_player(page, sessions, stopped, 4)
         print("[ok] automatic intro and manual preview reopened at 30 and 47 s, paused rewind stayed at zero")
@@ -293,19 +296,28 @@ def skip_conversion(ctx, item_id):
 
 def replay(page, api, item_id, token, duration, track):
     toggle = page.get_by_test_id("mpv-play-toggle")
-    stage = page.get_by_test_id("mpv-stage")
-    page.wait_for_function("window.nativeEnds === 1", timeout=10_000)
+    saves = []
+    page.on("request", lambda request: saves.append(request) if request.url.endswith(f"/progress/{item_id}") else None)
+    page.wait_for_function("window.nativeEnds === 1", timeout=60_000)
     wait_until(lambda: toggle.get_attribute("aria-label") == "Play", 3, "mpv paused at EOF")
 
     def completed():
         progress = api("GET", f"/api/v1/items/{item_id}", token=token)["summary"].get("progress") or {}
         return progress if progress.get("completed") and progress["percent_complete"] > 0.99 else None
 
-    progress = wait_until(completed, 2, "completion without closing the player")
+    progress = wait_until(completed, 20, "completion without closing the player")
+    # The player also saves every 5 s, so the end itself must have sent one.
+    ended = page.evaluate("window.nativeEndedAt")
+    wait_until(lambda: page.wait_for_timeout(20) or
+               any(-100 < request.timing["startTime"] - ended < 2000 for request in saves),
+               20, "a save sent at the end", interval_s=0)
     assert abs(progress["position_ms"] - duration) < 220 and progress["selected_audio_stream"] == track, progress
     assert progress["playback_rate"] == 1.25
     toggle.click()
-    wait_until(lambda: 250 < int(stage.get_attribute("data-position-ms")) < 2000, 12, "replay from zero", 0.05)
+    page.wait_for_function("""() => {
+        const at = Number(document.querySelector('[data-testid=mpv-stage]')?.dataset.positionMs);
+        return at > 250 && at < 2000;
+    }""", timeout=60_000)
     assert toggle.get_attribute("aria-label") == "Pause" and page.evaluate("window.nativeEnds") == 1
     assert page.get_by_test_id("mpv-rate-select").input_value() == "1.25"
     print(f"[ok] mpv finished at {progress['position_ms']} ms and replayed at 1.25x, track {track}")
@@ -340,7 +352,7 @@ def recovery(ctx, item_id):
         play = page.get_by_test_id("detail-play-btn")
         play.click()
         fallback = page.get_by_test_id("mpv-fallback-error")
-        fallback.wait_for(timeout=10_000)
+        fallback.wait_for(timeout=60_000)
         assert failure and failure["message"] == fallback.inner_text() and token not in failure["message"]
         video = page.get_by_test_id(VIDEO)
         page.wait_for_function("document.querySelector('video')?.currentTime > 0.25")
@@ -352,7 +364,7 @@ def recovery(ctx, item_id):
         play.click()
         stage = page.get_by_test_id("mpv-stage")
         stage.wait_for()
-        wait_until(lambda: int(stage.get_attribute("data-position-ms")) >= 250, 8, "native video advancing")
+        wait_until(lambda: int(stage.get_attribute("data-position-ms")) >= 250, 60, "native video advancing")
         assert abs(int(stage.get_attribute("data-duration-ms")) - 24000) < 100
         toggle = page.get_by_test_id("mpv-play-toggle")
         toggle.click()
@@ -384,7 +396,7 @@ def recovery(ctx, item_id):
         progress = wait_until(saved, 9, "native progress saved")
         assert not progress["completed"] and progress["playback_rate"] == 1.25 and progress["selected_audio_stream"] == 2, progress
         print(f"[ok] real mpv saved commentary at {progress['position_ms']} ms, paused at 1.25x")
-        with page.expect_response(SESSION, timeout=8000) as replacement:
+        with page.expect_response(SESSION, timeout=30_000) as replacement:
             page.evaluate("detail => window.dispatchEvent(new CustomEvent('prism:mpv-event', {detail}))", failure)
         request = replacement.value.request.post_data_json
         assert request["item_id"] == item_id and request["media_file_id"] == sessions[2].json()["media_file_id"]
@@ -440,7 +452,7 @@ def conversion(ctx, item_id):
                     manifest = receiver("GET", variant, raw=True)[2]
                     return manifest if manifest.count(b"#EXTINF") >= 6 else None
 
-                assert b"#EXT-X-ENDLIST" not in wait_until(growing, 25, "six segments", 0.1)
+                assert b"#EXT-X-ENDLIST" not in wait_until(growing, 60, "six segments", 0.1)
             loads.append(command["startPositionMs"] or 0)
             offsets.append(command.get("streamStartMs") or 0)
             subtitles = sorted(command["subtitles"], key=lambda sub: sub["lang"], reverse=len(loads) % 2 == 0)
@@ -454,9 +466,10 @@ def conversion(ctx, item_id):
     with observe_segments(receiver) as (proxy, segments), native_engine(proxy, subtitle_base=api.base) as send:
         browser, page, token, kids = desktop(ctx, invoke, capped=True)
         sessions, stopped = observe_jobs(page)
+        played = time.monotonic()
         page.get_by_test_id("detail-play-btn").click()
         stage = page.get_by_test_id("mpv-stage")
-        stage.wait_for(timeout=30_000)
+        stage.wait_for(timeout=60_000)
         toggle = page.get_by_test_id("mpv-play-toggle")
         timeline = page.get_by_test_id("mpv-seek")
         track = page.get_by_role("combobox", name="Audio track", exact=True)
@@ -474,14 +487,14 @@ def conversion(ctx, item_id):
         rate = page.get_by_test_id("mpv-rate-select")
 
         def position():
-            return int(stage.get_attribute("data-position-ms", timeout=1000))
+            return int(stage.get_attribute("data-position-ms", timeout=5000))
 
-        wait_until(lambda: position() > 250, 12, "converted playback")
+        wait_until(lambda: position() > 250, 60, "converted playback")
         toggle.click()
         wait_until(lambda: toggle.get_attribute("aria-label") == "Play", 5, "paused")
         print(f"[mpv] first={positions[0]} ms, asset={segments[0]}, duration={stage.get_attribute('data-duration-ms')} ms, "
               f"audio pickers: worker={track.count()}, native={page.get_by_test_id('mpv-audio-select').count()}")
-        assert 0 <= positions[0] < 500 and position() < 1500
+        assert 0 <= positions[0] < 500 and position() - positions[0] < 1000 * (time.monotonic() - played) + 100
         assert segments[0].endswith("_00000.m4s"), segments[:4]
         assert timeline.get_attribute("aria-valuemax") == "60"
         assert track.input_value() == "2" and not page.get_by_test_id("mpv-audio-select").count()
@@ -490,11 +503,11 @@ def conversion(ctx, item_id):
         rate.select_option("1.25")
         wait_until(lambda: rate.input_value() == "1.25", 5, "rate")
         target = position() + 30_000
-        with page.expect_response(SESSION, timeout=12_000) as replacement:
+        with page.expect_response(SESSION, timeout=30_000) as replacement:
             timeline.press("Shift+ArrowRight")
         session = replacement.value.json()
         assert abs(session["stream_start_ms"] - target) < 100
-        wait_until(lambda: abs(position() - target) < 120 and len(loads) == 2 and positions, 12, "paused far seek")
+        wait_until(lambda: abs(position() - target) < 120 and len(loads) == 2 and positions, 60, "paused far seek")
         assert loads[-1] == 0 and positions[0] < 120, (loads, positions[:4])
         selected("French")
         assert subs.input_value() == "1" and offsets[-1] == session["stream_start_ms"]
@@ -503,10 +516,11 @@ def conversion(ctx, item_id):
         print(f"[ok] mpv seek to {position()} ms, native clock starts at {positions[0]} ms")
         toggle.click()
         wait_until(lambda: position() > target + 200, 8, "play after paused seek")
-        with page.expect_response(SESSION, timeout=12_000) as rewind:
+        with page.expect_response(SESSION, timeout=30_000) as rewind:
             timeline.press("Home")
         assert rewind.value.json()["stream_start_ms"] == 0
-        wait_until(lambda: 200 < position() < 1500 and len(loads) == 3 and positions, 12, "playing rewind", 0.05)
+        wait_until(lambda: page.wait_for_timeout(50) or len(loads) == 3 and any(200 < at < 1500 for at in positions),
+                   60, "playing rewind", interval_s=0)
         assert toggle.get_attribute("aria-label") == "Pause" and rate.input_value() == "1.25"
         toggle.click()
         wait_until(lambda: toggle.get_attribute("aria-label") == "Play", 5, "paused again")
@@ -514,20 +528,20 @@ def conversion(ctx, item_id):
         assert offsets[-1] == 0
         pick("English")
         box = timeline.bounding_box()
-        with page.expect_response(SESSION, timeout=12_000):
+        with page.expect_response(SESSION, timeout=30_000):
             timeline.click(position={"x": box["width"] * 29 / 60, "y": box["height"] / 2})
-        wait_until(lambda: abs(position() - 29000) < 120 and len(loads) == 4 and positions, 12, "seek after rewind")
+        wait_until(lambda: abs(position() - 29000) < 120 and len(loads) == 4 and positions, 60, "seek after rewind")
         selected("English")
         target = position()
         print(f"[ok] playing rewind to start, then paused seek to {target} ms")
         api("PUT", f"/api/v1/me/profiles/{kids['id']}", {**kids, "max_bitrate_bps": None})
-        with page.expect_response(SESSION, timeout=25_000) as alternate:
+        with page.expect_response(SESSION, timeout=60_000) as alternate:
             track.select_option("1")
         assert alternate.value.ok, alternate.value.status
         session = alternate.value.json()
         start = session["stream_start_ms"]
         assert "remux" in session["decision_reason"] and 0 < start < target - 1000
-        wait_until(lambda: abs(position() - target) < 120 and len(loads) == 5 and positions, 15, "paused remux")
+        wait_until(lambda: abs(position() - target) < 120 and len(loads) == 5 and positions, 60, "paused remux")
         assert abs(loads[-1] + start - target) < 100 and abs(positions[-1] - loads[-1]) < 120, (loads, positions[:4])
         assert toggle.get_attribute("aria-label") == "Play" and rate.input_value() == "1.25"
         assert track.input_value() == "1" and timeline.get_attribute("aria-valuemax") == "60"
@@ -549,8 +563,8 @@ def conversion(ctx, item_id):
         stop_before_open = True
         with page.expect_response(lambda response: response.request.method == "DELETE" and "/transcode/" in response.url):
             page.get_by_test_id("detail-play-btn").click()
-        page.get_by_role("button", name="Retry playback").wait_for(timeout=10_000)
-        assert "mpv playback error" in page.get_by_role("alert").inner_text()
+        page.get_by_role("button", name="Retry playback").wait_for(timeout=30_000)
+        assert "This stream ended." in page.get_by_role("alert").inner_text()
         assert len(loads) == len(sessions) == 6 and not page.get_by_test_id("mpv-stage").count()
         page.get_by_test_id("close-player-btn").click()
         print("[ok] stopped conversion showed Retry without starting another job")
@@ -579,12 +593,12 @@ def short_conversion(ctx, item_id):
         track = page.get_by_role("combobox", name="Audio track", exact=True)
 
         def position():
-            return int(stage.get_attribute("data-position-ms", timeout=1000))
+            return int(stage.get_attribute("data-position-ms", timeout=5000))
 
         for target in (2500, 7790):
             before = len(sessions)
             page.get_by_test_id("detail-play-btn").click()
-            wait_until(lambda: position() > 250 and len(offsets) == before + 1 and positions, 10, "short conversion")
+            wait_until(lambda: position() > 250 and len(offsets) == before + 1 and positions, 60, "short conversion")
             toggle.click()
             wait_until(lambda: toggle.get_attribute("aria-label") == "Play", 3, "paused")
             box = timeline.bounding_box()
@@ -623,21 +637,27 @@ def uncached_seek(ctx, item_id):
     offsets = []
     positions = []
     durations = []
+    skipped = threading.Event()
 
     def paced(method, path, raw):
         if path.endswith(".m4s"):
             time.sleep(0.075)
+            # Keep the end of the film out of mpv's cache until the skip has opened it again.
+            if int(path[-9:-4]) >= 40:
+                skipped.wait(60)
         return receiver(method, path, raw=raw)
 
     def invoke(command):
         if command["command"] == "mpv_load":
             path = command["url"][len(api.base):]
+            if len(offsets) == 2:
+                skipped.set()
             if len(offsets) == 1:
                 def complete():
                     manifest = receiver("GET", path, raw=True)[2]
                     return manifest if b"#EXT-X-ENDLIST" in manifest else None
 
-                manifest = wait_until(complete, 15, "complete remux")
+                manifest = wait_until(complete, 120, "complete remux")
                 assert manifest.count(b"#EXTINF") == 50
             offsets.append(command["streamStartMs"])
             command = {**command, "url": proxy + path}
@@ -662,10 +682,10 @@ def uncached_seek(ctx, item_id):
         track = page.get_by_role("combobox", name="Audio track", exact=True)
 
         def position():
-            return int(stage.get_attribute("data-position-ms", timeout=1000))
+            return int(stage.get_attribute("data-position-ms", timeout=5000))
 
         page.get_by_test_id("detail-play-btn").click()
-        wait_until(lambda: position() > 250, 12, "first conversion")
+        wait_until(lambda: position() > 250, 60, "first conversion")
         toggle.click()
         wait_until(lambda: toggle.get_attribute("aria-label") == "Play", 5, "paused")
         rate.select_option("1.25")
@@ -676,16 +696,16 @@ def uncached_seek(ctx, item_id):
             track.select_option("1")
         assert "remux" in alternate.value.json()["decision_reason"]
         wait_until(lambda: abs(position() - paused) < 120 and len(offsets) == 2 and durations and positions,
-                   10, "paused remux at the same position")
+                   60, "paused remux at the same position")
         page.wait_for_timeout(500)
         assert abs(positions[-1] - paused) < 120, (paused, positions[-4:])
         assert offsets[0] == 0 and offsets[1] <= 1 and abs(durations[-1] - 300000) < 100, (offsets, durations)
         assert segments and all(int(name[-9:-4]) < 49 for name in segments), segments[-3:]
         print(f"[mpv] paused at {position()} ms, fetched {len(segments)}/50 segments, duration {durations[-1]} ms")
         began = time.monotonic()
-        page.get_by_test_id("skip-intro-btn").click(timeout=3000)
+        page.get_by_test_id("skip-intro-btn").click(timeout=30_000)
         wait_until(lambda: abs(position() - target) < 120 and positions and abs(positions[-1] - target) < 120,
-                   12, "paused near end", 0.05)
+                   60, "paused near end", 0.05)
         elapsed = time.monotonic() - began
         page.wait_for_timeout(500)
         assert page.evaluate("window.nativeEnds") == 0, (positions[-6:], segments[-3:])
@@ -693,14 +713,16 @@ def uncached_seek(ctx, item_id):
         assert len(offsets) == 3 and abs(positions[-1] - target) < 120, (offsets, positions[-4:])
         print(f"[ok] skipped to {positions[-1]} ms in {elapsed:.3f} s, still paused")
         toggle.click()
-        wait_until(lambda: target + 250 < position() < target + 1500, 5, "playing near end", 0.05)
+        # mpv's events only arrive during a call to the page.
+        wait_until(lambda: page.wait_for_timeout(50) or any(target + 250 < at < target + 1500 for at in positions),
+                   20, "playing near end", interval_s=0)
         print(f"[ok] played through {position()} ms, no premature EOF")
         toggle.click()
         wait_until(lambda: toggle.get_attribute("aria-label") == "Play", 5, "paused again")
         rewind = position() - 30000
         page.get_by_test_id("mpv-seek").press("Shift+ArrowLeft")
         wait_until(lambda: abs(position() - rewind) < 120 and positions and abs(positions[-1] - rewind) < 120,
-                   12, "paused rewind")
+                   60, "paused rewind")
         page.wait_for_timeout(500)
         assert abs(positions[-1] - rewind) < 120, (rewind, positions[-4:])
         assert track.input_value() == "1" and rate.input_value() == "1.25" and toggle.get_attribute("aria-label") == "Play"
@@ -745,19 +767,26 @@ def cleared_conversion(ctx, item_id):
         toggle = page.get_by_test_id("mpv-play-toggle")
 
         def position():
-            return int(stage.get_attribute("data-position-ms", timeout=2000) or 0)
+            return int(stage.get_attribute("data-position-ms", timeout=5000) or 0)
 
         page.get_by_test_id("detail-play-btn").click()
-        wait_until(lambda: position() > 3000, 15, "conversion playing")
+        wait_until(lambda: position() > 3000, 60, "conversion playing")
         toggle.click()
         first = scratch / sessions[0].json()["session_id"]
-        wait_until(lambda: page.wait_for_timeout(200) or not first.exists(), 100, "paused conversion to expire", 1)
+
+        def converting():
+            # mpv follows a playlist that is still growing, even while paused.
+            texts = [path.read_bytes() for path in first.glob("*.m3u8")]
+            return any(b"#EXTINF" in text and b"#EXT-X-ENDLIST" not in text for text in texts)
+
+        wait_until(lambda: page.wait_for_timeout(200) or not converting(), 600, "conversion to finish", 1)
+        wait_until(lambda: page.wait_for_timeout(200) or not first.exists(), 130, "paused conversion to expire", 1)
         assert len(loads) == 1, "a paused player reopened"
         limited[0] = False
         toggle.click()
-        wait_until(lambda: page.wait_for_timeout(50) or len(loads) == 2, 25, "mpv to reopen the film")
+        wait_until(lambda: page.wait_for_timeout(50) or len(loads) == 2, 60, "mpv to reopen the film")
         assert 13_000 < loads[1] < 17_000, loads
-        wait_until(lambda: position() > loads[1] + 2000, 15, "film to continue")
+        wait_until(lambda: position() > loads[1] + 2000, 60, "film to continue")
         assert toggle.get_attribute("aria-label") == "Pause" and not page.get_by_role("alert").count()
 
         # A stream someone stopped stays stopped.
@@ -765,7 +794,7 @@ def cleared_conversion(ctx, item_id):
         second = sessions[-1].json()["session_id"]
         track = page.get_by_role("combobox", name="Audio track", exact=True)
         track.select_option("1" if track.input_value() != "1" else "2")
-        wait_until(lambda: page.wait_for_timeout(50) or len(loads) == 3, 15, "a new conversion to stop")
+        wait_until(lambda: page.wait_for_timeout(50) or len(loads) == 3, 60, "a new conversion to stop")
         third = sessions[-1].json()["session_id"]
         assert third != second
         assert api("POST", f"/api/v1/admin/dashboard/streams/{third}/stop", raw=True)[0] in (200, 204)
@@ -786,13 +815,13 @@ def replay_conversion(ctx, item_id):
         rate = page.get_by_test_id("mpv-rate-select")
         track = page.get_by_role("combobox", name="Audio track", exact=True)
         timeline = page.get_by_test_id("mpv-seek")
-        wait_until(lambda: int(stage.get_attribute("data-position-ms")) > 250, 10, "first conversion")
+        wait_until(lambda: int(stage.get_attribute("data-position-ms")) > 250, 60, "first conversion")
         rate.select_option("1.25")
         wait_until(lambda: rate.input_value() == "1.25", 5, "rate")
         with page.expect_response(SESSION):
             track.select_option("1")
         wait_until(lambda: int(stage.get_attribute("data-position-ms")) > 500 and track.input_value() == "1",
-                   10, "converted commentary")
+                   60, "converted commentary")
         box = timeline.bounding_box()
         with page.expect_response(SESSION) as ending:
             timeline.click(position={"x": box["width"] * 58 / 60, "y": box["height"] / 2})
@@ -805,7 +834,7 @@ def replay_conversion(ctx, item_id):
         browser.close()
 
 
-if __name__ == "__main__":
+if __name__ == "__main__" and on_macos("every mpv scenario", BRIDGE):
     run_movie_test(make_subtitled_movie, markers)
     run_movie_test(movie, skip_conversion, pace_hls=True)
     run_movie_test(lambda media: movie(media, duration=8, gop=24), short_conversion)

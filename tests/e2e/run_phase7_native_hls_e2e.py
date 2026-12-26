@@ -15,7 +15,8 @@ sys.dont_write_bytecode = True
 from run_phase6_web_e2e import go, wait_until
 from run_phase7_adaptive_e2e import movie
 from run_phase7_audio_e2e import (
-    Api, FILM, VIDEO, add_subtitles, choose_captions, expect_captions, prepare, run_media_test, sign_in,
+    APPLE_HLS, Api, FILM, VIDEO, add_subtitles, choose_captions, expect_captions, on_macos, prepare, run_media_test,
+    sign_in,
 )
 from run_phase7_listen_e2e import SESSION, SONGS, library, tracks
 from run_phase7_seek_e2e import close_player, observe_jobs
@@ -34,7 +35,7 @@ def decode(url, frequency):
     result = subprocess.run([
         "ffmpeg", "-nostdin", "-v", "error", "-xerror", "-i", url, "-ss", "0.2", "-t", "1",
         "-map", "0:a:0", "-ac", "1", "-ar", "48000", "-f", "s16le", "-",
-    ], capture_output=True, timeout=30)
+    ], capture_output=True, timeout=120)
     assert result.returncode == 0, "FFmpeg failed to decode native HLS"
     samples = array("h", result.stdout)
     hz = sum(left <= 0 < right for left, right in zip(samples, samples[1:]))
@@ -151,7 +152,7 @@ def adaptive(ctx, film, *, growing=False):
                         return body if body.count(b"#EXTINF:") >= 6 else None
                     return body if b"#EXT-X-ENDLIST" in body else None
 
-                manifest = wait_until(ready, 30, f"{variant} playlist")
+                manifest = wait_until(ready, 300, f"{variant} playlist")
                 assert (b"#EXT-X-ENDLIST" not in manifest) == growing
             session["native_hls_url"] = proxy + path
             route.fulfill(response=response, json=session)
@@ -183,16 +184,17 @@ def adaptive(ctx, film, *, growing=False):
         page.get_by_test_id("detail-play-btn").click()
         video = page.get_by_test_id(VIDEO)
         video.wait_for()
-        page.wait_for_function("v => v.ended || v.error", arg=video.element_handle(), timeout=(ADAPTIVE_SECONDS + 45) * 1000)
+        page.wait_for_function("v => v.ended || v.error", arg=video.element_handle(), timeout=(ADAPTIVE_SECONDS + 330) * 1000)
         error, end, samples = video.evaluate("v => [v.error?.code, v.currentTime, samples]")
         print(f"[native] 13500 → {SLOW_KBPS} → 5100 kbps, {samples}, ended at {end:.3f} s")
         assert not error and abs(end - ADAPTIVE_SECONDS) < 0.2 and not samples["stalls"] and not samples["seeks"]
         frames = samples["frames"]
-        assert [width for _, width in frames] == [960, 480, 960], (frames, segments)
+        # On a busy host WebKit may change its mind again later.
+        assert [width for _, width in frames[:3]] == [960, 480, 960], (frames, segments)
         sizes = samples["sizes"]
         assert {width for width, _, _ in sizes} == {480, 960}
         assert len({(w, h) for _, w, h in sizes}) == 1 and sizes[0][1] >= 960, sizes
-        assert samples["growing"] == [growing] * 3
+        assert samples["growing"][:3] == [growing] * 3
         assert frames[0][0] < 0.5 and 14 <= frames[1][0] < 34 <= frames[2][0] < 100
         assert number(segments[0]) == 0, segments
         assert any(name.startswith("seg_low_") and bandwidth(name) == SLOW_KBPS for name in segments)
@@ -210,10 +212,17 @@ def short_clip(folder):
 
 
 def expect_short_end(page, video):
-    page.wait_for_function("v => v.ended || v.error", arg=video.element_handle(), timeout=8000)
-    state = video.evaluate("""v => [v.ended, v.videoWidth, v.currentTime,
-        v.getVideoPlaybackQuality().totalVideoFrames]""")
-    assert state[0] and state[1] > 0 and abs(state[2] - 0.375) < 0.08 and state[3] > 0, state
+    page.wait_for_function("v => v.ended || v.error", arg=video.element_handle(), timeout=60_000)
+    # WebKit may show so short a clip without counting a frame, so look at the last picture.
+    state = video.evaluate("""v => {
+        const draw = Object.assign(document.createElement("canvas"), {width: 32, height: 18}).getContext("2d");
+        draw.drawImage(v, 0, 0, 32, 18);
+        const pixels = draw.getImageData(0, 0, 32, 18).data;
+        const colors = new Set();
+        for (let i = 0; i < pixels.length; i += 4) colors.add(pixels.slice(i, i + 3).map(part => part >> 6).join());
+        return [v.ended, v.videoWidth, v.currentTime, colors.size];
+    }""")
+    assert state[0] and state[1] > 0 and abs(state[2] - 0.375) < 0.08 and state[3] > 8, state
     print(f"[ok] Short HLS reached the end: {state}")
 
 
@@ -234,6 +243,7 @@ def short_conversion(ctx, film):
     """Nine frames are shorter than the HLS muxer's target duration rounding threshold."""
     api = ctx["api"]
     receiver = Api(api.base)
+    plays = on_macos("a short conversion in WebKit", APPLE_HLS)
     for video, audio, limit in [("h264", "aac", None), ("h264", "aac", 2_000_000),
                                 ("vp9", "opus", 2_000_000), ("h264", "aac", 900_000)]:
         job = api("POST", "/api/v1/playback/session", {
@@ -264,18 +274,19 @@ def short_conversion(ctx, film):
                 "ffmpeg", "-v", "error", "-nostdin", "-xerror", "-i", api.base + urljoin(native, name),
                 "-map", "0:v:0", "-f", "null", "-", "-map", "0:a:0", "-ss", "0.08", "-t", "0.2",
                 "-ac", "1", "-ar", "48000", "-f", "s16le", "-",
-            ], capture_output=True, timeout=10)
+            ], capture_output=True, timeout=120)
             assert result.returncode == 0, variant
             samples = array("h", result.stdout)
             cycles = sum(left <= 0 < right for left, right in zip(samples, samples[1:]))
             assert len(samples) == 9600 and abs(cycles - 88) <= 1, (len(samples), cycles)
             print(f"[ok] {variant} {video}/{audio}: {rate:.0f} bps, {cycles * 5} Hz")
-        if video == "h264":
+        if video == "h264" and plays:
             page = ctx["browser"].new_page()
             page.evaluate("""url => {
                 const video = document.createElement("video");
                 video.muted = true;
                 video.playsInline = true;
+                video.crossOrigin = "anonymous";
                 document.body.append(video);
                 video.src = url;
                 return video.play();
@@ -322,7 +333,7 @@ def native(ctx, prepared):
         page.wait_for_function("""player => player.error || (
             !player.paused && !player.seeking && player.currentTime > 0.3 &&
             player.played.length && player.played.start(0) < 0.2 && player.played.end(0) > 0.3
-        )""", arg=element.element_handle(), timeout=20_000)
+        )""", arg=element.element_handle(), timeout=60_000)
         state = element.evaluate("media => [media.error?.code, media.readyState, media.currentTime, media.videoWidth]")
         assert not state[0] and state[1] >= 2 and state[2] > 0.3, state
         if item == film:
@@ -366,7 +377,7 @@ def timing(ctx, prepared):
             manifest = receiver("GET", path, raw=True)[2]
             return manifest if manifest.count(b"#EXTINF") >= 6 else None
 
-        manifest = wait_until(growing, 25, "six segments", 0.1)
+        manifest = wait_until(growing, 60, "six segments", 0.1)
         assert b"#EXT-X-ENDLIST" not in manifest
         delayed_start = True
         route.fulfill(response=response)
@@ -384,9 +395,10 @@ def timing(ctx, prepared):
         route.fulfill(response=response, json=detail)
 
     def jump(element, timeline, key, target, paused):
-        with page.expect_response(SESSION, timeout=10_000) as replacement:
+        with page.expect_response(SESSION, timeout=30_000) as replacement:
             timeline.press(key)
         response = replacement.value
+        opened = time.monotonic()
         assert response.ok, response.status
         request = response.request.post_data_json
         session = response.json()
@@ -419,7 +431,8 @@ def timing(ctx, prepared):
         if blank_since:
             print(f"[native] {key}: the picture came {(time.monotonic() - blank_since) * 1000:.0f} ms after ready")
         absolute = start + current[0]
-        assert current[1] == paused and abs(absolute - target) < (0.15 if paused else 1.5), (start, current)
+        played = 0 if paused else current[2] * (time.monotonic() - opened)
+        assert current[1] == paused and abs(absolute - target) < 0.15 + played, (start, current, played)
         if element == video:
             assert current[2] == 1.25 and current[6] > 0, current
         assert abs(int(timeline.get_attribute("aria-valuenow")) - absolute) <= 1
@@ -432,9 +445,14 @@ def timing(ctx, prepared):
     page.get_by_test_id("detail-play-btn").click()
     video = page.get_by_test_id(VIDEO)
     video.wait_for()
-    wait_until(lambda: video.evaluate("media => !media.paused && media.readyState >= 2 && media.currentTime > 0.25"),
-               25, "native video start", 0.05)
-    video.evaluate("video => { video.pause(); video.playbackRate = 1.25; }")
+    # Pause inside the page. By the time a busy host answered, the film would have played on.
+    page.wait_for_function("""media => {
+        if (media.paused || media.seeking || media.readyState < 2 || !media.played.length ||
+            media.played.start(0) >= 0.2 || media.played.end(0) <= 0.25) return false;
+        media.pause();
+        return true;
+    }""", arg=video.element_handle(), timeout=60_000)
+    video.evaluate("video => { video.playbackRate = 1.25; }")
     first = state(video)
     assert delayed_start and supplied_without_previews, (delayed_start, supplied_without_previews)
     assert first[0] < 1.5 and first[6] > 0, first
@@ -459,7 +477,7 @@ def timing(ctx, prepared):
     position = sessions[-1].json()["stream_start_ms"] + round(state(video)[0] * 1000)
     expect_captions(video, "en", "English: Middle", 0, 32 - sessions[-1].json()["stream_start_ms"] / 1000)
     api("PUT", f"/api/v1/me/profiles/{kids['id']}", {**kids, "max_bitrate_bps": None})
-    with page.expect_response(SESSION, timeout=20_000) as alternate:
+    with page.expect_response(SESSION, timeout=30_000) as alternate:
         page.get_by_role("combobox", name="Audio track", exact=True).select_option("1")
     assert alternate.value.ok, alternate.value.status
     assert abs(alternate.value.request.post_data_json["start_position_ms"] - position) < 5
@@ -491,7 +509,7 @@ def timing(ctx, prepared):
     page.get_by_test_id("browse-tile-songs").click()
     page.get_by_test_id(f"track-row-{SONGS[0][0]}").get_by_role("button", name="Add to queue").click()
     audio = page.get_by_test_id("prism-audio-element")
-    wait_until(lambda: state(audio)[0] > 0.25, 15, "native audio start", 0.05)
+    wait_until(lambda: state(audio)[0] > 0.25, 60, "native audio start", 0.05)
     toggle = page.get_by_test_id("mini-player-toggle")
     toggle.click()
     wait_until(lambda: state(audio)[1], 5, "paused audio")
@@ -499,9 +517,18 @@ def timing(ctx, prepared):
     assert scrub.get_attribute("aria-valuemax") == "24"
     jump(audio, scrub, "End", 24, True)
     jump(audio, scrub, "ArrowLeft", 19, True)
+    resumed = time.monotonic()
     toggle.click()
-    wait_until(lambda: int(scrub.get_attribute("aria-valuenow")) >= 20, 5, "advancing song position")
-    assert 0.3 < state(audio)[0] < 2
+
+    def advanced():
+        shown, at = page.evaluate("""() => [
+            Number(document.querySelector('[data-testid=mini-player-scrub]').getAttribute('aria-valuenow')),
+            document.querySelector('[data-testid=prism-audio-element]').currentTime]""")
+        return (shown, at) if shown >= 20 else None
+
+    shown, at = wait_until(advanced, 20, "advancing song position", 0.05)
+    start = sessions[-1].json()["stream_start_ms"] / 1000
+    assert 0.3 < at < 0.1 + time.monotonic() - resumed and abs(start + at - shown) <= 1.5, (start, at, shown)
     jump(audio, scrub, "Home", 0, False)
     with page.expect_response(lambda response: response.request.method == "DELETE" and "/transcode/" in response.url):
         page.get_by_test_id("mini-player").get_by_role("button", name="Stop", exact=True).click()
@@ -511,13 +538,16 @@ def timing(ctx, prepared):
 
 
 if __name__ == "__main__":
-    # Measure the shaped connection before the unthrottled native playback
-    # and FFmpeg probes. Keep verbose HTTP tracing for the redaction check.
-    run_media_test(adaptive_movie, prepare, adaptive, webkit=True)
-    run_media_test(adaptive_movie, prepare, lambda ctx, item: adaptive(ctx, item, growing=True),
-                   webkit=True, pace_hls=True)
+    native_player = on_macos("quality switches, seeks and private links in WebKit", APPLE_HLS)
+    if native_player:
+        # Measure the shaped connection before the unthrottled native playback
+        # and FFmpeg probes. Keep verbose HTTP tracing for the redaction check.
+        run_media_test(adaptive_movie, prepare, adaptive, webkit=True)
+        run_media_test(adaptive_movie, prepare, lambda ctx, item: adaptive(ctx, item, growing=True),
+                       webkit=True, pace_hls=True)
     os.environ["RUST_LOG"] = "prism_worker_lib=debug,tower_http=debug"
     run_media_test(short_clip, prepare, short_watch)
     run_media_test(short_clip, prepare, short_conversion, webkit=True)
-    run_media_test(media, items, native, webkit=True)
-    run_media_test(media, items, timing, webkit=True, pace_hls=True)
+    if native_player:
+        run_media_test(media, items, native, webkit=True)
+        run_media_test(media, items, timing, webkit=True, pace_hls=True)

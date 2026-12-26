@@ -59,7 +59,7 @@ def remux_request(item):
 def play(api, item):
     job = api("POST", "/api/v1/playback/session", remux_request(item))
     assert job["delivery"] == "worker_hls", job["delivery"]
-    wait_until(lambda: b"#EXT-X-ENDLIST" in api("GET", job["stream_url"], raw=True)[2], 15, "finished HLS")
+    wait_until(lambda: b"#EXT-X-ENDLIST" in api("GET", job["stream_url"], raw=True)[2], 120, "finished HLS")
     decode(api.base + job["native_hls_url"], 440)
     return job
 
@@ -86,7 +86,7 @@ try:
         stop_worker(peer, peer_log)
     assert peer.returncode == 0
     worker.kill()
-    assert worker.wait(timeout=10) == -signal.SIGKILL
+    assert worker.wait(timeout=60) == -signal.SIGKILL
 finally:
     stop_worker(worker, log)
 
@@ -148,7 +148,7 @@ try:
         result = subprocess.run([
             "ffmpeg", "-nostdin", "-v", "error", "-xerror", "-i", api.base + broken["native_hls_url"],
             "-f", "null", "-",
-        ], capture_output=True, timeout=15)
+        ], capture_output=True, timeout=60)
         sizes = [segment.stat().st_size for segment in (scratch / broken["session_id"]).glob("*.m4s")]
         raise AssertionError(f"published short HLS: HTTP 200, segment sizes={sizes}, decode exit={result.returncode}")
     assert status == 500 and json.loads(payload)["code"] == "transcode_error", status
@@ -221,7 +221,7 @@ try:
     partial = scratch / interrupted["session_id"]
     start = time.monotonic()
     worker.kill()
-    assert worker.wait(timeout=10) == -signal.SIGKILL
+    assert worker.wait(timeout=60) == -signal.SIGKILL
     wait_until(encoder_exited, 20, "FFmpeg exit after worker SIGKILL", 0.02)
     elapsed = time.monotonic() - start
     print(f"[crash] VP9 encoder released its lock in {elapsed:.2f}s; segments={len(list(partial.glob('*.m4s')))}")
@@ -297,20 +297,24 @@ try:
     assert defaults["idle_timeout_minutes"] == 15 and defaults["temp_cache_max_mb"] == 4096
     api("PUT", settings, {**defaults, "idle_timeout_minutes": 1})
     stale = play(api, item)
+    # Decoding ends some time after its last read. Read once more to know when the minute began.
+    before_read = time.monotonic()
+    assert api("GET", stale["stream_url"], raw=True)[0] == 200
     last_read = time.monotonic()
     stale_dir = override / stale["session_id"]
     active = play(api, item)
     assert api("DELETE", settings) == defaults
     restored = play(api, item)
-    time.sleep(30)
+    time.sleep(max(0, last_read + 30 - time.monotonic()))
     assert stale_dir.is_dir()
     assert api("GET", stale["stream_url"].rsplit("/", 1)[0] + "/.prism-hls", raw=True)[0] == 400
     segment = active["stream_url"].rsplit("/", 1)[0] + "/seg_00000.m4s"
     status, _, payload = api("GET", segment, raw=True)
     assert status == 200 and payload == (override / active["session_id"] / "seg_00000.m4s").read_bytes()
     wait_until(lambda: not stale_dir.exists(), 40, "one-minute idle cleanup")
-    elapsed = time.monotonic() - last_read
-    assert 59 <= elapsed < 70, elapsed
+    expired = time.monotonic()
+    elapsed = expired - last_read
+    assert expired - before_read >= 60 and elapsed < 70, elapsed
     status, _, body = api("GET", stale["stream_url"], raw=True)
     assert status == 410 and json.loads(body)["code"] == "transcode_expired", status
     for retained in (selected, active, restored):

@@ -86,7 +86,7 @@ class Expired:
 
     def refreshed(self):
         self.page.wait_for_function(
-            "old => JSON.parse(localStorage.getItem('prism_session_v1')).accessToken !== old", arg=self.old, timeout=6000)
+            "old => JSON.parse(localStorage.getItem('prism_session_v1')).accessToken !== old", arg=self.old, timeout=30_000)
         assert self.rejected
         # Leave time for a reader that reacts to the new token to start over.
         self.page.wait_for_timeout(700)
@@ -184,7 +184,7 @@ def refresh_comic(ctx, page, title, count):
         page.wait_for_function("""index => {
             const img = document.querySelector(`[data-testid="comic-page"][data-page="${index}"]`);
             return img && img.complete && img.naturalWidth > 0;
-        }""", arg=index, timeout=6000)
+        }""", arg=index, timeout=30_000)
 
     shows(0)
     # The reader fetches two pages ahead. Let those finish on the first token.
@@ -280,15 +280,35 @@ def shown(page, index):
     page.wait_for_function("""index => {
         const img = document.querySelector(`[data-testid="comic-page"][data-page="${index}"]`);
         return img && img.complete && img.naturalWidth > 0;
-    }""", arg=index, timeout=6000)
+    }""", arg=index, timeout=30_000)
+
+
+def watch_requests(page):
+    """The page's requests from now on, by whether each is over."""
+    over = {}
+    # Chromium never reports the end of some images made in the page.
+    page.on("request", lambda request: over.setdefault(request, not request.url.startswith("http")))
+    for ending in ("requestfinished", "requestfailed"):
+        page.on(ending, lambda request: over.update({request: True}))
+    return over
 
 
 def settle(page, requests):
     """Wait for read-ahead to finish. Chromium reports `networkidle` only once per page load."""
-    count = -1
-    while count != len(requests):
+    def quiet():
         count = len(requests)
         page.wait_for_timeout(400)
+        # A slow request looks like silence, so the ones already sent have to end first.
+        return all(requests.values()) and count == len(requests)
+
+    wait_until(quiet, 60, "read-ahead to finish", interval_s=0)
+
+
+def start_over(ctx, item, pages):
+    ctx["api"]("PUT", f"/api/v1/progress/{item}", {
+        "position_ms": 0, "percent_complete": 1 / pages,
+        "ebook_locator": {"page_number": 1, "total_pages": pages, "scroll_pct": 1 / pages},
+    })
 
 
 def comic_faults(ctx, page, title, pattern, opening=None):
@@ -300,18 +320,14 @@ def comic_faults(ctx, page, title, pattern, opening=None):
     # Start on page one. A comic left near its end would already hold the pages this loses.
     item = prepare(ctx["api"])[title]
     pages = len(ctx["api"]("GET", f"/api/v1/items/{item}/comic")["pages"])
-    ctx["api"]("PUT", f"/api/v1/progress/{item}", {
-        "position_ms": 0, "percent_complete": 1 / pages,
-        "ebook_locator": {"page_number": 1, "total_pages": pages, "scroll_pct": 1 / pages},
-    })
+    start_over(ctx, item, pages)
     page.route(opening or pattern, lambda route: route.fulfill(**BUSY), times=1)
     card(page, title).click()
     expect(alert).to_contain_text("Couldn’t open the comic")
     assert "http" not in alert.inner_text() and "503" not in alert.inner_text()
     if title == CBZ:
         capture(page, modal, "comic-open-retry")
-    requests = []
-    page.on("request", lambda r: requests.append(r.url))
+    requests = watch_requests(page)
     retry.press("Enter")
     shown(page, 0)
     settle(page, requests)
@@ -370,10 +386,10 @@ def epub_faults(page, title, pattern):
         capture(page, modal, "epub-retry")
     held = []
     page.route(pattern, lambda route: held.append(route), times=1)
-    with page.expect_event("requestfailed", predicate=lambda r: held and r == held[0].request, timeout=15_000):
+    with page.expect_event("requestfailed", predicate=lambda r: held and r == held[0].request, timeout=40_000):
         retry.click()
         expect(page.get_by_test_id("epub-content-viewport")).to_contain_text("Loading")
-    expect(alert).to_be_visible(timeout=2000)
+    expect(alert).to_be_visible(timeout=20_000)
     retry.press("Enter")
     expect(page.get_by_test_id("epub-chapter-indicator")).to_contain_text("of 3")
     expect(alert).to_have_count(0)
@@ -443,11 +459,14 @@ def local(ctx, items):
     installed_app(ctx, items)
 
 
-def installed_app(ctx, _items):
+def installed_app(ctx, items):
     """The installed apps come from another origin than the worker, which hides most response headers from them."""
     app = ctx["base"].replace("127.0.0.1", "localhost")
     browser, page, _ = sign_in({**ctx, "base": app}, "installed-app",
                                init_script=f"window.__PRISM_DEFAULT_API_URL__ = {json.dumps(ctx['base'])};")
+    # The scenarios before this one left both further on.
+    for title in (SURVEY, CBZ):
+        start_over(ctx, items[title], 20)
     try:
         assert page.evaluate("location.origin") == app
         card(page, SURVEY).click()

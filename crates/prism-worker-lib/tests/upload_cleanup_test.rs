@@ -65,7 +65,7 @@ async fn restart(mut worker: Harness) -> Harness {
 }
 
 async fn wait_for_cleanup(worker: &Harness, upload: Uuid) {
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
     loop {
         let row = session(worker, upload).await;
         if row.state == "aborted" {
@@ -281,7 +281,7 @@ async fn only_saved_bytes_keep_a_slow_upload_open() {
 }
 
 async fn wait_for_job(worker: &Harness, upload: Uuid, expected: &str, attempts: i32) -> Uuid {
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
     loop {
         let rows: Vec<(Uuid, String, i32, bool)> = sqlx::query_as(
             "SELECT id, state, attempts, run_after > NOW() FROM jobs

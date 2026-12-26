@@ -43,7 +43,7 @@ def first_frame(source, *, seconds=0):
         "ffmpeg", "-nostdin", "-v", "error", "-xerror",
         *([] if remote else ["-ss", str(seconds)]), "-i", "pipe:0" if remote else str(source),
         "-frames:v", "1", "-an", "-pix_fmt", "yuv420p", "-f", "rawvideo", "pipe:1",
-    ], input=source if remote else None, stdout=subprocess.PIPE, timeout=20, check=True).stdout
+    ], input=source if remote else None, stdout=subprocess.PIPE, timeout=120, check=True).stdout
 
 
 def remux_request(item, seconds):
@@ -89,13 +89,13 @@ def competing(ctx, raw):
     browser, page, _ = sign_in(ctx, "concurrent-remux")
     import_files(page, [copy])
     browser.close()
-    sealed = wait_until(lambda: movie_by_title(api, TITLE), 60, "encrypted import")["id"]
+    sealed = wait_until(lambda: movie_by_title(api, TITLE), 120, "encrypted import")["id"]
     for item, protected in [(raw, False), (sealed, True)]:
         def probed():
             file, = api("GET", f"/api/v1/items/{item}")["files"]
             assert file["is_encrypted_s3"] == protected
             return len(file.get("audio_streams", [])) == 2
-        wait_until(probed, 30, "two soundtracks")
+        wait_until(probed, 120, "two soundtracks")
 
     api("PUT", "/api/v1/admin/settings/transcode", {
         "max_concurrent_transcodes": 2, "hls_segment_duration_secs": 2,

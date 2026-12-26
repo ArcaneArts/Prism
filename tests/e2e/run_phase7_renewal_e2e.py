@@ -10,13 +10,13 @@ from pathlib import Path
 sys.dont_write_bytecode = True
 
 from run_phase6_web_e2e import (
-    ADMIN_PASSWORD, S3_BUCKET, audio as make_audio, go, listen_item, sign_in, sigv4, start_minio, status_of, wait_until,
+    ADMIN_PASSWORD, S3_BUCKET, audio as make_audio, go, listen_item, sign_in, sigv4, start_minio, stop_minio, status_of, wait_until,
 )
 from run_phase7_audio_e2e import (
     FILM, VIDEO, add_subtitles, choose_captions, expect_captions, make_subtitled_movie, prepare, run_media_test,
 )
 from run_phase7_adaptive_e2e import movie
-from run_phase7_mpv_e2e import ADAPTER, SESSION, native_engine, observe_jobs
+from run_phase7_mpv_e2e import ADAPTER, BRIDGE, SESSION, native_engine, observe_jobs, on_macos
 
 SONG = "Foam"
 RENEW = "**/api/v1/playback/session/*/renew"
@@ -35,7 +35,7 @@ def music_and_movie(media, movie_fixture=make_subtitled_movie):
 def stalled_direct(ctx, item_id):
     """Leave the original bucket GET unanswered on a normal two-hour link."""
     api = ctx["api"]
-    wait_until(lambda: listen_item(api, "track", SONG), 45, "song on MinIO")
+    wait_until(lambda: listen_item(api, "track", SONG), 120, "song on MinIO")
     api("PUT", f"/api/v1/progress/{item_id}", {"position_ms": 5250, "percent_complete": 5.25 / 24})
     prefix = f"http://{ctx['s3_host']}/"
     for watch in (True, False):
@@ -66,17 +66,18 @@ def stalled_direct(ctx, item_id):
         if watch:
             assert opened.value.request.post_data_json["start_position_ms"] == 5250
         started = time.monotonic()
-        with page.expect_response(RENEW, timeout=15_000) as renewed:
+        with page.expect_response(RENEW, timeout=40_000) as renewed:
             wait_until(lambda: page.wait_for_timeout(30) or held, 4, "stalled storage GET", interval_s=0)
         assert renewed.value.ok
         if not watch:
-            page.get_by_test_id("mini-player-subtitle").filter(has_text="Press Play to retry").wait_for(timeout=15_000)
+            page.get_by_test_id("mini-player-subtitle").filter(has_text="Press Play to retry").wait_for(timeout=40_000)
             assert media.evaluate("el => el.paused && !el.hasAttribute('src')")
             assert len(sessions) == 1 and len({route.request.url for route in held}) == 2
             page.get_by_test_id("mini-player-toggle").click()
-        page.wait_for_function("el => !el.paused && el.readyState >= 2 && el.currentTime > .2",
-                               arg=media.element_handle(), timeout=5000)
-        position = media.evaluate("el => el.currentTime")
+        # The page returns the first position it plays, however late this process reads it.
+        position = page.wait_for_function(
+            "el => !el.paused && el.readyState >= 2 && el.currentTime > .2 && el.currentTime",
+            arg=media.element_handle(), timeout=30_000).json_value()
         assert not watch or 5.25 <= position < 7, position
         assert media.evaluate("el => el.currentSrc").startswith(prefix)
         assert renewals == [200] and len(sessions) == (1 if watch else 2), renewals
@@ -88,7 +89,8 @@ def stalled_direct(ctx, item_id):
 
 
 def early_refusals(ctx, item_id):
-    wait_until(lambda: listen_item(ctx["api"], "track", SONG), 45, "song on MinIO")
+    """The waits stay under the 10 s after which a silent link is renewed anyway: an error must do it sooner."""
+    wait_until(lambda: listen_item(ctx["api"], "track", SONG), 120, "song on MinIO")
     for watch in (True, False):
         kind = "watch" if watch else "listen"
         browser, page, _ = sign_in(ctx, f"early-{kind}")
@@ -129,7 +131,7 @@ def early_refusals(ctx, item_id):
             assert opened.value.request.post_data_json["item_id"] == item_id
         started = time.monotonic()
         page.wait_for_function("el => !el.paused && el.currentTime > .6 && !el.error",
-                               arg=media.element_handle(), timeout=4500)
+                               arg=media.element_handle(), timeout=9_000)
         assert refused == {(1, 0)} and renewals == [200] and len(sessions) == 1, (refused, renewals)
         assert media.evaluate("el => el.currentSrc").startswith(prefix)
         print(f"[ok] {kind} played past 0.6 s in {time.monotonic() - started:.2f} s after an early 403")
@@ -141,12 +143,12 @@ def early_refusals(ctx, item_id):
             retry.click()
         media.evaluate("el => { el.currentTime = 7.33; }")
         page.wait_for_function("el => el.paused && !el.seeking && el.readyState >= 2 && Math.abs(el.currentTime - 7.33) < .1",
-                               arg=media.element_handle(), timeout=3000)
+                               arg=media.element_handle(), timeout=9_000)
         refuse_until = 3
         media.evaluate("el => el.load()")
         message = (page.get_by_test_id("video-player-modal").get_by_role("alert") if watch else
                    page.get_by_test_id("mini-player-subtitle")).filter(has_text="renewed link")
-        message.wait_for(timeout=4000)
+        message.wait_for(timeout=9_000)
         page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
         page.wait_for_timeout(300)
         assert refused == {(1, 0), (1, 1), (1, 2)} and renewals == [200, 200] and len(sessions) == 1, (refused, renewals)
@@ -154,29 +156,31 @@ def early_refusals(ctx, item_id):
             assert media.count() == 0
         else:
             assert media.evaluate("el => el.paused && !el.hasAttribute('src')")
+        resumed = time.monotonic()
         with page.expect_response(SESSION) as restored:
             retry.click()
         assert restored.value.json()["media_file_id"] == opened.value.json()["media_file_id"]
         assert abs(restored.value.request.post_data_json["start_position_ms"] - 7330) < 100
         page.wait_for_function("el => el.readyState >= 2 && !el.seeking && el.currentTime >= 7.23",
-                               arg=media.element_handle(), timeout=3500)
+                               arg=media.element_handle(), timeout=9_000)
         assert (2, 2) in refused and renewals == [200] * 3, (refused, renewals)
         if watch:
             assert media.evaluate("el => el.paused && el.playbackRate === 1.5 && el.currentTime < 7.43")
             expect_captions(media, "fr", "Français: Red", 7, 8)
         else:
-            page.wait_for_function("el => !el.paused && el.currentTime > 7.6 && el.currentTime < 8.6",
-                                   arg=media.element_handle(), timeout=2500)
+            page.wait_for_function("el => !el.paused && el.currentTime > 7.6",
+                                   arg=media.element_handle(), timeout=9_000)
+            assert media.evaluate("el => el.currentTime") < 7.43 + time.monotonic() - resumed
         print(f"[ok] {kind} stopped after two refusals and retried at {media.evaluate('el => el.currentTime'):.3f} s")
 
         if watch:
             media.evaluate("el => el.play()")
-        page.wait_for_function("el => !el.paused && el.currentTime > 8.2", arg=media.element_handle(), timeout=3000)
+        page.wait_for_function("el => !el.paused && el.currentTime > 8.2", arg=media.element_handle(), timeout=9_000)
         held = []
         page.route(RENEW, lambda route: held.append((route, route.fetch())))
         refuse_until = 4
         media.evaluate("el => el.load()")
-        wait_until(lambda: page.wait_for_timeout(30) or held, 4, "renewal in flight", interval_s=0)
+        wait_until(lambda: page.wait_for_timeout(30) or held, 9, "renewal in flight", interval_s=0, exact=True)
         if watch:
             page.get_by_test_id("close-player-btn").click()
         else:
@@ -235,7 +239,7 @@ def mpv(ctx, item_id):
         scrub = page.get_by_test_id("mpv-seek")
 
         def position():
-            return int(stage.get_attribute("data-position-ms", timeout=1000))
+            return int(stage.get_attribute("data-position-ms", timeout=5000))
 
         def after_load(count):
             page.wait_for_timeout(40)
@@ -248,7 +252,7 @@ def mpv(ctx, item_id):
             assert [track["sidecar_id"] for track in selected if track["track_type"] == "sub"] == subtitle
             assert not any(event["kind"] in ("error", "playback_error") for event in events)
 
-        wait_until(lambda: position() > 250, 10, "native direct playback")
+        wait_until(lambda: position() > 250, 60, "native direct playback")
         assert sessions[0].json()["delivery"] == "s3_direct" and links[0].startswith(prefix)
         toggle.click()
         wait_until(lambda: toggle.get_attribute("aria-label") == "Play", 3, "pause")
@@ -257,11 +261,11 @@ def mpv(ctx, item_id):
         french = subtitles.locator("option").filter(has_text="French").get_attribute("value")
         subtitles.select_option(french)
         box = scrub.bounding_box()
-        scrub.click(position={"x": box["width"] * 7.33 / 24, "y": box["height"] / 2})
+        scrub.click(position={"x": box["width"] * 7.33 / 60, "y": box["height"] / 2})
         wait_until(lambda: abs(position() - 7330) < 100 and subtitles.input_value() == french and
                    audio.input_value() == "1", 3, "paused commentary and French subtitles")
         target = position()
-        wait_until(lambda: after_load(2), 12, "first renewed native load", interval_s=0)
+        wait_until(lambda: after_load(2), 30, "first renewed native load", interval_s=0)
         page.wait_for_timeout(600)
         assert renewals == [200] and len(sessions) == 1 and not stops
         assert links[0] != links[1] and links[1].startswith(prefix)
@@ -275,7 +279,7 @@ def mpv(ctx, item_id):
         subtitles.select_option("off")
         toggle.click()
         wait_until(lambda: position() > target + 250, 3, "resume after renewal")
-        wait_until(lambda: after_load(3), 12, "renewal during play", interval_s=0)
+        wait_until(lambda: after_load(3), 30, "renewal during play", interval_s=0)
         assert renewals == [200, 200] and len(sessions) == 1 and len(set(links)) == 3
         assert status_of(links[0]) == 403 and links[2].startswith(prefix)
         wait_until(lambda: page.wait_for_timeout(40) or position() >= starts[2] + 300, 3,
@@ -284,9 +288,9 @@ def mpv(ctx, item_id):
         print(f"[mpv] playing renewal requested {starts[2]} ms, first position {clock[0][1]} ms")
         assert position() > target + 5000 and toggle.get_attribute("aria-label") == "Pause"
         before, start = clock[-1]
-        page.wait_for_timeout(1400)
+        page.wait_for_timeout(4000)
         after, end = clock[-1]
-        assert after - before >= 1.2, clock
+        assert after - before >= 3, clock
         speed = (end - start) / ((after - before) * 1000)
         assert 1.3 < speed < 1.7, (speed, clock)
         assert audio.input_value() == "1" and subtitles.input_value() == "off"
@@ -297,7 +301,7 @@ def mpv(ctx, item_id):
         print(f"[ok] expired first URL refused, second renewal kept Off, audio 1 and {speed:.2f}x")
         api("PUT", grants, {"permissions": []})
         retry = page.get_by_role("button", name="Retry playback")
-        retry.wait_for(timeout=12_000)
+        retry.wait_for(timeout=30_000)
         assert "renew" in page.get_by_role("alert").inner_text()
         assert renewals == [200, 200, 403] and not stage.count() and stops == [3]
         api("PUT", grants, allowed)
@@ -339,10 +343,10 @@ def browser_video(ctx, item_id):
         text = "Français: Red" if language else None
         expect_captions(video, language, text, 7, 8)
         first = video.evaluate("video => video.currentSrc")
-        with page.expect_response(RENEW, timeout=12_000) as renewal:
+        with page.expect_response(RENEW, timeout=40_000) as renewal:
             page.wait_for_function("old => { const video = document.querySelector('video'); "
                                    "return video.currentSrc !== old && video.readyState >= 3 && !video.seeking; }",
-                                   arg=first, timeout=12_000)
+                                   arg=first, timeout=40_000)
         assert renewal.value.ok and ctx["s3_host"] in video.evaluate("video => video.currentSrc")
         assert video.evaluate("video => video.paused && Math.abs(video.currentTime - 7.33) < .1 && video.playbackRate === 1.5")
         expect_captions(video, language, text, 7, 8)
@@ -359,14 +363,15 @@ def run(exercise, *, fixture=film, prepare_items=prepare, webkit=False, pace_hls
             run_media_test(fixture, prepare_items, exercise, s3_host=host, webkit=webkit, pace_hls=pace_hls,
                            link_ttl=link_ttl, after_restart=after_restart)
         finally:
-            subprocess.run(["docker", "rm", "-f", "-v", container], check=True, stdout=subprocess.DEVNULL)
+            stop_minio(container)
 
 
 if __name__ == "__main__":
     run(stalled_direct, fixture=music_and_movie, link_ttl=None)
     run(stalled_direct, fixture=lambda media: music_and_movie(media, film), webkit=True, link_ttl=None)
-    run(early_refusals, fixture=music_and_movie)
-    run(early_refusals, fixture=lambda media: music_and_movie(media, film), webkit=True)
-    run(mpv)
+    run(early_refusals, fixture=music_and_movie, link_ttl=None)
+    run(early_refusals, fixture=lambda media: music_and_movie(media, film), webkit=True, link_ttl=None)
+    if on_macos("mpv renewal", BRIDGE):
+        run(mpv, fixture=lambda media: add_subtitles(movie(media, duration=60, gop=24)), link_ttl=20)
     run(browser_video, fixture=make_subtitled_movie)
     run(browser_video, webkit=True)

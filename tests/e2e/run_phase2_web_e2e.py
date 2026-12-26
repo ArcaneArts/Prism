@@ -67,7 +67,21 @@ def pick_free_port() -> int:
         return s.getsockname()[1]
 
 
+local_minio = {}
+
+
 def start_minio(tmp_dir):
+    """MinIO in Docker, or the program at PRISM_TEST_MINIO_SERVER on a machine without Docker."""
+    if server := os.environ.get("PRISM_TEST_MINIO_SERVER"):
+        port = pick_free_port()
+        data = tmp_dir / f"minio-data-{port}"
+        process = subprocess.Popen(
+            [server, "server", str(data), "--address", f"127.0.0.1:{port}", "--console-address", f"127.0.0.1:{pick_free_port()}"],
+            env={**os.environ, "MINIO_ROOT_USER": "prismminio", "MINIO_ROOT_PASSWORD": "prismminiosecret"},
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        name = f"local-minio-{port}"
+        local_minio[name] = process, data
+        return name, port
     label = os.environ.get("PRISM_ACCEPTANCE_LABEL")
     container = subprocess.check_output([
         "docker", "run", "-d", "--name", f"prism-test-minio-{tmp_dir.name}", "-p", "127.0.0.1::9000",
@@ -79,8 +93,23 @@ def start_minio(tmp_dir):
         address = subprocess.check_output(["docker", "port", container, "9000/tcp"], text=True)
         return container, int(address.rsplit(":", 1)[1])
     except BaseException:
-        subprocess.run(["docker", "rm", "-f", "-v", container], check=True, stdout=subprocess.DEVNULL)
+        stop_minio(container)
         raise
+
+
+def stop_minio(name):
+    if name not in local_minio:
+        # Docker, by name or ID.
+        subprocess.run(["docker", "rm", "-f", "-v", name], check=True, stdout=subprocess.DEVNULL)
+        return
+    process, data = local_minio.pop(name)
+    process.terminate()
+    try:
+        process.wait(timeout=30)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.wait()
+    shutil.rmtree(data, ignore_errors=True)
 
 
 def stored_file_keys(page):
@@ -470,7 +499,7 @@ def main():
         )
         base_url = f"http://127.0.0.1:{worker_port}"
 
-        for _ in range(60):
+        for _ in range(720):
             try:
                 with urllib.request.urlopen(f"{base_url}/api/v1/info", timeout=2) as r:
                     if r.status == 200:
@@ -956,7 +985,7 @@ def main():
                 worker_proc.kill()
         mock_srv.shutdown()
         if minio_id:
-            subprocess.run(["docker", "rm", "-f", "-v", minio_id], check=True, stdout=subprocess.DEVNULL)
+            stop_minio(minio_id)
         shutil.rmtree(tmp_dir, ignore_errors=True)
         print("[cleanup] Phase 2 E2E worker, MinIO, and temp fixtures cleaned up")
 

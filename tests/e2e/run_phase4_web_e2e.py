@@ -41,7 +41,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from playwright.sync_api import sync_playwright  # noqa: E402
 
-from run_phase2_web_e2e import pick_free_port, plain_start, sigv4_put_bucket_and_cors, start_minio, stored_file_keys  # noqa: E402
+from run_phase2_web_e2e import pick_free_port, plain_start, sigv4_put_bucket_and_cors, start_minio, stop_minio, stored_file_keys  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 ADMIN_PASSWORD = "prism-p4-pass-123"
@@ -55,10 +55,16 @@ def load_fixture_module(name: str):
     return mod
 
 
-def wait_until(fn, timeout_s: float, what: str, interval_s: float = 0.25):
-    deadline = time.time() + timeout_s
+def wait_until(fn, timeout_s: float, what: str, interval_s: float = 0.25, *, exact: bool = False):
+    """Poll `fn` until it returns something true.
+
+    The limit only stops a hang, so a busy host always gets 20 s. That stays under the 30 s after which
+    the app and the worker retry or forget things by themselves. Pass `exact` when a longer wait could
+    pass for that reason instead of the one under test.
+    """
+    deadline = time.monotonic() + (timeout_s if exact else max(timeout_s, 20))
     last = None
-    while time.time() < deadline:
+    while time.monotonic() < deadline:
         try:
             last = fn()
             if last:
@@ -147,7 +153,7 @@ class Api:
         if tok:
             req.add_header("Authorization", f"Bearer {tok}")
         try:
-            with urllib.request.urlopen(req, timeout=30) as r:
+            with urllib.request.urlopen(req, timeout=90) as r:
                 payload = r.read()
                 if raw:
                     return r.status, dict(r.headers), payload
@@ -171,7 +177,7 @@ def scrape(base: str, token: str | None):
 
 def go(page, mode, section=None):
     page.get_by_test_id(f"nav-{mode}").click()
-    page.locator(f'[data-testid="desktop-sidebar"][data-mode="{mode}"]').wait_for(timeout=5000)
+    page.locator(f'[data-testid="desktop-sidebar"][data-mode="{mode}"]').wait_for(timeout=30_000)
     if section and section != page.get_by_test_id(f"nav-{mode}").get_attribute("data-section"):
         page.get_by_test_id(f"{mode}-sub-{section}").click()
 
@@ -1339,7 +1345,7 @@ def main():
         log_fh = open(worker_log, "wb")
         worker_proc = subprocess.Popen([str(worker_bin), "--data-dir", str(data_dir)], env=env, stdout=log_fh, stderr=subprocess.STDOUT)
         base = f"http://127.0.0.1:{port}"
-        for _ in range(120):
+        for _ in range(720):
             try:
                 with urllib.request.urlopen(f"{base}/api/v1/info", timeout=2) as r:
                     if r.status == 200:
@@ -1414,7 +1420,7 @@ def main():
         if log_fh:
             log_fh.close()
         if minio_id:
-            subprocess.run(["docker", "rm", "-f", "-v", minio_id], check=True, stdout=subprocess.DEVNULL)
+            stop_minio(minio_id)
         if not ok and worker_log.exists():
             print("[debug] worker log tail:\n" + worker_log.read_bytes()[-6000:].decode(errors="replace"))
         shutil.rmtree(tmp_dir, ignore_errors=True)

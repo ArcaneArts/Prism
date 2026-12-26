@@ -30,7 +30,7 @@ def prepared(api):
         if all(name in ids for name in [FILM, "Early Tide", "North Star"]):
             return [ids[FILM], ids["Early Tide"], ids["North Star"]]
 
-    return wait_until(ready, 40, "three films")
+    return wait_until(ready, 120, "three films")
 
 
 def playback(ctx, items):
@@ -44,7 +44,7 @@ def playback(ctx, items):
         "swift", "test", "--package-path", str(ROOT / "apps/tv-apple/PrismTVCore"),
         "--filter", "TVPlaybackLiveTests",
     ], env={**os.environ, "PRISM_LIVE_WORKER_URL": api.base, "PRISM_LIVE_ACCESS_TOKEN": api.token,
-            "PRISM_LIVE_TV_MOVIES": ",".join(items)}, check=True, timeout=120)
+            "PRISM_LIVE_TV_MOVIES": ",".join(items)}, check=True, timeout=600)
 
     browser, _, token = sign_in(ctx, "after-tv")
     for item_id in items:
@@ -70,7 +70,7 @@ def long_play(ctx, items):
         "swift", "test", "--package-path", str(ROOT / "apps/tv-apple/PrismTVCore"),
         "--filter", "TVLongPlayLiveTests",
     ], env={**os.environ, "PRISM_LIVE_WORKER_URL": api.base, "PRISM_LIVE_TV_AUTH": json.dumps(auth),
-            "PRISM_LIVE_TV_MOVIES": ",".join(items), "PRISM_LIVE_TV_IDLE_MINUTES": "1"}, check=True, timeout=360)
+            "PRISM_LIVE_TV_MOVIES": ",".join(items), "PRISM_LIVE_TV_IDLE_MINUTES": "1"}, check=True, timeout=900)
 
 
 if __name__ == "__main__":

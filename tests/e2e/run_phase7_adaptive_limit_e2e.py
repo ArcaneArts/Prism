@@ -20,7 +20,7 @@ LIMIT = 2_000_000
 def pad(directory, name):
     path = directory / name
     playlist = directory / f"{name.split('_')[1]}.m3u8"
-    wait_until(lambda: name in playlist.read_text().splitlines(), 8, name)
+    wait_until(lambda: name in playlist.read_text().splitlines(), 60, name)
     with path.open("ab") as fragment:
         fragment.write(struct.pack(">I4s", 600_008, b"free") + bytes(600_000))
     print(f"[fixture] {name}: {path.stat().st_size} bytes in 2 s")
@@ -56,6 +56,8 @@ def adaptive_limit(ctx, item_id):
     video.wait_for()
     attach_meter(video)
     hear(video, 880)
+    # Editing the fixture must not use up the playback buffer.
+    video.evaluate("video => video.pause()")
     first = take_request(page, held)
     job = sessions[-1].json()
     assert "adaptive" in job["decision_reason"] and job["session_id"] in first.request.url
@@ -65,9 +67,10 @@ def adaptive_limit(ctx, item_id):
         video.stalls = [];
         video.addEventListener('waiting', () => video.stalls.push(video.currentTime));
     }""")
+    video.evaluate("video => video.play()")
     first.continue_()
     page.wait_for_function("video => video.currentTime > 4.2 && video.videoWidth === 480",
-                           arg=video.element_handle(), timeout=10_000)
+                           arg=video.element_handle(), timeout=30_000)
     assert hear(video, 880)
     requests = [(name, status) for name, status, _ in fragments if name.endswith("_00002.m4s")]
     assert requests == [("seg_main_00002.m4s", 409), ("seg_low_00002.m4s", 200)], requests
@@ -84,7 +87,7 @@ def adaptive_limit(ctx, item_id):
         second.continue_()
     assert refused.value.status == 500 and not directory.exists()
     retry = page.get_by_role("button", name="Retry playback")
-    retry.wait_for(timeout=5000)
+    retry.wait_for(timeout=30_000)
     alert = page.get_by_role("alert").inner_text()
     failure = {"code": "transcode_encode_over_limit", "message": alert}
     assert refused.value.json() == failure
@@ -109,7 +112,7 @@ def adaptive_limit(ctx, item_id):
     if not video.evaluate("video => typeof video.tone === 'function'"):
         attach_meter(video)
     video.evaluate("video => video.play()")
-    page.wait_for_function("video => video.currentTime > 16 && !video.error", arg=video.element_handle(), timeout=16_000)
+    page.wait_for_function("video => video.currentTime > 16 && !video.error", arg=video.element_handle(), timeout=60_000)
     tone = hear(video, 880)
     close_player(page, sessions, stopped, before + 1)
     print(f"[ok] retry at {resumed:.3f} s, 1.25x, {tone} Hz past 16 s, {len(stopped)} jobs stopped")

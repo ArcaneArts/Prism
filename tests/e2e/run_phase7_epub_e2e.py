@@ -67,7 +67,7 @@ def library(media):
 
 def indexed(api, title=TITLE):
     return wait_until(lambda: next((b["id"] for b in api("GET", "/api/v1/read/home")["all_books"]
-                                   if b["title"] == title), None), 40, f"indexed {title}")
+                                   if b["title"] == title), None), 120, f"indexed {title}")
 
 
 def open_book(page, title=TITLE):
@@ -78,7 +78,7 @@ def open_book(page, title=TITLE):
 
 def fits(page, title, width, height):
     frame = page.locator(f'iframe[title="{title}"]')
-    expect(frame).to_be_visible(timeout=5000)
+    expect(frame).to_be_visible(timeout=30_000)
     page.wait_for_function("""([frame, width, height]) => {
         const viewport = frame.closest('[data-testid="epub-content-viewport"]');
         const css = getComputedStyle(viewport);
@@ -88,7 +88,7 @@ def fits(page, title, width, height):
         const r = frame.getBoundingClientRect();
         return Math.abs(r.width-width*scale)<1 && Math.abs(r.height-height*scale)<1 &&
             viewport.scrollWidth <= viewport.clientWidth && viewport.scrollHeight <= viewport.clientHeight + 1;
-    }""", arg=[frame.element_handle(), width, height], timeout=5000)
+    }""", arg=[frame.element_handle(), width, height], timeout=30_000)
     return frame
 
 
@@ -111,7 +111,7 @@ def read(ctx, item):
         assert not page.evaluate("Boolean(window.atlasScript)") and not outbound
         expect(page.get_by_test_id("close-epub-btn")).to_be_visible()
         assert chart.element_handle().content_frame().evaluate(SELECT_TEXT_JS, ["#port", "Pearl Harbor"])
-        page.get_by_test_id("epub-highlight-color-green").click(timeout=5000)
+        page.get_by_test_id("epub-highlight-color-green").click(timeout=30_000)
         highlight = viewport.locator('[data-color="green"] > div')
         expect(highlight).to_be_visible()
         for width in (390, 820, 1280, 1920):
@@ -125,13 +125,13 @@ def read(ctx, item):
         page.get_by_test_id("epub-annotations-btn").click()
         fits(page, "Approaches", 1200, 800)
         page.get_by_test_id("annotations-close").click()
-        chart.content_frame.get_by_role("link", name="Field notes").press("Enter", timeout=5000)
+        chart.content_frame.get_by_role("link", name="Field notes").press("Enter", timeout=30_000)
         expect(viewport).to_contain_text("The channel is clear")
         expect(chart).to_have_count(0)
         page.set_viewport_size({"width": 390, "height": 844})
         page.get_by_test_id("epub-search-btn").tap()
         page.get_by_test_id("epub-search-input").fill("lighthouse")
-        page.get_by_test_id("epub-search").get_by_text("Beacon", exact=True).tap(timeout=5000)
+        page.get_by_test_id("epub-search").get_by_text("Beacon", exact=True).tap(timeout=30_000)
         light = fits(page, "Beacon", 800, 1200)
         label = light.content_frame.get_by_text("West lighthouse")
         expect(label).to_be_visible()
@@ -178,7 +178,7 @@ def upload(ctx, raw):
             fits(page, "Beacon", 800, 1200)
             page.get_by_test_id("epub-toc-btn").click()
             page.get_by_test_id("epub-toc-btn").click()
-            with page.expect_request("**/me/reading-sessions", timeout=5000) as reading:
+            with page.expect_request("**/me/reading-sessions", timeout=30_000) as reading:
                 page.get_by_test_id("close-epub-btn").click()
             report = reading.value.post_data_json
             assert report["pages_read"] == 3 and report["completed"], report
@@ -235,7 +235,7 @@ def long_read(ctx, item):
         other.wait_for_function("""() => {
             const y = document.querySelector('#p95')?.getClientRects()[0]?.top;
             return y >= 60 && y <= 190;
-        }""", timeout=4000)
+        }""", timeout=30_000)
 
     try:
         go(other, "read", "library")
@@ -245,7 +245,7 @@ def long_read(ctx, item):
         with page.expect_response(lambda r: r.url.endswith(f"/progress/{item}") and
                                   r.request.post_data_json["ebook_locator"]["page_number"] == 2):
             page.get_by_test_id("epub-next-btn").click()
-        with page.expect_response(f"**/api/v1/progress/{item}", timeout=5000) as saved:
+        with page.expect_response(f"**/api/v1/progress/{item}", timeout=30_000) as saved:
             scroll(95)
         loc = saved.value.request.post_data_json["ebook_locator"]
         assert loc["cfi"].startswith("epubcfi(/6/4!/4/4/") and 0.45 < loc["scroll_pct"] < 0.55, loc
@@ -275,11 +275,11 @@ def long_read(ctx, item):
         scroll(60)
         page.wait_for_function("""() => JSON.parse(localStorage.getItem("prism_progress_queue_v1") || "[]")
             .some(q => q.req.ebook_locator?.page_number === 2 && q.req.ebook_locator.scroll_pct < 0.45)""",
-            timeout=5000)
+            timeout=30_000)
         with other.expect_response(lambda r: r.url.endswith(f"/progress/{item}") and
                                    r.request.post_data_json["ebook_locator"]["page_number"] == 3):
             other.get_by_test_id("epub-next-btn").click()
-        with page.expect_response(f"**/api/v1/progress/{item}", timeout=5000) as replay:
+        with page.expect_response(f"**/api/v1/progress/{item}", timeout=30_000) as replay:
             first.set_offline(False)
         kept = replay.value.json()
         assert kept["stale"] and kept["ebook_locator"]["page_number"] == 3

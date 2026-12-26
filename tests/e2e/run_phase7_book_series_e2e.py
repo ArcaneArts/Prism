@@ -1,6 +1,7 @@
 """Read → Progress opens the next volume independently of the Read home window."""
 
 import json
+import time
 
 from playwright.sync_api import expect
 
@@ -111,6 +112,7 @@ def exercise(ctx, items):
         page.set_viewport_size({"width": 390, "height": 844})
         next_audio.scroll_into_view_if_needed()
         assert next_audio.bounding_box()["height"] >= 32
+        began = time.monotonic()
         with page.expect_response("**/api/v1/playback/session") as session:
             next_audio.tap()
         assert session.value.ok and session.value.request.post_data_json["item_id"] == item
@@ -118,9 +120,9 @@ def exercise(ctx, items):
         playing = page.get_by_test_id("prism-audio-element")
         assert session.value.request.post_data_json["start_position_ms"] == 5250
         page.wait_for_function("a => !a.paused && a.readyState >= 2 && a.currentTime > 5.3",
-                               arg=playing.element_handle(), timeout=5000)
+                               arg=playing.element_handle(), timeout=30_000)
         position = playing.evaluate("a => a.currentTime")
-        assert 5.25 <= position < 8
+        assert 5.25 <= position < 5.35 + time.monotonic() - began, position
         page.get_by_test_id("mini-player-toggle").click()
         print(f"[ok] Next resumed the audiobook at {position:.3f} s after another client saved 5.250 s")
     finally:

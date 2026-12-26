@@ -54,7 +54,7 @@ async fn blocked_remote() -> (
 
 async fn assert_input_closed(address: std::net::SocketAddr) {
     if let Ok(mut socket) = TcpStream::connect(address).await {
-        let result = timeout(Duration::from_secs(1), socket.read(&mut [0]))
+        let result = timeout(Duration::from_secs(10), socket.read(&mut [0]))
             .await
             .expect("connection remained open after input was dropped");
         match result {
@@ -131,7 +131,7 @@ async fn interrupted_input(
 }
 
 async fn assert_reaped(manager: &TranscodeManager, output: &Path) {
-    timeout(Duration::from_secs(3), async {
+    timeout(Duration::from_secs(10), async {
         while !manager.active_sessions().await.is_empty() {
             sleep(Duration::from_millis(20)).await;
         }
@@ -193,12 +193,12 @@ async fn unfinished_segment_over_limit_releases_the_remote_input_and_slot() {
     let output = dir.path().join(job.session_id.to_string());
     let opener = manager.clone();
     let task = tokio::spawn(async move { opener.start_session(job).await });
-    timeout(Duration::from_secs(5), connected)
+    timeout(Duration::from_secs(10), connected)
         .await
         .unwrap()
         .unwrap();
     std::fs::write(output.join("seg_00000.m4s.tmp"), vec![0; 1024 * 1024 + 1]).unwrap();
-    let error = timeout(Duration::from_secs(3), task)
+    let error = timeout(Duration::from_secs(10), task)
         .await
         .unwrap()
         .unwrap()
@@ -276,7 +276,7 @@ async fn only_a_verified_replay_serves_the_end_marker() {
     let session = job.session_id;
     let opener = manager.clone();
     let task = tokio::spawn(async move { opener.start_session(job).await });
-    timeout(Duration::from_secs(5), connected)
+    timeout(Duration::from_secs(10), connected)
         .await
         .unwrap()
         .unwrap();
@@ -314,7 +314,7 @@ async fn damage_before_finish(damage: impl FnOnce(&Path)) {
     assert!(status.failure().is_none());
     // Opening only guarantees the first fragment. Wait until the live
     // playlist actually advertises the fragment we are about to damage.
-    timeout(Duration::from_secs(5), async {
+    timeout(Duration::from_secs(60), async {
         loop {
             let bytes = manager
                 .read_asset(session, "index.m3u8", None)
@@ -365,7 +365,7 @@ async fn stalled_input_releases_the_running_encoder_despite_playlist_reads() {
         tokio::time::pause();
         tokio::time::advance(Duration::from_secs(30)).await;
         tokio::time::resume();
-        if timeout(Duration::from_millis(100), finish.closed())
+        if timeout(Duration::from_secs(1), finish.closed())
             .await
             .is_ok()
         {
@@ -399,7 +399,7 @@ async fn simultaneous_starts_reserve_one_slot_until_stop_or_failure() {
             opener.start_session(job).await
         });
     }
-    timeout(Duration::from_secs(5), async {
+    timeout(Duration::from_secs(10), async {
         for _ in 0..5 {
             assert!(matches!(
                 starts.join_next().await.unwrap().unwrap(),
@@ -488,7 +488,7 @@ async fn blocked_open(
     let output = manager.base_dir().join(job.session_id.to_string());
     let opener = manager.clone();
     let task = tokio::spawn(async move { opener.start_session(job).await });
-    timeout(Duration::from_secs(5), async {
+    timeout(Duration::from_secs(10), async {
         while manager.active_sessions().await.is_empty() || !output.exists() {
             sleep(Duration::from_millis(10)).await;
         }
@@ -506,7 +506,7 @@ async fn cancelling_a_blocked_open_reaps_the_session() {
     let (pipe, output, task) = blocked_open(&manager).await;
     task.abort();
     assert!(task.await.unwrap_err().is_cancelled());
-    let cleaned = timeout(Duration::from_secs(2), async {
+    let cleaned = timeout(Duration::from_secs(10), async {
         while !manager.active_sessions().await.is_empty() || output.exists() {
             sleep(Duration::from_millis(10)).await;
         }
@@ -525,13 +525,13 @@ async fn cancelling_remote_start_closes_the_listener_and_socket() {
     let session_id = job.session_id;
     let opener = manager.clone();
     let task = tokio::spawn(async move { opener.start_session(job).await });
-    timeout(Duration::from_secs(5), connected)
+    timeout(Duration::from_secs(10), connected)
         .await
         .unwrap()
         .unwrap();
     task.abort();
     assert!(task.await.unwrap_err().is_cancelled());
-    timeout(Duration::from_secs(2), async {
+    timeout(Duration::from_secs(10), async {
         while dir.path().join(session_id.to_string()).exists()
             || TcpStream::connect(address).await.is_ok()
         {
@@ -552,11 +552,11 @@ async fn shutdown_interrupts_open_and_prevents_late_starts() {
     let output = dir.path().join(session_id.to_string());
     let opener = manager.clone();
     let task = tokio::spawn(async move { opener.start_session(job).await });
-    timeout(Duration::from_secs(5), connected)
+    timeout(Duration::from_secs(10), connected)
         .await
         .unwrap()
         .unwrap();
-    timeout(Duration::from_secs(2), async {
+    timeout(Duration::from_secs(10), async {
         tokio::join!(manager.shutdown_all(), manager.stop_session(session_id));
         assert!(task.await.unwrap().is_err());
     })
@@ -602,7 +602,7 @@ async fn cancelling_a_ready_but_unpublished_open_removes_its_output() {
     let pending = manager.start_session(job).await.unwrap();
     assert!(output.join("index.m3u8").is_file());
     drop(pending);
-    timeout(Duration::from_secs(2), async {
+    timeout(Duration::from_secs(10), async {
         while output.exists() || !manager.active_sessions().await.is_empty() {
             sleep(Duration::from_millis(10)).await;
         }
@@ -722,7 +722,7 @@ async fn reads_extend_idle_deadline_then_release_scratch() {
     tokio::time::pause();
     tokio::time::advance(Duration::from_secs(21)).await;
     tokio::time::resume();
-    timeout(Duration::from_secs(4), async {
+    timeout(Duration::from_secs(10), async {
         while !manager.active_sessions().await.is_empty() {
             sleep(Duration::from_millis(20)).await;
         }

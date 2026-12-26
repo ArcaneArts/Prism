@@ -53,7 +53,7 @@ def movie(media, hdr, *, webm=False):
         "-f", "lavfi", "-i", "sine=frequency=880:sample_rate=48000", "-t", "6",
         "-map", "0:v", "-map", "1:a", "-map", "2:a", "-vf", "loop=loop=-1:size=1:start=0",
         *codecs, str(path),
-    ], input=frame.tobytes(), check=True, timeout=25)
+    ], input=frame.tobytes(), check=True, timeout=120)
     return path
 
 
@@ -70,7 +70,7 @@ def probe_fragment(fragment):
     probe = subprocess.run([
         "ffprobe", "-v", "error", "-select_streams", "v:0", "-show_streams", "-show_frames",
         "-read_intervals", "%+#8", "-of", "json", "pipe:0",
-    ], input=fragment, capture_output=True, check=True, timeout=10)
+    ], input=fragment, capture_output=True, check=True, timeout=120)
     return json.loads(probe.stdout)
 
 
@@ -82,7 +82,7 @@ def check_fragment(fragment, hdr, codec, width):
     decoded = subprocess.run([
         "ffmpeg", "-nostdin", "-v", "error", "-xerror", "-i", "pipe:0", "-frames:v", "1",
         "-pix_fmt", "rgb24", "-f", "rawvideo", "-",
-    ], input=fragment, capture_output=True, check=True, timeout=10).stdout
+    ], input=fragment, capture_output=True, check=True, timeout=120).stdout
     assert len(decoded) == width * stream["height"] * 3
     offsets = [(width * (stream["height"] // 2) + (2 * bar + 1) * width // 20) * 3 for bar in range(10)]
     pixels = [list(decoded[offset:offset + 3]) for offset in offsets]
@@ -106,7 +106,7 @@ def sdr_reference(hdr, webm):
         "-vf", "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p",
         "-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709", "-color_range", "tv",
         *codec, "-",
-    ], input=row * 128, capture_output=True, check=True, timeout=10).stdout
+    ], input=row * 128, capture_output=True, check=True, timeout=120).stdout
     return f"data:video/{codec[-1]};base64," + base64.b64encode(video).decode("ascii")
 
 
@@ -150,7 +150,7 @@ def check_passthrough(api, item_id, caps, hdr, remote):
             decoded = subprocess.run([
                 "ffmpeg", "-nostdin", "-v", "error", "-xerror", "-i", "pipe:0", "-frames:v", "1",
                 "-pix_fmt", "yuv420p10le", "-f", "rawvideo", "-",
-            ], input=fragment, capture_output=True, check=True, timeout=10).stdout
+            ], input=fragment, capture_output=True, check=True, timeout=120).stdout
             gray = [int.from_bytes(decoded[pos:pos + 2], "little") for pos in range(96, 7 * 192, 192)]
             assert gray == CHARTS[hdr][1], gray
             print(f"[copy] {hdr} {job['decision_reason']}: {gray}")
@@ -160,7 +160,7 @@ def check_passthrough(api, item_id, caps, hdr, remote):
 
 def single_fragment(api, job):
     playlist = job["stream_url"]
-    wait_until(lambda: b"#EXT-X-ENDLIST" in api("GET", playlist, raw=True)[2], 15, "complete HLS output")
+    wait_until(lambda: b"#EXT-X-ENDLIST" in api("GET", playlist, raw=True)[2], 120, "complete HLS output")
     return b"".join(api("GET", urljoin(playlist, name), raw=True)[2] for name in ["init.mp4", "seg_00000.m4s"])
 
 
@@ -174,7 +174,7 @@ def variants(api, master, hdr, codec):
     for variant, width in [("main", 960), ("low", 480)]:
         name = f"{variant}.m3u8"
         assert name in playlist
-        wait_until(lambda: b"#EXT-X-ENDLIST" in fetch(name), 15, "complete HDR conversion")
+        wait_until(lambda: b"#EXT-X-ENDLIST" in fetch(name), 120, "complete HDR conversion")
         check_fragment(fetch(f"init_{variant}.mp4") + fetch(f"seg_{variant}_00000.m4s"), hdr, codec, width)
 
 
@@ -226,7 +226,7 @@ def exercise(ctx, item_id):
     video = page.get_by_test_id(VIDEO)
     video.wait_for()
     page.wait_for_function("media => !media.paused && media.readyState >= 2 && media.currentTime > .3",
-                           arg=video.element_handle(), timeout=15_000)
+                           arg=video.element_handle(), timeout=60_000)
     check_watch(video, hdr)
     session = sessions[0].json()
     reason = session["decision_reason"]

@@ -8,7 +8,8 @@ sys.dont_write_bytecode = True
 
 from run_phase6_web_e2e import go
 from run_phase7_audio_e2e import (
-    Api, FILM, VIDEO, check_position, choose_captions, expect_captions, prepare, run_media_test, wait_until,
+    APPLE_HLS, Api, FILM, VIDEO, check_position, choose_captions, expect_captions, on_macos, prepare, run_media_test,
+    wait_until,
 )
 from run_phase7_bitrate_retry_e2e import DASHBOARD, LIMIT, SESSION, finished, segments, variable_movie, verify_rates
 from run_phase7_listen_e2e import SONGS, library, tracks
@@ -60,7 +61,7 @@ def watch(ctx, item_id, *, proxy=None, release=None, fragments=None):
         page.get_by_test_id("detail-play-btn").click()
     assert direct.value.json()["delivery"] == "worker_stream"
     video = page.get_by_test_id(VIDEO)
-    wait_until(lambda: video.evaluate("media => media.readyState >= 2 && media.currentTime > 0.2"), 10, "direct video")
+    wait_until(lambda: video.evaluate("media => media.readyState >= 2 && media.currentTime > 0.2"), 60, "direct video")
     video.evaluate("video => { video.pause(); video.playbackRate = 1.25; video.currentTime = 7.33; }")
     check_position(video)
     choose_captions(video, "fr")
@@ -90,13 +91,13 @@ def watch(ctx, item_id, *, proxy=None, release=None, fragments=None):
 
     page.route("**" + SESSION, measure, times=2 if proxy else 1)
     track = page.get_by_role("combobox", name="Audio track", exact=True)
-    with page.expect_response("**" + SESSION) as first:
+    with page.expect_response("**" + SESSION, timeout=120_000) as first:
         track.select_option("2")
     copy = first.value.json()
     print(f"[copy] {copy['stream_start_ms']} ms: {copy['decision_reason']}")
     assert "remux" in copy["decision_reason"]
     alert = page.get_by_role("alert")
-    wait_until(lambda: alert.count() or len(sessions) > 1, 20, "native error or replacement")
+    wait_until(lambda: alert.count() or len(sessions) > 1, 120, "native error or replacement")
     if alert.count():
         print(f"[failed] Watch: {alert.first.inner_text()}, worker: {api('GET', DASHBOARD)[0].get('transcode_failure')}")
     assert len(sessions) == 2 and not alert.count()
@@ -109,7 +110,7 @@ def watch(ctx, item_id, *, proxy=None, release=None, fragments=None):
     assert "500 kbps" in job["decision_reason"] and job["stream_start_ms"] == request["start_position_ms"]
     url = urljoin(ctx["base"], job["native_hls_url"])
     wait_until(lambda: video.evaluate("""(media, url) => media.src === url && media.readyState >= 2 &&
-        media.videoWidth > 0 && !media.seeking""", url), 10, "native converted frame")
+        media.videoWidth > 0 && !media.seeking""", url), 60, "native converted frame")
     paused, rate, seconds, width = video.evaluate("media => [media.paused, media.playbackRate, media.currentTime, media.videoWidth]")
     assert paused and rate == 1.25 and seconds < 0.12 and width == 640, (paused, rate, seconds, width)
     expect_captions(video, "fr", "Français: Red", 0, 8 - job["stream_start_ms"] / 1000)
@@ -145,13 +146,13 @@ def watch(ctx, item_id, *, proxy=None, release=None, fragments=None):
         assert not state[0] and state[1] > 3 and state[2] > 0, state
         return state
 
-    playing = wait_until(resumed, 8, "native playback past the burst")
+    playing = wait_until(resumed, 60, "native playback past the burst")
     print(f"[playing] {playing}")
     assert not playing[3] and playing[4] == 1.25
     first_play = next(at for event, at in playing[7] if event == "play")
     assert first_play < 0.12, playing
     if proxy:
-        wait_until(lambda: video.evaluate("media => Number.isFinite(media.duration)"), 8, "completed playlist")
+        wait_until(lambda: video.evaluate("media => Number.isFinite(media.duration)"), 60, "completed playlist")
     assert len(requests) == 1 and requests[0].url == ctx["base"] + copy["native_hls_url"]
     close_player(page, sessions, stopped, 2)
     print(f"[ok] native Watch resumed with {width} px picture at 1.25x, FFmpeg decoded {tone} Hz")
@@ -179,7 +180,7 @@ def listen(ctx, prepared):
     page.route("**" + SESSION, damage, times=1)
     page.get_by_test_id(f"track-row-{SONGS[0][0]}").get_by_role("button", name="Add to queue").click()
     subtitle = page.get_by_test_id("mini-player-subtitle")
-    subtitle.filter(has_text="transcode disk").wait_for(timeout=20_000)
+    subtitle.filter(has_text="transcode disk").wait_for(timeout=60_000)
     rows = api("GET", DASHBOARD)
     assert len(rows) == 1 and rows[0]["state"] == "failed"
     assert subtitle.inner_text() == rows[0]["transcode_failure"] + " Press Play to retry."
@@ -189,7 +190,7 @@ def listen(ctx, prepared):
     with page.expect_response("**" + SESSION) as retry:
         page.get_by_test_id("mini-player-toggle").click()
     assert retry.value.request.post_data_json["item_id"] == prepared[0][0]
-    wait_until(lambda: audio.evaluate("media => !media.error && media.currentTime > 0.3"), 10, "audio retry")
+    wait_until(lambda: audio.evaluate("media => !media.error && media.currentTime > 0.3"), 60, "audio retry")
     assert len(requests) == 1 and len(sessions) == 2
     tone = decode(ctx["base"] + retry.value.json()["native_hls_url"], 440)
     print(f"[ok] native Listen explained the damaged fragment, Play restored {tone} Hz")
@@ -205,7 +206,7 @@ def listen(ctx, prepared):
     page.route("**/transcode/*/native/*/index.m3u8", hold_diagnostic)
     page.route("**" + SESSION, damage, times=2)
     with page.expect_request(lambda request: request.resource_type == "xhr" and "/native/" in request.url,
-                             timeout=20_000):
+                             timeout=60_000):
         page.get_by_test_id("mini-player-scrub").press("End")
     subtitle.filter(has_text="Reconnecting…").wait_for(timeout=10_000)
     subtitle.filter(has_text="Press Play to retry.").wait_for(timeout=90_000)
@@ -216,7 +217,7 @@ def listen(ctx, prepared):
     pending.clear()
     print("[ok] A worker that did not answer for a minute returned to manual retry")
     with page.expect_request(lambda request: request.resource_type == "xhr" and "/native/" in request.url,
-                             timeout=20_000) as held:
+                             timeout=60_000) as held:
         page.get_by_test_id("mini-player-toggle").click()
     with page.expect_event("requestfailed", predicate=lambda request: request == held.value, timeout=2000), \
             page.expect_response(lambda response: response.request.method == "DELETE" and "/transcode/" in response.url):
@@ -228,7 +229,7 @@ def listen(ctx, prepared):
     browser.close()
 
 
-if __name__ == "__main__":
+if __name__ == "__main__" and on_macos("explaining a failed conversion in WebKit", APPLE_HLS):
     run_media_test(lambda media: variable_movie(media, native=True), prepare, watch, webkit=True)
     run_media_test(lambda media: variable_movie(media, native=True), prepare, growing_watch, webkit=True)
     run_media_test(library, tracks, listen, webkit=True)

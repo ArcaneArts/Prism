@@ -34,7 +34,10 @@ final class TVPlaybackLiveTests: XCTestCase {
             ])
             item.add(output)
             try await wait("first frame", playback) {
-                guard playback.ready, let pixels = output.copyPixelBuffer(
+                guard playback.ready else { return false }
+                // The red corner lasts under a second. Hold it until it is read.
+                player.pause()
+                guard let pixels = output.copyPixelBuffer(
                     forItemTime: player.currentTime(), itemTimeForDisplay: nil
                 ) else { return false }
                 CVPixelBufferLockBaseAddress(pixels, .readOnly)
@@ -49,11 +52,14 @@ final class TVPlaybackLiveTests: XCTestCase {
                 XCTAssertLessThan(bytes[i], 40)
                 return true
             }
+            let held = try XCTUnwrap(playback.positionMs), resumed = ContinuousClock.now
+            player.play()
             try await wait("intro on the file clock", playback) {
                 playback.activeSkip?.markerType == "intro" && (playback.positionMs ?? 0) > 7_550
             }
             player.pause()
-            XCTAssertLessThan(try XCTUnwrap(playback.positionMs), 8_400)
+            let played = Int64((ContinuousClock.now - resumed) / .milliseconds(1))
+            XCTAssertLessThan(try XCTUnwrap(playback.positionMs), held + played + 200)
             await playback.skip()
             try await wait("paused seek to end of intro", playback) {
                 playback.ready && abs((playback.positionMs ?? 0) - 11_000) < 120
@@ -81,7 +87,7 @@ final class TVPlaybackLiveTests: XCTestCase {
     }
 
     private func wait(_ what: String, _ playback: TVPlayback, until ready: () -> Bool) async throws {
-        let deadline = ContinuousClock.now + .seconds(12)
+        let deadline = ContinuousClock.now + .seconds(60)
         while !ready() {
             if let error = playback.errorMessage { throw Failure(message: error) }
             guard ContinuousClock.now < deadline else { throw Failure(message: "Timed out waiting for \(what) at \(playback.positionMs ?? -1)") }

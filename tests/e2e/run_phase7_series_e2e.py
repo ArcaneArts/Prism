@@ -660,6 +660,11 @@ def embedded_captions(ctx, episodes):
     expect_cue(video, "fr", "Français: Ending", 54, 57, offset(session))
     choose(page, None)
     expect_cue(video, None, None)
+    # The next episode would keep the French soundtrack too, and need a conversion for it.
+    with page.expect_response(lambda response: response.url == ctx["base"] + prefs and response.request.method == "PUT",
+                              timeout=60000) as saved:
+        page.get_by_role("combobox", name="Audio track", exact=True).select_option("1")
+    assert saved.value.ok
     page.get_by_test_id("close-player-btn").click()
 
     assert play(page, 2).json()["delivery"] == "worker_stream"

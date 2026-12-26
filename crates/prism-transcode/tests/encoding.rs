@@ -48,7 +48,7 @@ fn movie(dir: &Path, size: &str, rate: &str, audio_rate: u32) -> PathBuf {
 }
 
 async fn finished_playlist(dir: &Path, name: &str) -> String {
-    timeout(Duration::from_secs(30), async {
+    timeout(Duration::from_secs(120), async {
         loop {
             let text = fs::read_to_string(dir.join(name)).unwrap();
             if text.trim_end().ends_with("#EXT-X-ENDLIST") {

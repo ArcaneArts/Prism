@@ -12,7 +12,7 @@ sys.dont_write_bytecode = True
 
 from playwright.sync_api import expect
 
-from run_phase6_web_e2e import S3_BUCKET, WORKER_BIN, audio, go, listen_item, sign_in, sigv4, start_minio, wait_until
+from run_phase6_web_e2e import S3_BUCKET, WORKER_BIN, audio, go, listen_item, sign_in, sigv4, start_minio, stop_minio, wait_until
 from run_phase7_audio_e2e import run_media_test
 from run_phase7_web_e2e import capture
 
@@ -28,7 +28,7 @@ class BucketReads(BaseHTTPRequestHandler):
             self.server.denied.append(self.path.split("?")[0])
             self.send_error(403, "Access denied")
             return
-        upstream = HTTPConnection(self.server.minio, timeout=10)
+        upstream = HTTPConnection(self.server.minio, timeout=60)
         try:
             upstream.request("GET", self.path, headers=dict(self.headers))
             response = upstream.getresponse()
@@ -51,7 +51,7 @@ def song(folder, title, frequency):
 
 
 def track(api, title):
-    return wait_until(lambda: listen_item(api, "track", title), 15, f"track {title}")["id"]
+    return wait_until(lambda: listen_item(api, "track", title), 60, f"track {title}")["id"]
 
 
 def play(api, item_id, original, delivery):
@@ -61,7 +61,7 @@ def play(api, item_id, original, delivery):
     })
     assert session["delivery"] == delivery
     if delivery == "s3_direct":
-        with urllib.request.urlopen(session["stream_url"], timeout=10) as stream:
+        with urllib.request.urlopen(session["stream_url"], timeout=60) as stream:
             data = stream.read()
     else:
         status, _, data = api("GET", session["stream_url"], raw=True)
@@ -77,7 +77,7 @@ def scan(ctx, first, proxy):
     def cli(*args):
         return subprocess.run([WORKER_BIN.with_name("prism"), "rescan", "--url", ctx["base"], *args],
                               env={"PATH": os.environ["PATH"], "PRISM_TOKEN": api.token}, text=True,
-                              capture_output=True, timeout=30)
+                              capture_output=True, timeout=120)
 
     root = ctx["worker_log"].parent
     drive, detached, inbox = root / "media", root / "disconnected", root / "inbox"
@@ -107,7 +107,7 @@ def scan(ctx, first, proxy):
     def sources():
         return {row["id"]: row for row in api("GET", SOURCES)}
 
-    wait_until(lambda: all(source["last_scanned_at"] for source in sources().values()), 15, "initial scans")
+    wait_until(lambda: all(source["last_scanned_at"] for source in sources().values()), 60, "initial scans")
     browser, page, _ = sign_in(ctx, "scans", touch=True)
     go(page, "admin", "libraries")
     page.get_by_test_id("library-card-Movies").click()
@@ -143,9 +143,9 @@ def scan(ctx, first, proxy):
     assert sources()[local]["last_scanned_at"] != after[local]["last_scanned_at"]
     page.get_by_test_id("library-reidentify-Movies").click()
     page.get_by_test_id("admin-reidentify-confirm").click()
-    expect(page.get_by_text("Rescan incomplete. Scanned 1 of 3 storage locations.")).to_be_visible(timeout=15000)
+    expect(page.get_by_text("Rescan incomplete. Scanned 1 of 3 storage locations.")).to_be_visible(timeout=60_000)
     assert track(api, "Outbound") == first and track(api, "Inbound") == second
-    expect(page.get_by_test_id("toast")).to_have_count(0, timeout=10000)
+    expect(page.get_by_test_id("toast")).to_have_count(0, timeout=30_000)
     page.set_viewport_size({"width": 390, "height": 844})
     storage = page.get_by_test_id("library-storage")
     storage.evaluate("section => section.scrollIntoView({block: 'center', behavior: 'instant'})")
@@ -193,12 +193,12 @@ def scan(ctx, first, proxy):
         return next((job for job in api("GET", "/api/v1/admin/jobs")
                      if job["id"] == key and job["state"] in ("succeeded", "failed")), None)
 
-    failed = wait_until(lambda: finished(job_id), 15, "rescan after denied GET")
+    failed = wait_until(lambda: finished(job_id), 60, "rescan after denied GET")
     assert sources()[remote]["last_scanned_at"] != last_listing and sources()[remote]["status"] == "online"
     assert f"/{S3_BUCKET}/records/Arrival.mp3" in proxy.denied
     print("[scan] denied GETs:", len(proxy.denied), "rescan:", failed["state"])
     assert failed["state"] == "failed" and failed["attempts"] == 1
-    expect(page.get_by_text("Rescan incomplete. Couldn't read 1 of 3 files.", exact=False)).to_be_visible(timeout=5000)
+    expect(page.get_by_text("Rescan incomplete. Couldn't read 1 of 3 files.", exact=False)).to_be_visible(timeout=30_000)
     assert track(api, "Arrival") == third
     assert not any(entry["source_id"] == remote for entry in api("GET", "/api/v1/pending"))
     fresh = song(root, "Return", 770)
@@ -212,13 +212,13 @@ def scan(ctx, first, proxy):
     for error in (pending["processing_error"], retry["error_message"], failed["error_message"]):
         assert not any(secret in error for secret in (host, "127.0.0.1", "records/", "prismminio", api.token))
     proxy.deny_reads.clear()
-    recovered = wait_until(lambda: finished(retry["id"]), 42, "automatic read retry")
+    recovered = wait_until(lambda: finished(retry["id"]), 120, "automatic read retry")
     assert recovered["state"] == "succeeded" and recovered["attempts"] == 2 and not recovered["error_message"]
     assert track(api, "Return") == pending["item_id"]
     play(api, pending["item_id"], fresh, "s3_direct")
     page.get_by_test_id("library-reidentify-Movies").tap()
     page.get_by_test_id("admin-reidentify-confirm").tap()
-    expect(page.get_by_text("Movies rescanned")).to_be_visible(timeout=15000)
+    expect(page.get_by_text("Movies rescanned")).to_be_visible(timeout=60_000)
     assert play(api, track(api, "Arrival"), uploaded, "s3_direct") == third_file
     assert api("GET", "/api/v1/admin/library-stats")[0]["file_count"] == 4
     browser.close()
@@ -242,7 +242,7 @@ def exercise(ctx, first):
                 proxy.shutdown()
                 thread.join()
     finally:
-        subprocess.run(["docker", "rm", "-f", "-v", container], check=True, stdout=subprocess.DEVNULL)
+        stop_minio(container)
 
 
 if __name__ == "__main__":

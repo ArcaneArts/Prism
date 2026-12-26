@@ -9,7 +9,7 @@ from playwright.sync_api import expect
 
 from player_ui import MEDIA_KEYS, desktop_key
 from run_phase6_web_e2e import FILM, LONG_ALBUM, audio, go, listen_item, play_until, sign_in, wait_until, webm
-from run_phase7_audio_e2e import attach_meter, hear, run_media_test, take_request
+from run_phase7_audio_e2e import attach_meter, hear, run_media_test, started_near, take_request
 from run_phase7_listen_e2e import SESSION, attach_listen_meter
 from run_phase7_web_e2e import capture
 
@@ -105,11 +105,13 @@ def control_song(source, viewer, row, clock):
         route.fulfill(response=response)
 
     source.route(REPORT, lose_first_reply)
+    began = time.monotonic()
     button("Next").tap()
     second_tone = hear(clock, 580)
     source.unroute(REPORT, lose_first_reply)
     assert len(deliveries) == 2 and deliveries[0] == deliveries[1], deliveries
-    assert clock.evaluate("audio => !audio.paused && audio.currentTime < 2")
+    assert not clock.evaluate("audio => audio.paused")
+    started_near(clock, 0, began)
     expect(row).to_contain_text(SECOND)
     expect(button("Next")).to_be_disabled()
     button("Previous").tap()
@@ -124,9 +126,9 @@ def control_song(source, viewer, row, clock):
     button("Pause").tap()
     expect(row).to_contain_text("Waiting for device")
     expect(slider).to_be_disabled()
-    expect(row).to_contain_text("Device didn't respond", timeout=12000)
+    expect(row).to_contain_text("Device didn't respond", timeout=20_000)
     source.unroute(REPORT, disconnected)
-    with source.expect_response(REPORT, timeout=6500) as recovered:
+    with source.expect_response(REPORT, timeout=30_000) as recovered:
         source.wait_for_function("document.querySelector('[data-testid=prism-audio-element]').currentTime > 8")
     assert recovered.value.status == 204 and not clock.evaluate("audio => audio.paused")
     button("Pause").tap()
@@ -155,7 +157,7 @@ def move_queue(ctx):
     row = dialog.get_by_test_id("active-player")
     expect(row).to_contain_text("Paused ·")
     move = dialog.get_by_role("button", name="Move here", exact=True)
-    expect(move).to_be_visible(timeout=7500)
+    expect(move).to_be_visible(timeout=30_000)
     # A destination that never manages to report readiness must release
     # its staged queue without sending a command to the source.
     failed_reports = []
@@ -166,7 +168,7 @@ def move_queue(ctx):
 
     viewer.route(REPORT, unavailable)
     move.tap()
-    expect(dialog.get_by_role("alert")).to_contain_text("timed out", timeout=18_000)
+    expect(dialog.get_by_role("alert")).to_contain_text("timed out", timeout=40_000)
     expect(viewer.get_by_test_id("mini-player")).not_to_be_visible()
     assert any(report and report["state"] == "paused" for report in failed_reports)
     assert clock.evaluate("audio => audio.paused && audio.currentTime") == position
@@ -191,8 +193,8 @@ def move_queue(ctx):
         move.tap()
     fresh = accepted.value.json()
     assert fresh["session_id"] != original["session_id"] and fresh["media_file_id"] == original["media_file_id"]
-    expect(dialog).to_be_hidden(timeout=10000)
-    expect(clock).to_have_count(0, timeout=9500)
+    expect(dialog).to_be_hidden(timeout=30_000)
+    expect(clock).to_have_count(0, timeout=30_000)
     pending_list.fulfill(response=stale)
     # Keep the destination paused across two heartbeats and the late reply.
     viewer.wait_for_timeout(10_500)
@@ -206,9 +208,11 @@ def move_queue(ctx):
     assert player["current"] and player["title"] == SONG
     viewer.get_by_test_id("mini-player-toggle").click()
     first_tone = hear(local, 290)
+    began = time.monotonic()
     viewer.get_by_test_id("mini-player").get_by_role("button", name="Next", exact=True).click()
     second_tone = hear(local, 580)
-    assert local.evaluate("audio => !audio.paused && audio.currentTime < 2")
+    assert not local.evaluate("audio => audio.paused")
+    started_near(local, 0, began)
     print(f"[ok] Denied destination preserved source; fresh paused queue at {actual:.3f}s, repeat all, {first_tone}/{second_tone} Hz")
     stop_song(viewer)
     wait_until(lambda: not ctx["api"]("GET", PLAYERS), 5, "moved player stopped")
@@ -264,9 +268,10 @@ def playback_focus(ctx, _items):
     page.evaluate("mediaKeys.play({})")
     play_until(page, "prism-audio-element", position + .25)
     hear(clock, 290)
+    began = time.monotonic()
     page.evaluate("mediaKeys.nexttrack({})")
     hear(clock, 580)
-    assert clock.evaluate("audio => audio.currentTime < 2")
+    started_near(clock, 0, began)
     stop_song(page)
     page.wait_for_function("navigator.mediaSession.metadata === null && navigator.mediaSession.playbackState === 'none'")
     assert page.evaluate("Object.values(mediaKeys).every(handler => handler === null)")
@@ -281,12 +286,13 @@ def playback_focus(ctx, _items):
     assert clock.evaluate("audio => audio.paused && audio.currentTime === 0")
     only_player(FILM, "playing")
     page.evaluate("mediaKeys.seekto({seekTime: 9})")
+    began = time.monotonic()
     position = play_until(page, "prism-video-element", 9)
     page.get_by_test_id("minimize-to-audio-btn").click()
     expect(video).to_have_count(0)
     hear(clock, 400)
-    actual = play_until(page, "prism-audio-element", position)
-    assert actual < position + 2, (actual, position)
+    play_until(page, "prism-audio-element", position)
+    actual = started_near(clock, position, began)
     only_player(FILM, "playing")
     stop_song(page)
     wait_until(lambda: not ctx["api"]("GET", PLAYERS), 5, "no players after audio-only stop")
@@ -326,7 +332,7 @@ def room_profile_switch(ctx, _items):
         page.get_by_test_id("watch-party-btn").click()
         expect(page.get_by_test_id("watch-party-invite-code")).to_be_visible()
         page.evaluate("links[0].close()")
-        page.wait_for_function("typeof releaseWelcome === 'function'", timeout=5000)
+        page.wait_for_function("typeof releaseWelcome === 'function'", timeout=30_000)
         expect(page.get_by_test_id("prism-video-element")).to_have_js_property("paused", True)
         other.get_by_test_id("profile-switcher-btn").click()
         other.get_by_test_id("profile-option-Young viewer").click()
@@ -363,7 +369,7 @@ def desktop_controls(ctx, _items):
     def metadata(title, playing):
         page.wait_for_function("""([title, playing]) =>
             window.nowPlaying?.title === title && window.nowPlaying.playing === playing""",
-                               arg=[title, playing], timeout=4000)
+                               arg=[title, playing], timeout=30_000)
 
     start_album(page)
     attach_meter(clock)
@@ -376,7 +382,7 @@ def desktop_controls(ctx, _items):
     wait_until(lambda: clock.evaluate("audio => Math.abs(audio.currentTime - 12.25) < .05"), 3, "absolute music seek")
     desktop_key(page, "seekBy", deltaMs=-2250)
     wait_until(lambda: clock.evaluate("audio => Math.abs(audio.currentTime - 10) < .05"), 3, "relative music seek")
-    page.wait_for_function("Math.abs(nowPlaying.positionMs - 10000) < 50 && nowPlaying.durationMs >= 60000", timeout=3000)
+    page.wait_for_function("Math.abs(nowPlaying.positionMs - 10000) < 50 && nowPlaying.durationMs >= 60000", timeout=30_000)
     desktop_key(page, "play")
     play_until(page, "prism-audio-element", 10.2)
     start_movie(page)
@@ -387,7 +393,7 @@ def desktop_controls(ctx, _items):
     desktop_key(page, "seek", positionMs=14250)
     wait_until(lambda: video.evaluate("video => video.paused && Math.abs(video.currentTime - 14.25) < .05"),
                3, "desktop seek paused video")
-    page.wait_for_function("Math.abs(nowPlaying.positionMs - 14250) < 50", timeout=3000)
+    page.wait_for_function("Math.abs(nowPlaying.positionMs - 14250) < 50", timeout=30_000)
     desktop_key(page, "next")
     desktop_key(page, "toggle")
     play_until(page, "prism-video-element", 14.5)
@@ -417,7 +423,7 @@ def discovery(ctx, _items):
     attach_listen_meter(source)
     start_album(source)
     rows = dialog.get_by_test_id("active-player")
-    expect(rows).to_contain_text(SONG, timeout=10000)
+    expect(rows).to_contain_text(SONG, timeout=30_000)
     expect(rows).to_contain_text("Playing ·")
     expect(rows).not_to_contain_text("This device")
     expect(rows).not_to_contain_text("Mozilla/")

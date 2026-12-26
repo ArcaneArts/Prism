@@ -7,7 +7,7 @@ unset PRISM_P4_ONLY PRISM_P5_ONLY PRISM_P6_ONLY PRISM_P7_ONLY
 
 GIT_STATUS_BEFORE="$(git status --porcelain)"
 readonly ORIGINAL_TMPDIR="${TMPDIR:-/tmp}"
-TEST_DATA_DIR="$(mktemp -d /tmp/prism-accept.XXXXXXXXXX)"
+TEST_DATA_DIR="$(mktemp -d "${PRISM_TEST_ROOT:-/tmp}/prism-accept.XXXXXXXXXX")"
 TEST_DATA_DIR="$(cd "$TEST_DATA_DIR" && pwd -P)"
 readonly TEST_DATA_DIR GIT_STATUS_BEFORE
 export TMPDIR="$TEST_DATA_DIR" PRISM_TEST_DATA_DIR="$TEST_DATA_DIR"
@@ -16,7 +16,9 @@ readonly PRISM_ACCEPTANCE_LABEL
 
 disk_check() {
   local used
-  used="$(du -sk "$TEST_DATA_DIR" | awk '{print $1}')" || return 1
+  # A file can vanish while du reads the folder. It still prints the total.
+  used="$(du -sk "$TEST_DATA_DIR" 2>/dev/null | awk '{print $1}' || true)"
+  [ -n "$used" ] || return 1
   echo "[disk] $1: $used KiB (cap 25 GiB)"
   if [ "$used" -ge 26214400 ]; then
     echo "ERROR: acceptance data exceeded the 25 GiB cap" >&2
@@ -27,7 +29,7 @@ disk_check() {
 fixture_processes() {
   local pid cwd
   ps -axww -o pid=,command= | awk -v root="$TEST_DATA_DIR/" '
-    index($0, root) && $2 ~ /(^|\/)(prism-worker|prism-relay|postgres|ffmpeg|ffprobe)$/ {print $1; next}
+    index($0, root) && $2 ~ /(^|\/)(prism-worker|prism-relay|postgres|ffmpeg|ffprobe|minio)$/ {print $1; next}
     $2 ~ /(^|\/)(ffmpeg|tray_lifecycle)$/ || ($2 ~ /(^|\/)(prism-worker|prism-desktop)$/ && $3 == "--prism-supervise-hls") {
       print "cwd:" $1
     }' | while read -r pid; do
@@ -45,6 +47,8 @@ fixture_processes() {
 fixture_resources() {
   local kind="$1"
   shift
+  # Without Docker the suites start MinIO as a program and stop it themselves.
+  [ -z "${PRISM_TEST_MINIO_SERVER:-}" ] || return 0
   docker "$kind" ls -q --filter "label=$PRISM_ACCEPTANCE_LABEL" "$@"
 }
 
@@ -53,6 +57,12 @@ finish_acceptance() {
   local failed=0 ids resource id after inspected=1
   export TMPDIR="$ORIGINAL_TMPDIR"
   disk_check 'before cleanup' || failed=1
+  # A process that is already exiting is not a leak.
+  for _ in {1..100}; do
+    ids="$(fixture_processes)" || break
+    [ -n "$ids" ] || break
+    sleep 0.1
+  done
   if ! ids="$(fixture_processes)"; then
     inspected=0
   elif [ -n "$ids" ]; then
@@ -69,7 +79,7 @@ finish_acceptance() {
     echo "AUDIT FAIL: could not determine whether $TEST_DATA_DIR is still in use" >&2
     failed=1
   elif [ -z "$ids" ]; then
-    rm -rf -- "$TEST_DATA_DIR" || failed=1
+    rm -rf -- "$TEST_DATA_DIR" || { sleep 5; rm -rf -- "$TEST_DATA_DIR"; } || failed=1
   else
     echo "AUDIT FAIL: test processes still using $TEST_DATA_DIR: $ids" >&2
   fi

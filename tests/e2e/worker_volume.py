@@ -68,7 +68,7 @@ def exercise(ctx, film, volume):
     segment = urljoin(playing["stream_url"], "seg_00000.m4s")
     assert api("GET", segment, raw=True)[0] == 200
     fill(filler)
-    wait_until(lambda: not list(scratch.iterdir()), 15, "failed conversion cleanup")
+    wait_until(lambda: not list(scratch.iterdir()), 60, "failed conversion cleanup")
     for url in (playing["native_hls_url"], playing["stream_url"], segment):
         status, _, body = api("GET", url, raw=True)
         assert status == 404, status
@@ -79,7 +79,7 @@ def exercise(ctx, film, volume):
 
     filler.unlink()
     retry = api("POST", session, request)
-    wait_until(lambda: b"#EXT-X-ENDLIST" in api("GET", retry["stream_url"], raw=True)[2], 15, "recovered HLS")
+    wait_until(lambda: b"#EXT-X-ENDLIST" in api("GET", retry["stream_url"], raw=True)[2], 120, "recovered HLS")
     decode(api.base + retry["native_hls_url"], 440)
     api("DELETE", "/api/v1/transcode/" + retry["session_id"])
     assert not list(scratch.iterdir())
@@ -100,4 +100,5 @@ if __name__ == "__main__":
             run_media_test(lambda folder: movie(folder, duration=8, size="320x180", gop=48), prepare,
                            lambda ctx, film: exercise(ctx, film, volume), pace_hls=True, transcode_dir=volume / "transcode")
         finally:
-            subprocess.run(["hdiutil", "detach", volume], check=True)
+            # macOS can keep a new volume busy for a while.
+            wait_until(lambda: subprocess.run(["hdiutil", "detach", volume]).returncode == 0, 60, "volume to detach", 1)

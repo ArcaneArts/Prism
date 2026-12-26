@@ -671,10 +671,11 @@ async fn watch_party_three_members_buffer_barriers_and_drift_sync() {
     )
     .await;
     let all = [&a, &b, &c];
-    wait_until("welcome + clock sync", 10_000, || {
+    // An estimate is off by at most half the time a busy computer added to the round trip.
+    wait_until("welcome + clock sync", 60_000, || {
         all.iter().all(|c| {
             let p = c.p();
-            p.welcomed && p.offset_ms.is_some() && p.best_rtt < 1_000
+            p.welcomed && p.best_rtt - 2 * (c.net.latency_ms as i64) < 60
         })
     })
     .await;
@@ -694,7 +695,7 @@ async fn watch_party_three_members_buffer_barriers_and_drift_sync() {
             .get_loaded(room.id)
             .await
             .unwrap();
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
         while live.engine.lock().await.connected_members().len() < 3 {
             assert!(
                 tokio::time::Instant::now() < deadline,
@@ -706,7 +707,7 @@ async fn watch_party_three_members_buffer_barriers_and_drift_sync() {
 
     // Host-only: Bob cannot start playback.
     b.send(WatchPartyClientMessage::Play);
-    wait_until("bob forbidden", 3_000, || {
+    wait_until("bob forbidden", 30_000, || {
         b.p().errors.iter().any(|e| e == "forbidden")
     })
     .await;
@@ -714,7 +715,7 @@ async fn watch_party_three_members_buffer_barriers_and_drift_sync() {
 
     // ---- Play: barrier waits for Carol's slow buffering, then a synchronized start ----
     a.send(WatchPartyClientMessage::Play);
-    wait_until("all playing after initial barrier", 15_000, || {
+    wait_until("all playing after initial barrier", 60_000, || {
         all.iter().all(|c| c.p().playing)
     })
     .await;
@@ -772,7 +773,7 @@ async fn watch_party_three_members_buffer_barriers_and_drift_sync() {
     a.send(WatchPartyClientMessage::Seek {
         position_ms: 1_800_000,
     });
-    wait_until("seek barrier", 5_000, || {
+    wait_until("seek barrier", 30_000, || {
         all.iter().all(|c| {
             c.p()
                 .state
@@ -781,7 +782,7 @@ async fn watch_party_three_members_buffer_barriers_and_drift_sync() {
         })
     })
     .await;
-    wait_until("all playing after seek", 15_000, || {
+    wait_until("all playing after seek", 60_000, || {
         all.iter().all(|c| {
             let p = c.p();
             p.playing
@@ -810,7 +811,7 @@ async fn watch_party_three_members_buffer_barriers_and_drift_sync() {
         p.rebase(local);
         p.base_pos += 6_000.0;
     }
-    wait_until("bob hard re-seek", 3_000, || b.p().hard_seeks > 0).await;
+    wait_until("bob hard re-seek", 10_000, || b.p().hard_seeks > 0).await;
     tokio::time::sleep(Duration::from_millis(1_500)).await;
     let worst = sample_max_spread(&all, 1_500).await;
     eprintln!("[watch-party] max spread after hard seek: {worst:.1} ms");
@@ -820,7 +821,7 @@ async fn watch_party_three_members_buffer_barriers_and_drift_sync() {
     a.send(WatchPartyClientMessage::SetControlMode {
         mode: WatchPartyControlMode::Open,
     });
-    wait_until("open mode", 3_000, || {
+    wait_until("open mode", 30_000, || {
         b.p()
             .state
             .as_ref()
@@ -828,7 +829,7 @@ async fn watch_party_three_members_buffer_barriers_and_drift_sync() {
     })
     .await;
     b.send(WatchPartyClientMessage::Pause { position_ms: None });
-    wait_until("all paused", 3_000, || {
+    wait_until("all paused", 30_000, || {
         all.iter().all(|c| {
             let p = c.p();
             !p.playing
@@ -848,7 +849,7 @@ async fn watch_party_three_members_buffer_barriers_and_drift_sync() {
     c.send(WatchPartyClientMessage::Reaction {
         emoji: "🍿".into()
     });
-    wait_until("chat delivered", 3_000, || {
+    wait_until("chat delivered", 30_000, || {
         all.iter().all(|cl| {
             let p = cl.p();
             p.chats.iter().any(|t| t == "popcorn time") && p.chats.iter().any(|t| t == "🍿")

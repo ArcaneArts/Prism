@@ -55,7 +55,7 @@ async fn elapse(seconds: u64) {
 }
 
 async fn removed(output: &Path) {
-    timeout(Duration::from_secs(2), async {
+    timeout(Duration::from_secs(10), async {
         while output.exists() {
             sleep(Duration::from_millis(10)).await;
         }

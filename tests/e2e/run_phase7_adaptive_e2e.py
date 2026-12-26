@@ -131,11 +131,11 @@ def adaptive(ctx, item_id):
         status = api("GET", prefix + name, raw=True)[0]
         assert status == 403, (name, status)
     player = "document.querySelector('video[data-testid=prism-video-element]')"
-    page.wait_for_function(f"{player}.currentTime > 14", timeout=25_000)
+    page.wait_for_function(f"{player}.currentTime > 14", timeout=60_000)
     assert hear(video, 880)
-    page.wait_for_function(f"{player}.currentTime > {DURATION - 3}", timeout=60_000)
+    page.wait_for_function(f"{player}.currentTime > {DURATION - 3}", timeout=120_000)
     assert hear(video, 880)
-    page.wait_for_function(f"{player}.ended", timeout=8_000)
+    page.wait_for_function(f"{player}.ended", timeout=30_000)
     sizes, stalls, duration = video.evaluate("video => [video.widths, video.stalls, video.duration]")
     print(f"decoded widths: {sizes}, waiting: {stalls}, end: {duration:.3f}s")
     assert not stalls and abs(duration - DURATION) < 0.1

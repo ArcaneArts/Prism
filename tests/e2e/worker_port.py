@@ -24,7 +24,7 @@ def conflict(env, data):
         result = subprocess.run(
             [server.WORKER_BIN, "--data-dir", data, "--bind", address],
             env={**env, "PRISM_TMDB_API_KEY": TEST_KEY},
-            capture_output=True, timeout=30,
+            capture_output=True, timeout=120,
         )
         assert result.returncode != 0
         assert b"failed to bind " + address.encode() in result.stderr

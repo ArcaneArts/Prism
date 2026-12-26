@@ -99,7 +99,7 @@ final class TVLongPlayLiveTests: XCTestCase {
             let began = ContinuousClock.now
             while last < 21_000 {
                 if let error = playback.errorMessage { return XCTFail("\(delivery) stopped at \(last) ms: \(error)") }
-                guard ContinuousClock.now - began < .seconds(45) else { return XCTFail("\(delivery) stalled at \(last) ms") }
+                guard ContinuousClock.now - began < .seconds(120) else { return XCTFail("\(delivery) stalled at \(last) ms") }
                 try await Task.sleep(for: .milliseconds(100))
                 let position = playback.positionMs ?? 0
                 XCTAssertGreaterThanOrEqual(position, last)
@@ -129,12 +129,13 @@ final class TVLongPlayLiveTests: XCTestCase {
             while (playback.positionMs ?? 0) < 4_000 { try await Task.sleep(for: .milliseconds(50)) }
             playback.player.pause()
             let at = try XCTUnwrap(playback.positionMs)
-            try await Task.sleep(for: .seconds(minutes * 60 + 25))
+            try await Task.sleep(for: .seconds(minutes * 60 + 60))
             XCTAssertEqual(playback.session?.sessionId, first.sessionId, "a paused player reopened by itself")
             let cleared = await client.conversionStatus(try XCTUnwrap(first.nativeHlsUrl))
             XCTAssertEqual(cleared, 410)
+            let resumed = ContinuousClock.now
             playback.player.play()
-            let deadline = ContinuousClock.now + .seconds(20)
+            let deadline = resumed + .seconds(60)
             while playback.session?.sessionId == first.sessionId || !playback.ready || (playback.positionMs ?? 0) < at + 1_500 {
                 if let error = playback.errorMessage { return XCTFail(error) }
                 guard ContinuousClock.now < deadline else { return XCTFail("stuck at \(playback.positionMs ?? -1) ms") }
@@ -142,7 +143,8 @@ final class TVLongPlayLiveTests: XCTestCase {
             }
             let next = try XCTUnwrap(playback.session)
             XCTAssertEqual(next.mediaFileId, first.mediaFileId)
-            XCTAssertLessThan(try XCTUnwrap(playback.positionMs), at + 6_000)
+            let reached = try XCTUnwrap(playback.positionMs)
+            XCTAssertLessThan(reached, at + Int64((ContinuousClock.now - resumed) / .milliseconds(1)) + 200)
             print("TV continued at \(at) ms after its conversion was cleared")
 
             // Stopped from the dashboard: say so instead of starting again.

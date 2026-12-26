@@ -11,11 +11,6 @@ on:
       ref:
         description: Branch, tag or commit to check, if not the one this runs from
         default: ""
-      runner:
-        description: Where the Linux jobs run
-        type: choice
-        options: [default, dans-builder, github]
-        default: default
 
 permissions:
   contents: read
@@ -30,17 +25,15 @@ env:
   CARGO_TERM_COLOR: never
   NODE_VERSION: 24
 
-# Set the repository variable USE_DANS_BUILDER to true to run the Linux jobs on our own machine. It has
-# neither Docker nor sudo and keeps its files between jobs. The organization has to open its runner group to
-# public repositories first. Pull requests can come from anyone, so they never run there.
+# Linux jobs run on our own machine, never on a hosted one. It has neither Docker nor sudo, keeps its files
+# between jobs and runs several at once, so ports and folders must not be shared. The organization has to open
+# its runner group to this public repository. Pull requests can come from anyone, so they stay away from it.
 jobs:
   linux:
     name: TypeScript, Clippy and Rust tests
-    runs-on: ${{ github.event_name != 'pull_request' && (inputs.runner == 'dans-builder' || (inputs.runner || 'default') == 'default' && vars.USE_DANS_BUILDER == 'true') && fromJSON('["self-hosted", "linux", "x64", "dans-builder"]') || 'ubuntu-24.04' }}
+    runs-on: ${{ github.event_name == 'pull_request' && 'ubuntu-24.04' || fromJSON('["self-hosted", "linux", "x64", "dans-builder"]') }}
     timeout-minutes: 90
     env:
-      PRISM_TEST_EXTERNAL_PG_URL: postgres://prism:prismpass@127.0.0.1:55432/prism
-      PRISM_TEST_MINIO_ENDPOINT: http://127.0.0.1:59000
       PRISM_TEST_MINIO_BUCKET: prism-ci
       PRISM_TEST_MINIO_ACCESS_KEY: prismminio
       PRISM_TEST_MINIO_SECRET_KEY: prismminiosecret
@@ -71,14 +64,21 @@ jobs:
       - run: pnpm check:api
       - name: Start MinIO and an external PostgreSQL
         run: |
+          read -r pg minio console < <(python3 -c 'import socket
+          free = [socket.create_server(("127.0.0.1", 0)) for _ in range(3)]
+          print(*(s.getsockname()[1] for s in free))')
+          {
+            echo "PRISM_TEST_EXTERNAL_PG_URL=postgres://prism:prismpass@127.0.0.1:$pg/prism"
+            echo "PRISM_TEST_MINIO_ENDPOINT=http://127.0.0.1:$minio"
+          } >> "$GITHUB_ENV"
           MINIO_ROOT_USER=prismminio MINIO_ROOT_PASSWORD=prismminiosecret nohup "$PRISM_TEST_MINIO_SERVER" \
-            server "$RUNNER_TEMP/minio" --address 127.0.0.1:59000 --console-address 127.0.0.1:59001 > /dev/null 2>&1 &
+            server "$RUNNER_TEMP/minio" --address "127.0.0.1:$minio" --console-address "127.0.0.1:$console" > /dev/null 2>&1 &
           printf prismpass > "$RUNNER_TEMP/password"
           "$PRISM_PG_BIN_DIR/initdb" -D "$RUNNER_TEMP/postgres" -U prism --auth=scram-sha-256 --pwfile="$RUNNER_TEMP/password" --encoding=UTF8 --locale=C > /dev/null
           rm "$RUNNER_TEMP/password"
           "$PRISM_PG_BIN_DIR/pg_ctl" -D "$RUNNER_TEMP/postgres" -w -l "$RUNNER_TEMP/postgres.log" \
-            -o "-h 127.0.0.1 -p 55432 -k ''" start
-          PGPASSWORD=prismpass "$PRISM_PG_BIN_DIR/createdb" -h 127.0.0.1 -p 55432 -U prism prism
+            -o "-h 127.0.0.1 -p $pg -k ''" start
+          PGPASSWORD=prismpass "$PRISM_PG_BIN_DIR/createdb" -h 127.0.0.1 -p "$pg" -U prism prism
       - uses: taiki-e/install-action@v2
         with:
           tool: nextest
@@ -90,7 +90,7 @@ jobs:
         if: always()
         run: |
           pkill -f "$RUNNER_TEMP/(tools|postgres|minio|browsers|venv)" || true
-          rm -rf /tmp/prism-accept.* /tmp/prism-suite-logs-* "$RUNNER_TEMP"/tools "$RUNNER_TEMP"/browsers "$RUNNER_TEMP"/venv "$RUNNER_TEMP"/postgres "$RUNNER_TEMP"/minio
+          rm -rf "$RUNNER_TEMP"/tools "$RUNNER_TEMP"/browsers "$RUNNER_TEMP"/venv "$RUNNER_TEMP"/postgres "$RUNNER_TEMP"/minio
           git clean -ffdxq
 
   mac:
