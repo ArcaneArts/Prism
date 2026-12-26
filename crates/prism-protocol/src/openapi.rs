@@ -88,6 +88,7 @@ use crate::watch_party::*;
         ArtistDetailResponse,
         PlaylistShelfDto,
         ReadHomeResponse,
+        BookCountsDto,
         PendingObjectDto,
         IdentifyProbeRequest,
         IdentifyCandidateDto,

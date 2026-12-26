@@ -1,7 +1,9 @@
+import type { ReactNode } from "react";
 import { BookHeadphones, ListOrdered, Mic, Play } from "lucide-react";
 import type { MediaItemSummaryDto } from "@prism/api-client";
 import { formatDurationMs } from "@prism/player";
-import { Badge, EmptyState, List, ListAvatarButton, ListRow, MediaGrid, Rail } from "@prism/ui";
+import { Badge, EmptyState, List, ListAvatarButton, ListRow, MediaGrid, Rail, cn } from "@prism/ui";
+import { LONG_LIST } from "../../components/MorePages";
 import { useAudioStore } from "../../lib/audioStore";
 import { openTitle } from "../../lib/detailStore";
 import { toQueueItem } from "./audio";
@@ -25,7 +27,7 @@ export function ContinueListening({ items, kind }: { items: MediaItemSummaryDto[
   );
 }
 
-export function AudiobooksSection({ books, onOpen }: { books: MediaItemSummaryDto[]; onOpen: (book: MediaItemSummaryDto) => void }) {
+export function AudiobooksSection({ books, onOpen, more }: { books: MediaItemSummaryDto[]; onOpen: (book: MediaItemSummaryDto) => void; more: ReactNode }) {
   const { playQueue } = useAudioStore();
   if (books.length === 0) return <EmptyState icon={BookHeadphones} title="No audiobooks yet" />;
   return (
@@ -33,16 +35,16 @@ export function AudiobooksSection({ books, onOpen }: { books: MediaItemSummaryDt
       {books.map((book) => (
         <AudioCard key={book.id} item={book} onClick={() => onOpen(book)} onPlay={() => playQueue([toQueueItem(book)], 0)} />
       ))}
+      {more}
     </MediaGrid>
   );
 }
 
 /** Podcast episodes share their show's art, so they are rows, not cards (docs/CARD_TEXT.md). A row opens its podcast's page; its button plays. */
-export function PodcastsSection({ episodes }: { episodes: MediaItemSummaryDto[] }) {
-  const { playQueue } = useAudioStore();
+export function PodcastsSection({ episodes, onPlay, more }: { episodes: MediaItemSummaryDto[]; onPlay: (index: number) => void; more: ReactNode }) {
   if (episodes.length === 0) return <EmptyState icon={Mic} title="No podcasts yet" />;
   return (
-    <List className="prism-stagger">
+    <List className={cn("prism-stagger", LONG_LIST)}>
       {episodes.map((ep, idx) => (
         <ListRow
           key={ep.id}
@@ -54,7 +56,7 @@ export function PodcastsSection({ episodes }: { episodes: MediaItemSummaryDto[] 
               label={`Play ${ep.title}`}
               onClick={(e) => {
                 e.stopPropagation();
-                playQueue(episodes.map(toQueueItem), idx);
+                onPlay(idx);
               }}
               data-testid={`play-podcast-${idx}`}
             />
@@ -64,6 +66,7 @@ export function PodcastsSection({ episodes }: { episodes: MediaItemSummaryDto[] 
           trailing={ep.duration_ms ? <span className="text-xs text-muted-foreground tabular-nums">{formatDurationMs(ep.duration_ms)}</span> : undefined}
         />
       ))}
+      {more}
     </List>
   );
 }

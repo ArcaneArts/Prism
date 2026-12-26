@@ -5313,3 +5313,17 @@ that it needs HTTPS or the desktop app instead of failing.
 - All five kinds failed before and now play or open through the worker, with no
   reads from MinIO. On a secure page the same five still come directly from
   MinIO, with nothing through the worker.
+
+## Cycle 236: reach every title in a large library
+
+Shows and video podcasts stopped at the 30 newest, Read at 100 books, and Songs
+and Browse's other lists at 1,000. TV mode stopped at 120 movies and 30 shows,
+and the Apple TV app at 30 of each. These lists now load more as you scroll,
+in a stable order.
+
+- On 21,200 seeded items, `library_pages_test` walked every page of ten lists
+  and found each visible title once, for the main profile and a PG child.
+- In Chromium, Shows, Read and Songs scrolled to the last of 430, 450 and 1,250
+  titles. TV mode reached the last show by remote, at 2.4 to 3.9 ms per key
+  press, and a child's list ended at 369 shows with none rated R.
+- Query plans caught a shelf that read 7,200 songs to show 60. It reads 60.

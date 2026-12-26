@@ -3,7 +3,8 @@ import { Film, Mic, RotateCcw, Tv } from "lucide-react";
 import type { MediaItemDetailDto, MediaItemSummaryDto, MissingEpisodeDto } from "@prism/api-client";
 import { EmptyState, Skeleton } from "@prism/ui";
 import { useAudioStore } from "../../lib/audioStore";
-import { useItemChildren, useMissingEpisodes, usePodcastEpisodes } from "../../lib/queries";
+import { MorePages } from "../../components/MorePages";
+import { useItemChildren, useMissingEpisodes, usePodcastEpisodes, type PagedList } from "../../lib/queries";
 import { toQueueItem } from "../listen/audio";
 import { AddToCollection } from "../watch/collections/AddToCollection";
 import { TitleMenu } from "./edit/TitleMenu";
@@ -269,7 +270,8 @@ export function PodcastPage({ item, detail, onPlayVideo }: { item: MediaItemSumm
 
 /** A podcast known only by the show name its episodes carry (episodes aren't filed under a show item). */
 export function PodcastShowPage({ show, seed, onPlayVideo }: { show: string; seed?: MediaItemSummaryDto; onPlayVideo: PlayVideo }) {
-  const episodes = usePodcastEpisodes(show).data;
+  const list = usePodcastEpisodes(show);
+  const episodes = list.data;
   const withArt = episodes?.find((e) => e.poster_artifact_id) ?? seed;
   const anEpisode = seed ?? episodes?.[0];
   return (
@@ -280,6 +282,7 @@ export function PodcastShowPage({ show, seed, onPlayVideo }: { show: string; see
       backdrop={null}
       video={false}
       episodes={episodes}
+      list={list}
       onPlayVideo={onPlayVideo}
       menu={anEpisode ? <TitleMenu item={anEpisode} podcastEpisode={anEpisode} query={show} /> : null}
     />
@@ -296,10 +299,13 @@ function PodcastView({
   genres,
   video: videoShow,
   episodes,
+  list,
   onPlayVideo,
   menu,
 }: {
   menu?: React.ReactNode;
+  /** The list `episodes` are the first pages of. */
+  list?: PagedList;
   title: string;
   author?: string | null;
   overview?: string | null;
@@ -330,7 +336,7 @@ function PodcastView({
         cover={cover}
         placeholderIcon={Mic}
         byline={author && author !== title ? author : undefined}
-        meta={[episodes ? plural(episodes.length, "episode") : null, genres?.slice(0, 3).join(", ")]}
+        meta={[episodes ? plural(episodes.length, "episode", list?.hasNextPage) : null, genres?.slice(0, 3).join(", ")]}
         overview={overview}
         actions={
           <>
@@ -360,6 +366,7 @@ function PodcastView({
                   testid={`podcast-episode-${idx}`}
                 />
               ))}
+              {list && <MorePages list={list} />}
             </div>
           )}
         </DetailSection>

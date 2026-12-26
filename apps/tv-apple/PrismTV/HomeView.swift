@@ -12,20 +12,12 @@ struct MainTabView: View {
             .tabItem { Label("Home", systemImage: "house.fill") }
 
             NavigationStack {
-                CatalogGridScreen(
-                    title: "Movies",
-                    items: store.home?.recentMovies ?? [],
-                    store: store
-                )
+                CatalogListScreen(title: "Movies", list: store.movies, store: store)
             }
             .tabItem { Label("Movies", systemImage: "film.fill") }
 
             NavigationStack {
-                CatalogGridScreen(
-                    title: "Shows",
-                    items: store.home?.recentSeries ?? [],
-                    store: store
-                )
+                CatalogListScreen(title: "Shows", list: store.shows, store: store)
             }
             .tabItem { Label("Shows", systemImage: "tv.fill") }
 
@@ -167,10 +159,25 @@ struct PosterTile: View {
     }
 }
 
+/// Every movie or show, loaded a page at a time as the grid scrolls.
+struct CatalogListScreen: View {
+    let title: String
+    @ObservedObject var list: TVCatalogList
+    @ObservedObject var store: PrismTVStore
+
+    var body: some View {
+        CatalogGridScreen(title: title, items: list.items, store: store) { item in
+            Task { await list.load(near: item) }
+        }
+        .task { await list.load() }
+    }
+}
+
 struct CatalogGridScreen: View {
     let title: String
     let items: [TVMediaItemSummary]
     @ObservedObject var store: PrismTVStore
+    var onShow: (TVMediaItemSummary) -> Void = { _ in }
 
     private let columns = [GridItem(.adaptive(minimum: 250), spacing: 40)]
 
@@ -184,6 +191,7 @@ struct CatalogGridScreen: View {
                         PosterTile(item: item, posterURL: store.client.artifactURL(id: item.posterArtifactId))
                     }
                     .buttonStyle(.card)
+                    .onAppear { onShow(item) }
                 }
             }
             .padding(60)
@@ -274,7 +282,7 @@ struct AccountScreen: View {
             }
             HStack(spacing: 24) {
                 Button("Refresh Library") {
-                    Task { await store.reloadHome() }
+                    Task { await store.refreshLibrary() }
                 }
                 Button("Sign Out", role: .destructive) {
                     Task { await store.signOut() }

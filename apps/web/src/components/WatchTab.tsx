@@ -2,8 +2,9 @@ import { useState } from "react";
 import { Film, Info, Mic, Play, Tv, Users } from "lucide-react";
 import type { MediaItemSummaryDto, WatchPartyRoomDto } from "@prism/api-client";
 import { ArtworkImage, ActionButton, Badge, Button, Dialog, EmptyState, Field, Input, PageActions, PosterCard, Progressive } from "@prism/ui";
+import { AllTitles } from "../features/watch/AllTitles";
 import { MoviesView } from "../features/watch/movies/MoviesView";
-import { Grid, Row } from "../features/watch/shelves";
+import { Row } from "../features/watch/shelves";
 import { openTitle } from "../lib/detailStore";
 import { useWatchHome } from "../lib/queries";
 import { resumeAtMs, resumeShare } from "../lib/resume";
@@ -211,24 +212,29 @@ export function WatchTab({ section, onPlayItem, onGoPending }: WatchTabProps) {
         />
       )}
 
-      {section === "shows" &&
-        home &&
-        (series.length > 0 ? (
-          <Grid>{series.map((i) => card(i))}</Grid>
-        ) : (
-          <EmptyState icon={Tv} title="No shows" />
-        ))}
+      {section === "shows" && (
+        <AllTitles
+          kind="series"
+          libraryId={selectedLibraryId}
+          newest={series}
+          card={card}
+          empty={<EmptyState icon={Tv} title="No shows" />}
+          testid="shows-grid"
+        />
+      )}
 
       {section === "collections" && <CollectionsView choices={[...movies, ...series]} />}
 
-      {section === "podcasts" &&
-        home &&
-        (videoPodcasts.length > 0 ? (
-          <Grid testid="watch-video-podcasts-section">{videoPodcasts.map((i) => card(i))}</Grid>
-        ) : (
-          <EmptyState icon={Mic} title="No video podcasts" />
-        ))}
-
+      {section === "podcasts" && (
+        <AllTitles
+          kind="podcast_episode"
+          libraryId={selectedLibraryId}
+          newest={videoPodcasts}
+          card={card}
+          empty={<EmptyState icon={Mic} title="No video podcasts" />}
+          testid="watch-video-podcasts-section"
+        />
+      )}
     </div>
   );
 }

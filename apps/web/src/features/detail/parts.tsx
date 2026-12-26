@@ -217,12 +217,15 @@ export function TrackRows({
   numbered = true,
   artistOf,
   testidPrefix,
+  more,
 }: {
   tracks: MediaItemSummaryDto[];
   onPlay: (index: number) => void;
   numbered?: boolean;
   artistOf?: (track: MediaItemSummaryDto) => string | null | undefined;
   testidPrefix: string;
+  /** What loads the rest of a longer list, under the rows. */
+  more?: ReactNode;
 }) {
   const playingId = useAudioStore((s) => s.queue[s.currentIndex]?.id);
   return (
@@ -247,6 +250,7 @@ export function TrackRows({
           />
         );
       })}
+      {more}
     </List>
   );
 }
@@ -260,4 +264,5 @@ export function totalLength(items: MediaItemSummaryDto[] | undefined): string | 
   return mins >= 60 ? `${Math.floor(mins / 60)} hr ${mins % 60} min` : `${mins} min`;
 }
 
-export const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
+/** "3 songs"; `more` when only the first `n` are loaded: "1000+ songs". */
+export const plural = (n: number, word: string, more = false) => `${n}${more ? "+" : ""} ${word}${n === 1 && !more ? "" : "s"}`;

@@ -15,8 +15,8 @@ use prism_db::repos::{
     catalog as catalog_repo, phase2 as phase2_repo, storage as storage_repo, users as users_repo,
 };
 use prism_protocol::{
-    AudioTrackMetaDto, AudiobookMetaDto, ChapterDto, EbookLocatorDto, EbookMetaDto, LibraryDto,
-    ListenHomeResponse, MediaFileDto, MediaItemDetailDto, MediaItemSummaryDto,
+    AudioTrackMetaDto, AudiobookMetaDto, BookCountsDto, ChapterDto, EbookLocatorDto, EbookMetaDto,
+    LibraryDto, ListenHomeResponse, MediaFileDto, MediaItemDetailDto, MediaItemSummaryDto,
     PodcastEpisodeMetaDto, ProgressDto, ReadHomeResponse, ServerEvent, TocEntryDto,
     UpdateProgressRequest, WatchHomeResponse,
 };
@@ -27,6 +27,7 @@ use crate::auth::AuthUser;
 use crate::error::AppResult;
 use crate::relay_client::{RelayFileOffset, MAX_RESPONSE_BODY_BYTES};
 use crate::routes::admin::build_library_dto;
+use crate::routes::music_shelves::browse_libraries;
 use crate::state::WorkerState;
 
 /// 404 (not 403, so restricted titles are not even confirmed to exist) when the caller's active
@@ -568,36 +569,28 @@ pub async fn listen_home(
     let album_rows = fetch_tab_items(
         &mut *snapshot,
         &lib_ids,
-        "listen",
-        "album",
-        40,
+        &TabItems::newest("listen", "album", 40),
         &restrictions,
     )
     .await?;
     let track_rows = fetch_tab_items(
         &mut *snapshot,
         &lib_ids,
-        "listen",
-        "track",
-        60,
+        &TabItems::newest("listen", "track", 60),
         &restrictions,
     )
     .await?;
     let audiobook_rows = fetch_tab_items(
         &mut *snapshot,
         &lib_ids,
-        "listen",
-        "audiobook",
-        40,
+        &TabItems::newest("listen", "audiobook", 40),
         &restrictions,
     )
     .await?;
     let podcast_rows = fetch_tab_items(
         &mut *snapshot,
         &lib_ids,
-        "listen",
-        "podcast_episode",
-        40,
+        &TabItems::newest("listen", "podcast_episode", 40),
         &restrictions,
     )
     .await?;
@@ -664,73 +657,268 @@ pub async fn read_home(
             recent_pdfs: vec![],
             all_books: vec![],
             pending_count,
+            book_counts: BookCountsDto::default(),
         }));
     }
 
-    let book_rows = fetch_tab_items(
-        state.db.pool(),
-        &lib_ids,
-        "read",
-        "ebook",
-        100,
-        &restrictions,
-    )
-    .await?;
-    let mut all_books = Vec::with_capacity(book_rows.len());
-    let mut currently_reading = Vec::new();
-    let mut recent_epubs = Vec::new();
-    let mut recent_pdfs = Vec::new();
-
-    for dto in enrich_summaries(&state, scope, &book_rows).await? {
-        if dto.progress.as_ref().is_some_and(|p| {
-            !p.completed && (p.percent_complete > 0.0 || p.ebook_locator.is_some())
-        }) {
-            currently_reading.push(dto.clone());
-        }
-        match dto.ebook_format.as_deref() {
-            Some("epub") => recent_epubs.push(dto.clone()),
-            Some("pdf") => recent_pdfs.push(dto.clone()),
-            _ => {}
-        }
-        all_books.push(dto);
-    }
+    let newest = TabItems::newest("read", "ebook", 100);
+    let (book_rows, reading_rows, book_counts) = tokio::try_join!(
+        fetch_tab_items(state.db.pool(), &lib_ids, &newest, &restrictions),
+        fetch_reading(state.db.pool(), scope, &lib_ids, &restrictions),
+        count_books(state.db.pool(), &lib_ids, &restrictions),
+    )?;
+    let mut rows = book_rows;
+    let newest = rows.len();
+    rows.extend(reading_rows);
+    let mut all_books = enrich_summaries(&state, scope, &rows).await?;
+    let currently_reading = all_books.split_off(newest);
+    let of_format = |format: &str| -> Vec<MediaItemSummaryDto> {
+        all_books
+            .iter()
+            .filter(|b| b.ebook_format.as_deref() == Some(format))
+            .cloned()
+            .collect()
+    };
 
     Ok(Json(ReadHomeResponse {
         currently_reading,
-        recent_epubs,
-        recent_pdfs,
+        recent_epubs: of_format("epub"),
+        recent_pdfs: of_format("pdf"),
         all_books,
         pending_count,
+        book_counts,
     }))
 }
 
-async fn fetch_tab_items<'db>(
-    executor: impl sqlx::PgExecutor<'db>,
+/// The books the profile is part way through, most recently read first. Opening a book at its
+/// first page is a place too.
+async fn fetch_reading(
+    pool: &sqlx::PgPool,
+    scope: ProfileScope,
     lib_ids: &[Uuid],
-    tab: &str,
-    kind: &str,
-    limit: i64,
     restrictions: &ContentRestrictions,
 ) -> AppResult<Vec<catalog_repo::MediaItemRow>> {
     let (rank, unrated) = restrictions.sql_binds();
     let rows = sqlx::query_as::<_, catalog_repo::MediaItemRow>(&format!(
         r#"
-        SELECT id, library_id, parent_id, item_kind, client_tab, identification_state,
-               title, sort_title, original_title, overview, release_date, year, duration_ms,
-               rating_community, content_rating, external_ids, poster_artifact_id,
-               backdrop_artifact_id, trickplay_vtt_artifact_id, trickplay_sprite_artifact_id,
-               metadata_locked, added_at, updated_at
-        FROM media_items
-        WHERE library_id = ANY($1) AND client_tab = $2 AND item_kind = $3 AND {vis}
-        ORDER BY added_at DESC
-        LIMIT $4
+        SELECT mi.id, mi.library_id, mi.parent_id, mi.item_kind, mi.client_tab, mi.identification_state,
+               mi.title, mi.sort_title, mi.original_title, mi.overview, mi.release_date, mi.year, mi.duration_ms,
+               mi.rating_community, mi.content_rating, mi.external_ids, mi.poster_artifact_id,
+               mi.backdrop_artifact_id, mi.trickplay_vtt_artifact_id, mi.trickplay_sprite_artifact_id,
+               mi.metadata_locked, mi.added_at, mi.updated_at
+        FROM playback_progress pp
+        JOIN media_items mi ON mi.id = pp.item_id
+        WHERE pp.profile_key = $1
+          AND mi.library_id = ANY($2)
+          AND mi.client_tab = 'read' AND mi.item_kind = 'ebook'
+          AND NOT pp.completed
+          AND (pp.percent_complete > 0 OR jsonb_typeof(pp.ebook_locator) = 'object')
+          AND {vis}
+        ORDER BY pp.last_played_at DESC, mi.id
+        LIMIT 100
         "#,
-        vis = visibility_for_kind("media_items.id", 5, Some(kind))
+        vis = rating_predicate("mi.id", 3)
+    ))
+    .bind(scope.key())
+    .bind(lib_ids)
+    .bind(rank)
+    .bind(unrated)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| PrismError::Database(format!("read_home reading failed: {e}")))?;
+    Ok(rows)
+}
+
+/// File formats Read calls comics.
+const COMIC_FORMATS: [&str; 3] = ["cbz", "cbr", "cb7"];
+
+async fn count_books(
+    pool: &sqlx::PgPool,
+    lib_ids: &[Uuid],
+    restrictions: &ContentRestrictions,
+) -> AppResult<BookCountsDto> {
+    let (rank, unrated) = restrictions.sql_binds();
+    let (all, epub, pdf, comic) = sqlx::query_as(&format!(
+        "SELECT COUNT(*), COUNT(*) FILTER (WHERE d.format = 'epub'),
+                COUNT(*) FILTER (WHERE d.format = 'pdf'), COUNT(*) FILTER (WHERE d.format = ANY($2))
+         FROM media_items mi LEFT JOIN ebook_details d ON d.item_id = mi.id
+         WHERE mi.library_id = ANY($1) AND mi.client_tab = 'read' AND mi.item_kind = 'ebook' AND {}",
+        rating_predicate("mi.id", 3)
     ))
     .bind(lib_ids)
-    .bind(tab)
-    .bind(kind)
-    .bind(limit)
+    .bind(COMIC_FORMATS)
+    .bind(rank)
+    .bind(unrated)
+    .fetch_one(pool)
+    .await
+    .map_err(|e| PrismError::Database(format!("count books: {e}")))?;
+    Ok(BookCountsDto {
+        all,
+        epub,
+        pdf,
+        comic,
+    })
+}
+
+#[derive(Debug, Deserialize)]
+pub struct WatchItemsQuery {
+    /// `series` or `podcast_episode`.
+    pub kind: String,
+    pub library_id: Option<Uuid>,
+    pub offset: Option<i64>,
+    pub limit: Option<i64>,
+}
+
+/// `GET /api/v1/watch/items?kind=…`: every show or video podcast episode, newest first, a page at
+/// a time. Movies have their own list (`/watch/movies`), sorted and filtered.
+pub async fn watch_items(
+    State(state): State<WorkerState>,
+    auth: AuthUser,
+    Query(q): Query<WatchItemsQuery>,
+) -> AppResult<Json<Vec<MediaItemSummaryDto>>> {
+    if !["series", "podcast_episode"].contains(&q.kind.as_str()) {
+        return Err(PrismError::BadRequest(format!("unknown kind {}", q.kind)).into());
+    }
+    let list = TabItems::newest("watch", &q.kind, MAX_PAGE).page(q.offset, q.limit);
+    list_tab_items(&state, &auth, q.library_id, &list).await
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ReadItemsQuery {
+    /// `epub`, `pdf` or `comic`; every book without it.
+    pub format: Option<String>,
+    pub library_id: Option<Uuid>,
+    pub offset: Option<i64>,
+    pub limit: Option<i64>,
+}
+
+/// `GET /api/v1/read/items`: every book, or those of one format, newest first, a page at a time.
+pub async fn read_items(
+    State(state): State<WorkerState>,
+    auth: AuthUser,
+    Query(q): Query<ReadItemsQuery>,
+) -> AppResult<Json<Vec<MediaItemSummaryDto>>> {
+    let formats: Option<&[&str]> = match q.format.as_deref() {
+        None => None,
+        Some("epub") => Some(&["epub"]),
+        Some("pdf") => Some(&["pdf"]),
+        Some("comic") => Some(&COMIC_FORMATS),
+        Some(other) => return Err(PrismError::BadRequest(format!("unknown format {other}")).into()),
+    };
+    let list = TabItems {
+        formats,
+        ..TabItems::newest("read", "ebook", MAX_PAGE).page(q.offset, q.limit)
+    };
+    list_tab_items(&state, &auth, q.library_id, &list).await
+}
+
+/// The most entries a list returns at once, and what it returns without a `limit`.
+pub(crate) const MAX_PAGE: i64 = 1000;
+
+/// `offset` and `limit` as a list's query gave them, within bounds.
+pub(crate) fn page_bounds(offset: Option<i64>, limit: Option<i64>) -> (i64, i64) {
+    (
+        offset.unwrap_or(0).max(0),
+        limit.unwrap_or(MAX_PAGE).clamp(1, MAX_PAGE),
+    )
+}
+
+/// Which of a tab's items of one kind a list wants.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct TabItems<'a> {
+    pub tab: &'a str,
+    pub kind: &'a str,
+    /// Only items tagged with this genre.
+    pub genre: Option<&'a str>,
+    /// Only books in these file formats.
+    pub formats: Option<&'a [&'a str]>,
+    /// By title rather than newest first.
+    pub by_title: bool,
+    /// One page of several: ties go by id, so none repeats or skips a title. A shelf has only the
+    /// one, and stops at its last row however many titles a scan added in the same moment.
+    pub paged: bool,
+    pub offset: i64,
+    pub limit: i64,
+}
+
+impl<'a> TabItems<'a> {
+    pub(crate) fn newest(tab: &'a str, kind: &'a str, limit: i64) -> Self {
+        Self {
+            tab,
+            kind,
+            genre: None,
+            formats: None,
+            by_title: false,
+            paged: false,
+            offset: 0,
+            limit,
+        }
+    }
+
+    pub(crate) fn page(self, offset: Option<i64>, limit: Option<i64>) -> Self {
+        let (offset, limit) = page_bounds(offset, limit);
+        Self {
+            paged: true,
+            offset,
+            limit,
+            ..self
+        }
+    }
+}
+
+/// One page of a tab's list for the caller, from all their libraries or the `library` asked for.
+pub(crate) async fn list_tab_items(
+    state: &WorkerState,
+    auth: &AuthUser,
+    library: Option<Uuid>,
+    list: &TabItems<'_>,
+) -> AppResult<Json<Vec<MediaItemSummaryDto>>> {
+    let scope = auth.scope(state).await?;
+    let libraries = browse_libraries(state, auth, library).await?;
+    let restrictions = auth.restrictions(state).await?;
+    let rows = fetch_tab_items(state.db.pool(), &libraries, list, &restrictions).await?;
+    Ok(Json(enrich_summaries(state, scope, &rows).await?))
+}
+
+async fn fetch_tab_items<'db>(
+    executor: impl sqlx::PgExecutor<'db>,
+    lib_ids: &[Uuid],
+    list: &TabItems<'_>,
+    restrictions: &ContentRestrictions,
+) -> AppResult<Vec<catalog_repo::MediaItemRow>> {
+    let (rank, unrated) = restrictions.sql_binds();
+    let order = match (list.by_title, list.paged) {
+        (true, _) => "lower(COALESCE(mi.sort_title, mi.title)), mi.added_at DESC, mi.id",
+        (false, true) => "mi.added_at DESC, mi.id",
+        (false, false) => "mi.added_at DESC",
+    };
+    let rows = sqlx::query_as::<_, catalog_repo::MediaItemRow>(&format!(
+        r#"
+        SELECT mi.id, mi.library_id, mi.parent_id, mi.item_kind, mi.client_tab, mi.identification_state,
+               mi.title, mi.sort_title, mi.original_title, mi.overview, mi.release_date, mi.year, mi.duration_ms,
+               mi.rating_community, mi.content_rating, mi.external_ids, mi.poster_artifact_id,
+               mi.backdrop_artifact_id, mi.trickplay_vtt_artifact_id, mi.trickplay_sprite_artifact_id,
+               mi.metadata_locked, mi.added_at, mi.updated_at
+        FROM media_items mi
+        WHERE mi.library_id = ANY($1) AND mi.client_tab = $2 AND mi.item_kind = $3
+          AND ($4::text IS NULL OR EXISTS (
+               SELECT 1 FROM media_tags t JOIN genres g ON g.id = t.genre_id
+               WHERE t.item_id = mi.id AND lower(g.name) = lower($4)))
+          AND ($5::text[] IS NULL OR EXISTS (
+               SELECT 1 FROM ebook_details d WHERE d.item_id = mi.id AND d.format = ANY($5)))
+          AND {vis}
+        ORDER BY {order}
+        LIMIT $6 OFFSET $7
+        "#,
+        vis = visibility_for_kind("mi.id", 8, Some(list.kind))
+    ))
+    .bind(lib_ids)
+    .bind(list.tab)
+    .bind(list.kind)
+    .bind(list.genre)
+    .bind(list.formats)
+    .bind(list.limit)
+    .bind(list.offset)
     .bind(rank)
     .bind(unrated)
     .fetch_all(executor)

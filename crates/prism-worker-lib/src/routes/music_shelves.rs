@@ -5,9 +5,7 @@ use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::Json;
 use prism_core::PrismError;
-use prism_db::repos::profiles::{
-    rating_predicate, visibility_for_kind, visibility_predicate, ContentRestrictions,
-};
+use prism_db::repos::profiles::{rating_predicate, visibility_predicate, ContentRestrictions};
 use prism_db::repos::{catalog as catalog_repo, playlists as pl_repo};
 use prism_protocol::{
     ArtistDetailResponse, ArtistSummaryDto, GenreSummaryDto, MediaItemSummaryDto, PlaylistShelfDto,
@@ -17,14 +15,12 @@ use uuid::Uuid;
 
 use crate::auth::AuthUser;
 use crate::error::AppResult;
-use crate::routes::catalog::enrich_summaries;
+use crate::routes::catalog::{enrich_summaries, list_tab_items, page_bounds, TabItems, MAX_PAGE};
 use crate::routes::playlists::{in_order, playlist_preview, Viewer};
 use crate::state::WorkerState;
 
 /// Artists the shelf shows at most.
 const ARTIST_LIMIT: i64 = 30;
-/// Entries a Browse list returns at most.
-const BROWSE_LIMIT: i64 = 1000;
 /// Playlists the shelf shows at most.
 const PLAYLIST_LIMIT: usize = 12;
 /// Album artists that are not people.
@@ -61,7 +57,7 @@ async fn artist_rows<'db>(
     libraries: &[Uuid],
     restrictions: &ContentRestrictions,
     only: Option<&str>,
-    limit: i64,
+    (offset, limit): (i64, i64),
 ) -> AppResult<Vec<ArtistRow>> {
     let (rank, unrated) = restrictions.sql_binds();
     let rows = sqlx::query_as::<_, ArtistRow>(&format!(
@@ -82,15 +78,16 @@ async fn artist_rows<'db>(
            AND btrim(d.artist_name) <> '' AND NOT (lower(btrim(d.artist_name)) = ANY($2))
            AND ($3::text IS NULL OR lower(btrim(d.artist_name)) = lower(btrim($3)))
          GROUP BY lower(btrim(d.artist_name))
-         ORDER BY COUNT(t.id) DESC, MAX(a.added_at) DESC
-         LIMIT $4",
-        visible_track = visibility_predicate("t.id", 5),
-        visible_album = rating_predicate("a.id", 5)
+         ORDER BY COUNT(t.id) DESC, MAX(a.added_at) DESC, lower(btrim(d.artist_name))
+         LIMIT $4 OFFSET $5",
+        visible_track = visibility_predicate("t.id", 6),
+        visible_album = rating_predicate("a.id", 6)
     ))
     .bind(libraries)
     .bind(NOT_ARTISTS.map(String::from).to_vec())
     .bind(only)
     .bind(limit)
+    .bind(offset)
     .bind(rank)
     .bind(unrated)
     .fetch_all(executor)
@@ -106,7 +103,7 @@ pub(crate) async fn artists<'db>(
     restrictions: &ContentRestrictions,
 ) -> AppResult<Vec<ArtistSummaryDto>> {
     Ok(
-        artist_rows(executor, libraries, restrictions, None, ARTIST_LIMIT)
+        artist_rows(executor, libraries, restrictions, None, (0, ARTIST_LIMIT))
             .await?
             .into_iter()
             .map(Into::into)
@@ -199,7 +196,7 @@ pub async fn get_artist(
         &viewer.libraries,
         &viewer.restrictions,
         Some(&q.name),
-        1,
+        (0, 1),
     )
     .await?
     .into_iter()
@@ -240,10 +237,12 @@ pub struct BrowseQuery {
     pub kind: Option<String>,
     /// Only items tagged with this genre (items only).
     pub genre: Option<String>,
+    pub offset: Option<i64>,
+    pub limit: Option<i64>,
 }
 
 /// The caller's libraries, or the one they asked for when they may see it.
-async fn browse_libraries(
+pub(crate) async fn browse_libraries(
     state: &WorkerState,
     auth: &AuthUser,
     only: Option<Uuid>,
@@ -258,7 +257,8 @@ async fn browse_libraries(
     }
 }
 
-/// `GET /api/v1/listen/artists`: every album artist, those with the most tracks first.
+/// `GET /api/v1/listen/artists`: every album artist, those with the most tracks first, a page at a
+/// time.
 pub async fn list_artists(
     State(state): State<WorkerState>,
     auth: AuthUser,
@@ -271,7 +271,7 @@ pub async fn list_artists(
         &libraries,
         &restrictions,
         None,
-        BROWSE_LIMIT,
+        page_bounds(q.offset, q.limit),
     )
     .await?;
     Ok(Json(rows.into_iter().map(Into::into).collect()))
@@ -285,7 +285,7 @@ struct GenreRow {
     covers: Vec<Uuid>,
 }
 
-/// `GET /api/v1/listen/genres`: the genres music is tagged with, the biggest first.
+/// `GET /api/v1/listen/genres`: the genres music is tagged with, the biggest first, a page at a time.
 pub async fn list_genres(
     State(state): State<WorkerState>,
     auth: AuthUser,
@@ -293,6 +293,7 @@ pub async fn list_genres(
 ) -> AppResult<Json<Vec<GenreSummaryDto>>> {
     let libraries = browse_libraries(&state, &auth, q.library_id).await?;
     let (rank, unrated) = auth.restrictions(&state).await?.sql_binds();
+    let (offset, limit) = page_bounds(q.offset, q.limit);
     let rows: Vec<GenreRow> = sqlx::query_as(&format!(
         "SELECT MIN(g.name) AS name,
                 COUNT(DISTINCT i.id) FILTER (WHERE i.item_kind = 'album') AS album_count,
@@ -306,11 +307,12 @@ pub async fn list_genres(
          WHERE i.library_id = ANY($1) AND i.item_kind IN ('album', 'track') AND {visible}
          GROUP BY lower(g.name)
          ORDER BY COUNT(DISTINCT i.id) FILTER (WHERE i.item_kind = 'track') DESC, MIN(g.name)
-         LIMIT $2",
-        visible = visibility_predicate("i.id", 3)
+         LIMIT $2 OFFSET $3",
+        visible = visibility_predicate("i.id", 4)
     ))
     .bind(&libraries)
-    .bind(BROWSE_LIMIT)
+    .bind(limit)
+    .bind(offset)
     .bind(rank)
     .bind(unrated)
     .fetch_all(state.db.pool())
@@ -329,51 +331,22 @@ pub async fn list_genres(
 }
 
 /// `GET /api/v1/listen/items?kind=…`: every album, song, audiobook or podcast episode, optionally
-/// of one genre. Albums, songs and audiobooks by title; episodes newest first.
+/// of one genre, a page at a time. Albums, songs and audiobooks by title; episodes newest first.
 pub async fn list_items(
     State(state): State<WorkerState>,
     auth: AuthUser,
     Query(q): Query<BrowseQuery>,
 ) -> AppResult<Json<Vec<MediaItemSummaryDto>>> {
-    let scope = auth.scope(&state).await?;
     let kind = q.kind.as_deref().unwrap_or("track");
     if !["album", "track", "audiobook", "podcast_episode"].contains(&kind) {
         return Err(PrismError::BadRequest(format!("unknown kind {kind}")).into());
     }
-    let libraries = browse_libraries(&state, &auth, q.library_id).await?;
-    let restrictions = auth.restrictions(&state).await?;
-    let (rank, unrated) = restrictions.sql_binds();
-    let order = if kind == "podcast_episode" {
-        "mi.added_at DESC"
-    } else {
-        "lower(COALESCE(mi.sort_title, mi.title)), mi.added_at DESC"
+    let list = TabItems {
+        genre: q.genre.as_deref(),
+        by_title: kind != "podcast_episode",
+        ..TabItems::newest("listen", kind, MAX_PAGE).page(q.offset, q.limit)
     };
-    let rows = sqlx::query_as::<_, catalog_repo::MediaItemRow>(&format!(
-        "SELECT mi.id, mi.library_id, mi.parent_id, mi.item_kind, mi.client_tab, mi.identification_state,
-                mi.title, mi.sort_title, mi.original_title, mi.overview, mi.release_date, mi.year, mi.duration_ms,
-                mi.rating_community, mi.content_rating, mi.external_ids, mi.poster_artifact_id,
-                mi.backdrop_artifact_id, mi.trickplay_vtt_artifact_id, mi.trickplay_sprite_artifact_id,
-                mi.metadata_locked, mi.added_at, mi.updated_at
-         FROM media_items mi
-         WHERE mi.library_id = ANY($1) AND mi.client_tab = 'listen' AND mi.item_kind = $2
-           AND ($3::text IS NULL OR EXISTS (
-                SELECT 1 FROM media_tags t JOIN genres g ON g.id = t.genre_id
-                WHERE t.item_id = mi.id AND lower(g.name) = lower($3)))
-           AND {vis}
-         ORDER BY {order}
-         LIMIT $4",
-        vis = visibility_for_kind("mi.id", 5, Some(kind))
-    ))
-    .bind(&libraries)
-    .bind(kind)
-    .bind(q.genre.as_deref())
-    .bind(BROWSE_LIMIT)
-    .bind(rank)
-    .bind(unrated)
-    .fetch_all(state.db.pool())
-    .await
-    .map_err(|e| PrismError::Database(format!("browse items: {e}")))?;
-    Ok(Json(enrich_summaries(&state, scope, &rows).await?))
+    list_tab_items(&state, &auth, q.library_id, &list).await
 }
 
 #[derive(Debug, Deserialize)]
@@ -381,10 +354,12 @@ pub struct PodcastShowQuery {
     /// The show's name, as its episodes carry it (`podcast_episode_details.show_name`).
     pub show: String,
     pub library_id: Option<Uuid>,
+    pub offset: Option<i64>,
+    pub limit: Option<i64>,
 }
 
 /// `GET /api/v1/podcasts/episodes?show=…`: one podcast's episodes, audio and video alike, newest
-/// first. Episodes aren't filed under a show item, so their show name groups them.
+/// first, a page at a time. Episodes aren't filed under a show item, so their show name groups them.
 pub async fn podcast_show_episodes(
     State(state): State<WorkerState>,
     auth: AuthUser,
@@ -393,6 +368,7 @@ pub async fn podcast_show_episodes(
     let scope = auth.scope(&state).await?;
     let libraries = browse_libraries(&state, &auth, q.library_id).await?;
     let restrictions = auth.restrictions(&state).await?;
+    let (offset, limit) = page_bounds(q.offset, q.limit);
     let (rank, unrated) = restrictions.sql_binds();
     let rows = sqlx::query_as::<_, catalog_repo::MediaItemRow>(&format!(
         "SELECT mi.id, mi.library_id, mi.parent_id, mi.item_kind, mi.client_tab, mi.identification_state,
@@ -406,13 +382,14 @@ pub async fn podcast_show_episodes(
            AND lower(btrim(p.show_name)) = lower(btrim($2))
            AND {vis}
          ORDER BY p.published_at DESC NULLS LAST, p.season_number DESC NULLS LAST,
-                  p.episode_number DESC NULLS LAST, mi.added_at DESC
-         LIMIT $3",
-        vis = visibility_predicate("mi.id", 4)
+                  p.episode_number DESC NULLS LAST, mi.added_at DESC, mi.id
+         LIMIT $3 OFFSET $4",
+        vis = visibility_predicate("mi.id", 5)
     ))
     .bind(&libraries)
     .bind(&q.show)
-    .bind(BROWSE_LIMIT)
+    .bind(limit)
+    .bind(offset)
     .bind(rank)
     .bind(unrated)
     .fetch_all(state.db.pool())

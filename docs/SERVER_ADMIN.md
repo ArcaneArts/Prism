@@ -143,6 +143,12 @@ Removing a key from Prism does not revoke it at TMDB.
   (unwatched, genre, decade, library) on the server, a page at a time, and returns the genres and
   decades on offer. The web grid loads more as it scrolls; the toolbar's choices are remembered
   per viewer.
+- The other full lists take `offset` and `limit` (at most 1000, which is also the default). A page
+  shorter than `limit` is the last. They are `GET /api/v1/watch/items?kind=series` and
+  `?kind=podcast_episode` for shows and video podcasts, `/api/v1/read/items?format=epub|pdf|comic`
+  for books, and `/api/v1/listen/items`, `/listen/artists`, `/listen/genres` and
+  `/api/v1/podcasts/episodes`. The `/home` routes return only the newest titles, and Read's
+  `book_counts` counts them all.
 
 ### Subtitle files next to videos
 

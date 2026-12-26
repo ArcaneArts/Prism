@@ -1,7 +1,8 @@
-import { useEffect, useRef, type ReactNode } from "react";
+import type { ReactNode } from "react";
 import { ArrowDownWideNarrow, ArrowUpNarrowWide, Clapperboard, SearchX } from "lucide-react";
 import type { MediaItemSummaryDto, MovieBrowseParams } from "@prism/api-client";
 import { Button, EmptyState, IconButton, Select, Skeleton, cn } from "@prism/ui";
+import { MorePages } from "../../../components/MorePages";
 import { useMovies } from "../../../lib/queries";
 import { useViewerPref } from "../../../lib/viewerPrefs";
 import { Grid, Row } from "../shelves";
@@ -54,19 +55,6 @@ export function MoviesView({
   const pages = q.data?.pages ?? [];
   const items = pages.flatMap((p) => p.items);
   const first = pages[0];
-  const sentinel = useRef<HTMLDivElement>(null);
-
-  // The next page loads well before the grid's end comes into view.
-  const { hasNextPage, isFetchingNextPage, fetchNextPage } = q;
-  useEffect(() => {
-    const el = sentinel.current;
-    if (!el || !hasNextPage) return;
-    const io = new IntersectionObserver((entries) => {
-      if (entries.some((e) => e.isIntersecting) && !isFetchingNextPage) void fetchNextPage();
-    }, { rootMargin: "1500px 0px" });
-    io.observe(el);
-    return () => io.disconnect();
-  }, [hasNextPage, isFetchingNextPage, fetchNextPage, items.length]);
 
   if (first && first.total === 0 && !filtered) {
     return <EmptyState icon={Clapperboard} title="No movies" />;
@@ -186,11 +174,12 @@ export function MoviesView({
           />
         ) : (
           <div className={cn("transition-opacity", q.isPlaceholderData && "opacity-60")}>
-            <Grid testid="movies-grid">{items.map((i) => card(i))}</Grid>
+            <Grid testid="movies-grid">
+              {items.map((i) => card(i))}
+              <MorePages list={q} />
+            </Grid>
           </div>
         )}
-        <div ref={sentinel} aria-hidden />
-        {isFetchingNextPage && <p className="text-center text-sm text-muted-foreground">Loading more…</p>}
       </section>
     </div>
   );

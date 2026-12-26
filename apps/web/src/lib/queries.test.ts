@@ -3,7 +3,7 @@ import * as ui from "@prism/ui";
 
 vi.mock("./store", () => ({ prismClient: {} }));
 
-import { queryKeys, runAction } from "./queries";
+import { joinPages, nextOffset, queryKeys, runAction } from "./queries";
 
 describe("queryKeys", () => {
   it("produces stable hierarchical keys for cache invalidation", () => {
@@ -12,6 +12,27 @@ describe("queryKeys", () => {
     expect(queryKeys.watchHomeAll()).toEqual(["watch-home"]);
     expect(queryKeys.admin.sources()).toEqual(["admin-sources"]);
     expect(queryKeys.playlist("p1")).toEqual(["playlist", "p1"]);
+  });
+});
+
+describe("a list in pages", () => {
+  const key = (row: { id: string }) => row.id;
+  const rows = (...ids: string[]) => ids.map((id) => ({ id }));
+
+  it("asks for the next page until a short one", () => {
+    expect(nextOffset([rows("a", "b")], 2, key)).toBe(2);
+    expect(nextOffset([rows("a", "b"), rows("c", "d")], 2, key)).toBe(4);
+    expect(nextOffset([rows("a", "b"), rows("c")], 2, key)).toBeUndefined();
+    expect(nextOffset([rows("a", "b"), []], 2, key)).toBeUndefined();
+    expect(nextOffset([[]], 2, key)).toBeUndefined();
+  });
+
+  it("stops when a worker without paging sends the same rows again", () => {
+    expect(nextOffset([rows("a", "b"), rows("a", "b")], 2, key)).toBeUndefined();
+  });
+
+  it("shows a title once when one added meanwhile pushed it onto the next page", () => {
+    expect(joinPages([rows("a", "b"), rows("b", "c")], key)).toEqual(rows("a", "b", "c"));
   });
 });
 

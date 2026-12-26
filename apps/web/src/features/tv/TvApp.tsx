@@ -1,13 +1,14 @@
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { CollectionDto, MediaItemSummaryDto } from "@prism/api-client";
 import { ArrowLeft, Clapperboard, Film, Home, Layers, LogOut, Play, RotateCcw, Tv } from "lucide-react";
 import { ArtworkImage, ArtPlaceholder, Badge, Button, EmptyState, List, ListRow, PosterCard, ProgressiveBlur, Skeleton, cn } from "@prism/ui";
+import { MorePages } from "../../components/MorePages";
 import { VideoPlayerModal } from "../../components/VideoPlayerModal";
 import { EffectsProvider } from "../../effects";
 import { artUrl, inProgress, nextUp, runtime } from "../detail/parts";
 import { episodeCode } from "../detail/VideoPages";
 import { accentFor, applyAccent } from "../../lib/navigation";
-import { useCollection, useCollections, useItemChildren, useItemDetail, useMovies, useWatchHome } from "../../lib/queries";
+import { useCollection, useCollections, useItemChildren, useItemDetail, useMovies, useWatchHome, useWatchItems } from "../../lib/queries";
 import { prismClient, useAuthStore } from "../../lib/store";
 import { TvAuthScreen } from "./TvAuthScreen";
 import { useSpatialNav } from "./useSpatialNav";
@@ -214,17 +215,19 @@ function TvDetail({
 
 function TvCollectionDetail({
   collection,
+  hidden,
   onOpenItem,
   onBack,
 }: {
   collection: CollectionDto;
+  hidden: boolean;
   onOpenItem: (item: MediaItemSummaryDto) => void;
   onBack: () => void;
 }) {
   const full = useCollection(collection.id).data;
   const items = full?.items ?? [];
   return (
-    <div className="min-h-dvh space-y-8 px-12 py-10" data-testid="tv-collection-detail">
+    <div className="min-h-dvh space-y-8 px-12 py-10" hidden={hidden} data-testid="tv-collection-detail">
       <div className="flex items-center gap-4">
         <Button size="lg" variant="secondary" onClick={onBack} className={TV_FOCUS_RING} data-tv-autofocus data-testid="tv-back-btn">
           <ArrowLeft className="size-5" />
@@ -276,6 +279,27 @@ function TvSignedIn() {
   const [selectedCollection, setSelectedCollection] = useState<CollectionDto | null>(null);
   const [playing, setPlaying] = useState<{ id: string; title: string; startPositionMs?: number } | null>(null);
 
+  // What a page covers stays mounted (hidden), and going back returns to its card and scroll place.
+  const depth = (selectedCollection ? 1 : 0) + (selectedItem ? 1 : 0);
+  const places = useRef<{ card: Element | null; y: number }[]>([]);
+  const leave = () => {
+    places.current[depth] = { card: document.activeElement, y: window.scrollY };
+  };
+  const openItem = (item: MediaItemSummaryDto) => {
+    leave();
+    setSelectedItem(item);
+  };
+  const openCollection = (collection: CollectionDto) => {
+    leave();
+    setSelectedCollection(collection);
+  };
+  useLayoutEffect(() => {
+    const place = places.current[depth];
+    places.current.length = depth;
+    window.scrollTo({ top: place?.y ?? 0 });
+    if (place?.card instanceof HTMLElement) place.card.focus({ preventScroll: true });
+  }, [depth]);
+
   const scopeSelector = playing
     ? '[data-testid="video-player-modal"]'
     : selectedItem
@@ -310,6 +334,7 @@ function TvSignedIn() {
 
   const homeQuery = useWatchHome(null);
   const moviesQuery = useMovies({ sort: "title", order: "asc", unwatched: false, genre: null, decade: null });
+  const showsQuery = useWatchItems("series", null, section === "shows");
   const collectionsQuery = useCollections(true);
 
   const home = homeQuery.data;
@@ -317,7 +342,8 @@ function TvSignedIn() {
     (it, idx, arr) => arr.findIndex((x) => x.id === it.id) === idx,
   );
   const movies = moviesQuery.data?.pages.flatMap((p) => p.items) ?? home?.recent_movies ?? [];
-  const shows = home?.recent_series ?? [];
+  const newShows = home?.recent_series ?? [];
+  const shows = showsQuery.data ?? newShows;
   const collections = collectionsQuery.data ?? home?.collections ?? [];
 
   const navItems: { id: TvSection; label: string; icon: typeof Home }[] = [
@@ -330,181 +356,182 @@ function TvSignedIn() {
   return (
     <EffectsProvider paused={Boolean(playing)} accentHex={accentFor("watch").color}>
       <div className="min-h-dvh bg-background text-foreground">
-        {selectedItem ? (
-          <TvDetail item={selectedItem} onPlay={setPlaying} onBack={() => setSelectedItem(null)} />
-        ) : selectedCollection ? (
+        {selectedItem && <TvDetail item={selectedItem} onPlay={setPlaying} onBack={() => setSelectedItem(null)} />}
+        {selectedCollection && (
           <TvCollectionDetail
             collection={selectedCollection}
-            onOpenItem={(it) => setSelectedItem(it)}
+            hidden={Boolean(selectedItem)}
+            onOpenItem={openItem}
             onBack={() => setSelectedCollection(null)}
           />
-        ) : (
-          <div className="space-y-10 px-12 py-8" data-testid="tv-shell">
-            <header className="flex items-center justify-between gap-6">
-              <nav className="flex items-center gap-3" aria-label="TV navigation">
-                {navItems.map((n, idx) => {
-                  const Icon = n.icon;
-                  const active = section === n.id;
-                  return (
-                    <Button
-                      key={n.id}
-                      size="lg"
-                      variant={active ? "default" : "ghost"}
-                      onClick={() => setSection(n.id)}
-                      className={cn("h-12 rounded-full px-6 text-base font-semibold", TV_FOCUS_RING)}
-                      data-tv-autofocus={idx === 0 ? "true" : undefined}
-                      data-testid={`tv-nav-${n.id}`}
-                    >
-                      <Icon className="size-5" />
-                      {n.label}
-                    </Button>
-                  );
-                })}
-              </nav>
-              <div className="flex items-center gap-4">
-                <span className="text-base font-medium text-muted-foreground" data-testid="tv-user-badge">
-                  {user?.display_name}
-                </span>
-                <Button
-                  size="lg"
-                  variant="ghost"
-                  className={cn("h-12 rounded-full px-5 text-base", TV_FOCUS_RING)}
-                  data-testid="tv-sign-out"
-                  onClick={signOut}
-                >
-                  <LogOut className="size-5" />
-                  Sign out
-                </Button>
-              </div>
-            </header>
-
-            {!home ? (
-              <div className="space-y-6">
-                <Skeleton className="h-64 rounded-3xl" />
-                <Skeleton className="h-56 rounded-2xl" />
-              </div>
-            ) : section === "home" ? (
-              <div className="space-y-10" data-testid="tv-home">
-                {home.featured && (
-                  <div
-                    className="relative flex min-h-72 items-end overflow-hidden rounded-3xl bg-card p-8 shadow-xl ring-1 ring-wash/10"
-                    data-testid="tv-hero"
-                  >
-                    {artUrl(home.featured.backdrop_artifact_id ?? home.featured.poster_artifact_id) ? (
-                      <ArtworkImage
-                        src={artUrl(home.featured.backdrop_artifact_id ?? home.featured.poster_artifact_id)!}
-                        alt=""
-                        className="pointer-events-none absolute inset-0 h-full w-full object-cover opacity-45"
-                      />
-                    ) : (
-                      <div className="pointer-events-none absolute inset-0 opacity-30">
-                        <ArtPlaceholder seed={home.featured.title} icon={Film} />
-                      </div>
-                    )}
-                    <ProgressiveBlur
-                      direction="up"
-                      className="absolute inset-x-0 bottom-0 h-56"
-                      tint="color-mix(in oklab, var(--color-background) 85%, transparent)"
-                    />
-                    <div className="relative max-w-2xl space-y-4">
-                      <h2 className="text-4xl font-bold tracking-tight">{home.featured.title}</h2>
-                      {home.featured.overview && (
-                        <p className="line-clamp-2 text-base text-muted-foreground">{home.featured.overview}</p>
-                      )}
-                      <Button
-                        size="lg"
-                        className={cn("h-12 rounded-full px-7 text-base font-semibold", TV_FOCUS_RING)}
-                        onClick={() => setSelectedItem(home.featured!)}
-                        data-testid="tv-hero-open"
-                      >
-                        <Play className="size-5 fill-current" />
-                        Open
-                      </Button>
-                    </div>
-                  </div>
-                )}
-
-                {continueItems.length > 0 && (
-                  <TvShelf title="Continue watching" testid="tv-row-continue">
-                    {continueItems.map((it) => (
-                      <TvCard key={it.id} item={it} onOpen={setSelectedItem} testid={`tv-continue-${it.title}`} />
-                    ))}
-                  </TvShelf>
-                )}
-
-                {home.recent_movies.length > 0 && (
-                  <TvShelf title="Movies" testid="tv-row-movies">
-                    {home.recent_movies.map((it) => (
-                      <TvCard key={it.id} item={it} onOpen={setSelectedItem} testid={`tv-card-${it.title}`} />
-                    ))}
-                  </TvShelf>
-                )}
-
-                {shows.length > 0 && (
-                  <TvShelf title="Shows" testid="tv-row-shows">
-                    {shows.map((it) => (
-                      <TvCard key={it.id} item={it} onOpen={setSelectedItem} testid={`tv-card-${it.title}`} />
-                    ))}
-                  </TvShelf>
-                )}
-
-                {collections.length > 0 && (
-                  <TvShelf title="Collections" testid="tv-row-collections">
-                    {collections.map((c) => (
-                      <button
-                        key={c.id}
-                        type="button"
-                        onClick={() => setSelectedCollection(c)}
-                        className={cn(
-                          "flex h-40 w-64 shrink-0 flex-col justify-end rounded-2xl bg-card p-5 text-left shadow-lg ring-1 ring-wash/10",
-                          TV_FOCUS_RING,
-                        )}
-                        data-testid={`tv-collection-${c.name}`}
-                      >
-                        <span className="truncate text-xl font-semibold">{c.name}</span>
-                        <span className="text-sm text-muted-foreground">{c.item_count} titles</span>
-                      </button>
-                    ))}
-                  </TvShelf>
-                )}
-
-                {continueItems.length === 0 && home.recent_movies.length === 0 && shows.length === 0 && (
-                  <EmptyState icon={Tv} title="Nothing in Watch yet" testid="tv-empty" />
-                )}
-              </div>
-            ) : section === "movies" ? (
-              <div className="flex flex-wrap gap-6" data-testid="tv-movies-grid">
-                {movies.map((it) => (
-                  <TvCard key={it.id} item={it} onOpen={setSelectedItem} testid={`tv-card-${it.title}`} />
-                ))}
-              </div>
-            ) : section === "shows" ? (
-              <div className="flex flex-wrap gap-6" data-testid="tv-shows-grid">
-                {shows.map((it) => (
-                  <TvCard key={it.id} item={it} onOpen={setSelectedItem} testid={`tv-card-${it.title}`} />
-                ))}
-              </div>
-            ) : (
-              <div className="flex flex-wrap gap-6" data-testid="tv-collections-grid">
-                {collections.map((c) => (
-                  <button
-                    key={c.id}
-                    type="button"
-                    onClick={() => setSelectedCollection(c)}
-                    className={cn(
-                      "flex h-44 w-72 flex-col justify-end rounded-2xl bg-card p-6 text-left shadow-lg ring-1 ring-wash/10",
-                      TV_FOCUS_RING,
-                    )}
-                    data-testid={`tv-collection-${c.name}`}
-                  >
-                    <span className="truncate text-xl font-semibold">{c.name}</span>
-                    <span className="text-sm text-muted-foreground">{c.item_count} titles</span>
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
         )}
+        <div className="space-y-10 px-12 py-8" hidden={depth > 0} data-testid="tv-shell">
+          <header className="flex items-center justify-between gap-6">
+            <nav className="flex items-center gap-3" aria-label="TV navigation">
+              {navItems.map((n, idx) => {
+                const Icon = n.icon;
+                const active = section === n.id;
+                return (
+                  <Button
+                    key={n.id}
+                    size="lg"
+                    variant={active ? "default" : "ghost"}
+                    onClick={() => setSection(n.id)}
+                    className={cn("h-12 rounded-full px-6 text-base font-semibold", TV_FOCUS_RING)}
+                    data-tv-autofocus={idx === 0 ? "true" : undefined}
+                    data-testid={`tv-nav-${n.id}`}
+                  >
+                    <Icon className="size-5" />
+                    {n.label}
+                  </Button>
+                );
+              })}
+            </nav>
+            <div className="flex items-center gap-4">
+              <span className="text-base font-medium text-muted-foreground" data-testid="tv-user-badge">
+                {user?.display_name}
+              </span>
+              <Button
+                size="lg"
+                variant="ghost"
+                className={cn("h-12 rounded-full px-5 text-base", TV_FOCUS_RING)}
+                data-testid="tv-sign-out"
+                onClick={signOut}
+              >
+                <LogOut className="size-5" />
+                Sign out
+              </Button>
+            </div>
+          </header>
+
+          {!home ? (
+            <div className="space-y-6">
+              <Skeleton className="h-64 rounded-3xl" />
+              <Skeleton className="h-56 rounded-2xl" />
+            </div>
+          ) : section === "home" ? (
+            <div className="space-y-10" data-testid="tv-home">
+              {home.featured && (
+                <div
+                  className="relative flex min-h-72 items-end overflow-hidden rounded-3xl bg-card p-8 shadow-xl ring-1 ring-wash/10"
+                  data-testid="tv-hero"
+                >
+                  {artUrl(home.featured.backdrop_artifact_id ?? home.featured.poster_artifact_id) ? (
+                    <ArtworkImage
+                      src={artUrl(home.featured.backdrop_artifact_id ?? home.featured.poster_artifact_id)!}
+                      alt=""
+                      className="pointer-events-none absolute inset-0 h-full w-full object-cover opacity-45"
+                    />
+                  ) : (
+                    <div className="pointer-events-none absolute inset-0 opacity-30">
+                      <ArtPlaceholder seed={home.featured.title} icon={Film} />
+                    </div>
+                  )}
+                  <ProgressiveBlur
+                    direction="up"
+                    className="absolute inset-x-0 bottom-0 h-56"
+                    tint="color-mix(in oklab, var(--color-background) 85%, transparent)"
+                  />
+                  <div className="relative max-w-2xl space-y-4">
+                    <h2 className="text-4xl font-bold tracking-tight">{home.featured.title}</h2>
+                    {home.featured.overview && (
+                      <p className="line-clamp-2 text-base text-muted-foreground">{home.featured.overview}</p>
+                    )}
+                    <Button
+                      size="lg"
+                      className={cn("h-12 rounded-full px-7 text-base font-semibold", TV_FOCUS_RING)}
+                      onClick={() => openItem(home.featured!)}
+                      data-testid="tv-hero-open"
+                    >
+                      <Play className="size-5 fill-current" />
+                      Open
+                    </Button>
+                  </div>
+                </div>
+              )}
+
+              {continueItems.length > 0 && (
+                <TvShelf title="Continue watching" testid="tv-row-continue">
+                  {continueItems.map((it) => (
+                    <TvCard key={it.id} item={it} onOpen={openItem} testid={`tv-continue-${it.title}`} />
+                  ))}
+                </TvShelf>
+              )}
+
+              {home.recent_movies.length > 0 && (
+                <TvShelf title="Movies" testid="tv-row-movies">
+                  {home.recent_movies.map((it) => (
+                    <TvCard key={it.id} item={it} onOpen={openItem} testid={`tv-card-${it.title}`} />
+                  ))}
+                </TvShelf>
+              )}
+
+              {newShows.length > 0 && (
+                <TvShelf title="Shows" testid="tv-row-shows">
+                  {newShows.map((it) => (
+                    <TvCard key={it.id} item={it} onOpen={openItem} testid={`tv-card-${it.title}`} />
+                  ))}
+                </TvShelf>
+              )}
+
+              {collections.length > 0 && (
+                <TvShelf title="Collections" testid="tv-row-collections">
+                  {collections.map((c) => (
+                    <button
+                      key={c.id}
+                      type="button"
+                      onClick={() => openCollection(c)}
+                      className={cn(
+                        "flex h-40 w-64 shrink-0 flex-col justify-end rounded-2xl bg-card p-5 text-left shadow-lg ring-1 ring-wash/10",
+                        TV_FOCUS_RING,
+                      )}
+                      data-testid={`tv-collection-${c.name}`}
+                    >
+                      <span className="truncate text-xl font-semibold">{c.name}</span>
+                      <span className="text-sm text-muted-foreground">{c.item_count} titles</span>
+                    </button>
+                  ))}
+                </TvShelf>
+              )}
+
+              {continueItems.length === 0 && home.recent_movies.length === 0 && newShows.length === 0 && (
+                <EmptyState icon={Tv} title="Nothing in Watch yet" testid="tv-empty" />
+              )}
+            </div>
+          ) : section === "movies" ? (
+            <div className="flex flex-wrap gap-6" data-testid="tv-movies-grid">
+              {movies.map((it) => (
+                <TvCard key={it.id} item={it} onOpen={openItem} testid={`tv-card-${it.title}`} />
+              ))}
+              <MorePages list={moviesQuery} />
+            </div>
+          ) : section === "shows" ? (
+            <div className="flex flex-wrap gap-6" data-testid="tv-shows-grid">
+              {shows.map((it) => (
+                <TvCard key={it.id} item={it} onOpen={openItem} testid={`tv-card-${it.title}`} />
+              ))}
+              <MorePages list={showsQuery} />
+            </div>
+          ) : (
+            <div className="flex flex-wrap gap-6" data-testid="tv-collections-grid">
+              {collections.map((c) => (
+                <button
+                  key={c.id}
+                  type="button"
+                  onClick={() => openCollection(c)}
+                  className={cn(
+                    "flex h-44 w-72 flex-col justify-end rounded-2xl bg-card p-6 text-left shadow-lg ring-1 ring-wash/10",
+                    TV_FOCUS_RING,
+                  )}
+                  data-testid={`tv-collection-${c.name}`}
+                >
+                  <span className="truncate text-xl font-semibold">{c.name}</span>
+                  <span className="text-sm text-muted-foreground">{c.item_count} titles</span>
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
 
         {playing && (
           <VideoPlayerModal

@@ -283,6 +283,17 @@ export interface components {
             upload_id: string;
             username: string;
         };
+        /** @description Books the caller can see, in all and in each format Read filters by. */
+        BookCountsDto: {
+            /** Format: int64 */
+            all: number;
+            /** Format: int64 */
+            comic: number;
+            /** Format: int64 */
+            epub: number;
+            /** Format: int64 */
+            pdf: number;
+        };
         BookshelfDetailResponse: {
             items: components["schemas"]["MediaItemSummaryDto"][];
             shelf: components["schemas"]["BookshelfDto"];
@@ -1757,7 +1768,10 @@ export interface components {
         /** @enum {string} */
         QueueRepeat: "off" | "all" | "one";
         ReadHomeResponse: {
+            /** @description The newest books. `GET /api/v1/read/items` pages through every one. */
             all_books: components["schemas"]["MediaItemSummaryDto"][];
+            book_counts?: components["schemas"]["BookCountsDto"];
+            /** @description Books in progress however long ago they were added, most recently read first. */
             currently_reading: components["schemas"]["MediaItemSummaryDto"][];
             /** Format: int64 */
             pending_count: number;

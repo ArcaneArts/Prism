@@ -2,6 +2,8 @@
 //! with one admin, one local source and one Mixed library.
 #![allow(dead_code)]
 
+pub mod catalog;
+
 use std::path::Path;
 use std::process::Command;
 use std::time::Duration;

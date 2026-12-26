@@ -2,7 +2,7 @@ import { useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import type { OfflineDeviceDto, OfflineRuleDto, OfflineRuleKind } from "@prism/api-client";
 import { Button, Dialog, Field, Input, Select } from "@prism/ui";
-import { queryKeys, useBookshelves, useListenItems, usePlaylists, useWatchHome } from "../../lib/queries";
+import { queryKeys, useAllTitles, useBookshelves, usePlaylists } from "../../lib/queries";
 import { prismClient } from "../../lib/store";
 import { RULE_KINDS } from "./offline";
 
@@ -31,8 +31,8 @@ export function RuleDialog({ device, ownDevice, rule, onClose }: {
   const [busy, setBusy] = useState(false);
   const playlists = usePlaylists(kind === "playlist").data ?? [];
   const shelves = useBookshelves().data ?? [];
-  const shows = useWatchHome(null).data?.recent_series ?? [];
-  const books = useListenItems("audiobook", { libraryId: null, enabled: kind === "audiobook_in_progress" }).data ?? [];
+  const shows = useAllTitles("series", kind === "next_episodes").data ?? [];
+  const books = useAllTitles("audiobook", kind === "audiobook_in_progress").data ?? [];
 
   const choices: { id: string; name: string }[] =
     kind === "playlist"

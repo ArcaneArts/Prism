@@ -156,6 +156,10 @@ public struct TVCollectionDetail: Codable, Sendable, Equatable {
     public let items: [TVMediaItemSummary]
 }
 
+struct TVMoviePage: Decodable {
+    let items: [TVMediaItemSummary]
+}
+
 public struct TVWatchHome: Codable, Sendable, Equatable {
     public let featured: TVMediaItemSummary?
     public let continueWatching: [TVMediaItemSummary]

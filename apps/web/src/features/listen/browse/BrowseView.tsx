@@ -1,8 +1,9 @@
 import { Disc3, Mic2, Music, Tags } from "lucide-react";
 import type { ArtistSummaryDto, ListenHomeResponse, MediaItemSummaryDto } from "@prism/api-client";
 import { EmptyState, MediaGrid, PosterCard, Skeleton } from "@prism/ui";
+import { MorePages } from "../../../components/MorePages";
 import { useListenArtists, useListenGenres, useListenItems } from "../../../lib/queries";
-import { playChildrenOf } from "../audio";
+import { playChildrenOf, playListed } from "../audio";
 import { AudioCard } from "../AudioCard";
 import { AudiobooksSection, ContinueListening, PodcastsSection } from "../LibrarySections";
 import { MusicSection, TrackList } from "../MusicSection";
@@ -55,20 +56,23 @@ export function BrowseView({
 }
 
 function AllArtists({ libraryId, onOpen }: { libraryId: string | null; onOpen: (a: ArtistSummaryDto) => void }) {
-  const artists = useListenArtists(libraryId).data;
+  const list = useListenArtists(libraryId);
+  const artists = list.data;
   if (!artists) return <Loading />;
   if (artists.length === 0) return <EmptyState icon={Mic2} title="No artists yet" />;
   return (
-    <MediaGrid shape="square" className="prism-stagger">
+    <MediaGrid shape="square" className="prism-stagger" data-testid="all-artists">
       {artists.map((artist) => (
         <ArtistCard key={artist.name} artist={artist} onOpen={onOpen} />
       ))}
+      <MorePages list={list} />
     </MediaGrid>
   );
 }
 
 function AllGenres({ libraryId, onOpen }: { libraryId: string | null; onOpen: (genre: string) => void }) {
-  const genres = useListenGenres(libraryId).data;
+  const list = useListenGenres(libraryId);
+  const genres = list.data;
   if (!genres) return <Loading />;
   if (genres.length === 0) return <EmptyState icon={Tags} title="No genres yet" />;
   return (
@@ -86,46 +90,66 @@ function AllGenres({ libraryId, onOpen }: { libraryId: string | null; onOpen: (g
           testid={`genre-card-${g.name}`}
         />
       ))}
+      <MorePages list={list} />
     </MediaGrid>
   );
 }
 
 function AllAlbums({ libraryId, onOpen }: { libraryId: string | null; onOpen: (a: MediaItemSummaryDto) => void }) {
-  const albums = useListenItems("album", { libraryId }).data;
+  const list = useListenItems("album", { libraryId });
+  const albums = list.data;
   if (!albums) return <Loading />;
   if (albums.length === 0) return <EmptyState icon={Disc3} title="No albums yet" />;
   return (
-    <MediaGrid shape="square" className="prism-stagger">
+    <MediaGrid shape="square" className="prism-stagger" data-testid="all-albums">
       {albums.map((album) => (
         <AudioCard key={album.id} item={album} onClick={() => onOpen(album)} onPlay={() => void playChildrenOf(album.id)} />
       ))}
+      <MorePages list={list} />
     </MediaGrid>
   );
 }
 
 function AllSongs({ libraryId }: { libraryId: string | null }) {
-  const tracks = useListenItems("track", { libraryId }).data;
+  const list = useListenItems("track", { libraryId });
+  const tracks = list.data;
   if (!tracks) return <Loading />;
   if (tracks.length === 0) return <EmptyState icon={Music} title="No songs yet" />;
-  return <TrackList tracks={tracks} title="Songs" />;
+  return (
+    <TrackList
+      tracks={tracks}
+      title="Songs"
+      onPlay={(index) => playListed({ kind: "track", libraryId, items: tracks, hasMore: list.hasNextPage }, index)}
+      more={<MorePages list={list} />}
+    />
+  );
 }
 
 function AllPodcasts({ home, libraryId }: { home: ListenHomeResponse; libraryId: string | null }) {
-  const episodes = useListenItems("podcast_episode", { libraryId }).data;
+  const list = useListenItems("podcast_episode", { libraryId });
+  const episodes = list.data;
   return (
     <>
       <ContinueListening items={home.continue_listening} kind="podcast_episode" />
-      {episodes ? <PodcastsSection episodes={episodes} /> : <Loading />}
+      {episodes ? (
+        <PodcastsSection
+          episodes={episodes}
+          onPlay={(index) => playListed({ kind: "podcast_episode", libraryId, items: episodes, hasMore: list.hasNextPage }, index)}
+          more={<MorePages list={list} />}
+        />
+      ) : (
+        <Loading />
+      )}
     </>
   );
 }
 
 function AllAudiobooks({ home, libraryId, onOpen }: { home: ListenHomeResponse; libraryId: string | null; onOpen: (b: MediaItemSummaryDto) => void }) {
-  const books = useListenItems("audiobook", { libraryId }).data;
+  const list = useListenItems("audiobook", { libraryId });
   return (
     <>
       <ContinueListening items={home.continue_listening} kind="audiobook" />
-      {books ? <AudiobooksSection books={books} onOpen={onOpen} /> : <Loading />}
+      {list.data ? <AudiobooksSection books={list.data} onOpen={onOpen} more={<MorePages list={list} />} /> : <Loading />}
     </>
   );
 }

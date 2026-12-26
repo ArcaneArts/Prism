@@ -150,7 +150,7 @@ features import from there, not from the files inside.
 
 | Folder | What's in it |
 | --- | --- |
-| `features/watch/` | `WatchTab` still lives in `components/WatchTab.tsx`; the folder holds `shelves.tsx` (shared rails), `movies/MoviesView` (Movies: rails, the sort and filter toolbar, a grid that loads more as it scrolls) and `collections/` (`CollectionsView`, `CollectionCard` with the collage, `CollectionPage`, `NewCollectionDialog`, `AddToCollection`, `look.tsx`) |
+| `features/watch/` | `WatchTab` still lives in `components/WatchTab.tsx`; the folder holds `shelves.tsx` (shared rails), `AllTitles` (the Shows and Podcasts grids), `movies/MoviesView` (Movies: rails, the sort and filter toolbar, a grid that loads more as it scrolls) and `collections/` (`CollectionsView`, `CollectionCard` with the collage, `CollectionPage`, `NewCollectionDialog`, `AddToCollection`, `look.tsx`) |
 | `features/listen/` | `ListenTab` (shell: Browse, Playlists, Queue; Stats opens from Browse's header), `browse/` (`BrowseView`, `BrowseTiles`), `MusicSection` (Browse's overview and `TrackList`), `MusicShelves` (recent playlists, artists), `LibrarySections` (continue listening for audiobooks and podcasts, audiobooks, podcasts, queue), `AudioCard`, `StatsView`, `audio.ts` (queue item, cover and play-all helpers) |
 | `features/detail/` | `DetailPage` (picks the page for a stack entry; `TitlePage` climbs from an episode or track to its show or album), `DetailHero` (`DetailFrame`, the two hero forms), `VideoPages` (`MoviePage`, `ShowPage`, `PodcastPage`), `MusicPages` (`AlbumPage`, `ArtistPage`, `GenrePage`, `AudiobookPage`), `parts.tsx` (play pill, episode rows, track rows, facts) |
 | `features/listen/playlists/` | `PlaylistsView`, `PlaylistDetail`, `CreatePlaylistDialog` (with the smart preview), `SharePlaylistDialog`, `DeletePlaylistDialog`, `SmartRuleBuilder`, `AddToPlaylistButton`, `usePlaylistActions` |
@@ -172,8 +172,8 @@ features import from there, not from the files inside.
 | `features/profiles/` | `ProfileSwitcher` (the account button and menu), `PlayersDialog` (live players), `ProfileAvatar` (initials or a baby, `profileKind`), `UnlockDialog` (PIN, or the account password when leaving a restricted profile), `ManageProfilesDialog`, `NewProfileDialog`, `shared.ts` (ratings, bitrate caps) |
 | `features/auth/` | `AuthScreen` (sign-in and first-run setup over `AmbientWaves`), `ServerField`, `AuthForm` |
 
-Shared pieces stay outside the features: `components/` (navigation, `LibraryFilter`, the video
-player, skip markers, the watch-party panel) and `lib/` (queries, stores, annotations, reading
+Shared pieces stay outside the features: `components/` (navigation, `LibraryFilter`, `MorePages`,
+the video player, skip markers, the watch-party panel) and `lib/` (queries, stores, annotations, reading
 sessions).
 Listen's audio bookmarks reuse Read's `AnnotationsPanel`, the one cross-feature import.
 
@@ -222,6 +222,10 @@ Listen's audio bookmarks reuse Read's `AnnotationsPanel`, the one cross-feature 
   tabs: the picked tile is tinted and the page lists that category in full
   (`GET /api/v1/listen/artists`, `/listen/genres`, `/listen/items?kind=…&genre=…`); picking it
   again returns to the overview (recent playlists, albums, artists, tracks).
+- Full lists (Movies, Shows, Podcasts, Browse's categories, Read's library) load a page at a time.
+  Put `<MorePages list={query} />` as the last child of the grid or list. It fetches the next page
+  1500 px ahead and offers **Try again** when one fails. Home shelves stay short. **Play all**, or a
+  song's play button, starts the loaded songs at once and queues up to 1,000 after them.
 - Genres come from the file's genre tag at ingest and from the catalog on a match (Deezer's album
   genres, iTunes's primary genre), split on `;`, `/`, `,` and `|`.
 
@@ -529,7 +533,7 @@ Listen's audio bookmarks reuse Read's `AnnotationsPanel`, the one cross-feature 
   `Escape`/`Backspace`: `TvAuthScreen` displays an 8-character code and QR SVG while polling
   `/api/v1/auth/device/token`; `TvApp` shows large type, scaled focus rings, always-visible card
   subtitles (no hover reliance), TV detail pages, and `VideoPlayerModal` with auto-focused
-  `Skip Intro`.
+  `Skip Intro`. A page covers the grid it was opened from, and Back returns to the same card.
 - Signed-in devices approve TV codes in `LinkDeviceDialog`, opened from Settings → General → Link
   a TV or device or directly from the QR code's `?link_code=XXXX-XXXX` URL, with an optional
   profile picker so a TV can be linked straight onto a Kids profile.

@@ -933,6 +933,34 @@
           }
         }
       },
+      "BookCountsDto": {
+        "type": "object",
+        "description": "Books the caller can see, in all and in each format Read filters by.",
+        "required": [
+          "all",
+          "epub",
+          "pdf",
+          "comic"
+        ],
+        "properties": {
+          "all": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "comic": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "epub": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "pdf": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
       "BookshelfDetailResponse": {
         "type": "object",
         "required": [
@@ -6004,13 +6032,18 @@
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/MediaItemSummaryDto"
-            }
+            },
+            "description": "The newest books. `GET /api/v1/read/items` pages through every one."
+          },
+          "book_counts": {
+            "$ref": "#/components/schemas/BookCountsDto"
           },
           "currently_reading": {
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/MediaItemSummaryDto"
-            }
+            },
+            "description": "Books in progress however long ago they were added, most recently read first."
           },
           "pending_count": {
             "type": "integer",

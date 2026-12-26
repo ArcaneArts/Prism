@@ -1,6 +1,7 @@
-import type { MediaItemSummaryDto } from "@prism/api-client";
+import type { ListenItemKind, MediaItemSummaryDto } from "@prism/api-client";
 import type { AudioQueueItem } from "@prism/player";
 import { useAudioStore } from "../../lib/audioStore";
+import { LONG_PAGE } from "../../lib/queries";
 import { resumeAtMs } from "../../lib/resume";
 import { prismClient } from "../../lib/store";
 
@@ -38,6 +39,29 @@ export function playAll(items: MediaItemSummaryDto[], index = 0, shuffle = false
   const store = useAudioStore.getState();
   if (shuffle && !store.shuffle) store.toggleShuffle();
   store.playQueue(items.map(toQueueItem), shuffle ? Math.floor(Math.random() * items.length) : index);
+}
+
+/**
+ * Plays a list that loads in pages, from `index`. The rows loaded so far start at once; up to a
+ * thousand after them join the queue when they arrive.
+ */
+export function playListed(
+  { kind, libraryId, genre, items, hasMore }: { kind: ListenItemKind; libraryId: string | null; genre?: string; items: MediaItemSummaryDto[]; hasMore: boolean },
+  index = 0,
+  shuffle = false,
+) {
+  playAll(items, index, shuffle);
+  if (!hasMore) return;
+  const [started] = useAudioStore.getState().queue;
+  const rest = prismClient.listListenItems(kind, { libraryId: libraryId ?? undefined, genre, offset: items.length, limit: LONG_PAGE });
+  // Without them, the loaded rows still play.
+  void rest.catch(() => []).then((more) => {
+    const { queue } = useAudioStore.getState();
+    // Something else was started meanwhile.
+    if (queue[0] !== started) return;
+    const queued = new Set(queue.map((entry) => entry.id));
+    useAudioStore.setState({ queue: [...queue, ...more.filter((item) => !queued.has(item.id)).map(toQueueItem)] });
+  });
 }
 
 /** Plays an album (or any parent) from its first child, fetching the children first. */

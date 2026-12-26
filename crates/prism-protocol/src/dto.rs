@@ -687,11 +687,24 @@ pub struct ListenHomeResponse {
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct ReadHomeResponse {
+    /// Books in progress however long ago they were added, most recently read first.
     pub currently_reading: Vec<MediaItemSummaryDto>,
     pub recent_epubs: Vec<MediaItemSummaryDto>,
     pub recent_pdfs: Vec<MediaItemSummaryDto>,
+    /// The newest books. `GET /api/v1/read/items` pages through every one.
     pub all_books: Vec<MediaItemSummaryDto>,
     pub pending_count: i64,
+    #[serde(default)]
+    pub book_counts: BookCountsDto,
+}
+
+/// Books the caller can see, in all and in each format Read filters by.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema)]
+pub struct BookCountsDto {
+    pub all: i64,
+    pub epub: i64,
+    pub pdf: i64,
+    pub comic: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]

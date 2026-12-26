@@ -15,6 +15,8 @@ final class PrismTVStore: ObservableObject {
     @Published var collections: [TVCollectionSummary] = []
 
     let client: PrismTVClient
+    let movies: TVCatalogList
+    let shows: TVCatalogList
     let loopback = LoopbackDecryptServer()
     private let defaults = UserDefaults.standard
     private var pollTask: Task<Void, Never>?
@@ -30,7 +32,10 @@ final class PrismTVStore: ObservableObject {
             ?? "http://127.0.0.1:8420"
         self.serverURLString = savedServer
         let url = URL(string: savedServer) ?? URL(string: "http://127.0.0.1:8420")!
-        self.client = PrismTVClient(baseURL: url)
+        let client = PrismTVClient(baseURL: url)
+        self.client = client
+        self.movies = TVCatalogList { try await client.movies(offset: $0, limit: $1) }
+        self.shows = TVCatalogList { try await client.shows(offset: $0, limit: $1) }
 
         if let envToken = env["PRISM_ACCESS_TOKEN"], !envToken.isEmpty {
             let seededAuth = TVAuthResponse(
@@ -145,6 +150,8 @@ final class PrismTVStore: ObservableObject {
         auth = nil
         home = nil
         collections = []
+        movies.clear()
+        shows.clear()
         defaults.removeObject(forKey: Self.authKey)
     }
 
@@ -159,6 +166,12 @@ final class PrismTVStore: ObservableObject {
         } catch {
             self.errorMessage = error.localizedDescription
         }
+    }
+
+    func refreshLibrary() async {
+        movies.clear()
+        shows.clear()
+        await reloadHome()
     }
 
     func signOut() async {

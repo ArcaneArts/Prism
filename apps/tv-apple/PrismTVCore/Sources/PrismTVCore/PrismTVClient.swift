@@ -80,6 +80,17 @@ public final class PrismTVClient: @unchecked Sendable {
         try await request(method: "GET", path: "/api/v1/watch/home")
     }
 
+    /// Movies by title, a page at a time.
+    public func movies(offset: Int, limit: Int) async throws -> [TVMediaItemSummary] {
+        let page: TVMoviePage = try await request(method: "GET", path: "/api/v1/watch/movies?offset=\(offset)&limit=\(limit)")
+        return page.items
+    }
+
+    /// Shows, newest first, a page at a time.
+    public func shows(offset: Int, limit: Int) async throws -> [TVMediaItemSummary] {
+        try await request(method: "GET", path: "/api/v1/watch/items?kind=series&offset=\(offset)&limit=\(limit)")
+    }
+
     public func collections() async throws -> [TVCollectionSummary] {
         try await request(method: "GET", path: "/api/v1/collections")
     }

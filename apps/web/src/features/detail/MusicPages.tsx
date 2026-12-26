@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { BookHeadphones, Disc3, Mic2, Shuffle, Tags } from "lucide-react";
 import type { ArtistSummaryDto, MediaItemDetailDto, MediaItemSummaryDto } from "@prism/api-client";
 import { formatDurationMs } from "@prism/player";
@@ -6,7 +6,8 @@ import { Button, EmptyState, List, ListRow, MediaGrid, Rail, Skeleton } from "@p
 import { openArtist, openTitle } from "../../lib/detailStore";
 import { useAudioStore } from "../../lib/audioStore";
 import { useArtist, useItemChildren, useListenItems } from "../../lib/queries";
-import { playAll, playChildrenOf, toQueueItem } from "../listen/audio";
+import { MorePages } from "../../components/MorePages";
+import { playAll, playChildrenOf, playListed, toQueueItem } from "../listen/audio";
 import { AudioCard } from "../listen/AudioCard";
 import { DetailFrame, DetailHero } from "./DetailHero";
 import {
@@ -31,24 +32,28 @@ function trackArtist(track: MediaItemSummaryDto, album: MediaItemSummaryDto): st
   return artist;
 }
 
-/** Albums as cards: a tap opens the album, the play bubble plays it. */
-function AlbumCards({ albums, rail }: { albums: MediaItemSummaryDto[]; rail?: string }) {
+/** Albums as cards: a tap opens the album, the play bubble plays it. `more` loads the rest of a rail. */
+function AlbumCards({ albums, rail, more }: { albums: MediaItemSummaryDto[]; rail?: string; more?: ReactNode }) {
   const cards = albums.map((album) => (
     <AudioCard key={album.id} item={album} onClick={() => openTitle(album)} onPlay={() => void playChildrenOf(album.id)} />
   ));
   return rail ? (
-    <Rail title={rail} itemClassName="w-36 sm:w-44">{cards}</Rail>
+    <Rail title={rail} itemClassName="w-36 sm:w-44">{cards}{more}</Rail>
   ) : (
     <MediaGrid shape="square" className="prism-stagger">{cards}</MediaGrid>
   );
 }
 
-function PlayShuffle({ items, label = "Play" }: { items: MediaItemSummaryDto[] | undefined; label?: string }) {
+function PlayShuffle({ items, label = "Play", play = (shuffle) => playAll(items ?? [], 0, shuffle) }: {
+  items: MediaItemSummaryDto[] | undefined;
+  label?: string;
+  play?: (shuffle: boolean) => void;
+}) {
   if (!items || items.length === 0) return null;
   return (
     <>
-      <PlayButton label={label} onClick={() => playAll(items)} />
-      <HeroIconButton icon={Shuffle} label="Shuffle" testid="detail-shuffle-btn" onClick={() => playAll(items, 0, true)} />
+      <PlayButton label={label} onClick={() => play(false)} />
+      <HeroIconButton icon={Shuffle} label="Shuffle" testid="detail-shuffle-btn" onClick={() => play(true)} />
     </>
   );
 }
@@ -147,8 +152,12 @@ export function ArtistPage({ name, libraryId, seed }: { name: string; libraryId:
 }
 
 export function GenrePage({ name, libraryId }: { name: string; libraryId: string | null }) {
-  const albums = useListenItems("album", { libraryId, genre: name }).data;
-  const tracks = useListenItems("track", { libraryId, genre: name }).data;
+  const albumList = useListenItems("album", { libraryId, genre: name });
+  const trackList = useListenItems("track", { libraryId, genre: name });
+  const albums = albumList.data;
+  const tracks = trackList.data;
+  const play = (index: number, shuffle = false) =>
+    playListed({ kind: "track", libraryId, genre: name, items: tracks ?? [], hasMore: trackList.hasNextPage }, index, shuffle);
   const covers = (albums ?? []).flatMap((a) => artUrl(a.poster_artifact_id) ?? []).slice(0, 4);
   return (
     <DetailFrame accentFrom={covers[0] ?? null} testid="genre-page">
@@ -157,18 +166,24 @@ export function GenrePage({ name, libraryId }: { name: string; libraryId: string
         title={name}
         covers={covers}
         placeholderIcon={Tags}
-        meta={[albums ? plural(albums.length, "album") : null, tracks ? plural(tracks.length, "song") : null, totalLength(tracks)]}
-        actions={<PlayShuffle items={tracks} label="Play all" />}
+        meta={[
+          albums ? plural(albums.length, "album", albumList.hasNextPage) : null,
+          tracks ? plural(tracks.length, "song", trackList.hasNextPage) : null,
+          trackList.hasNextPage ? null : totalLength(tracks),
+        ]}
+        actions={<PlayShuffle items={tracks} label="Play all" play={(shuffle) => play(0, shuffle)} />}
       />
       <DetailBody>
-        {albums && albums.length > 0 && <AlbumCards albums={albums} rail="Albums" />}
+        {albums && albums.length > 0 && (
+          <AlbumCards albums={albums} rail="Albums" more={albumList.hasNextPage && <MorePages list={albumList} />} />
+        )}
         {!tracks ? (
           <Skeleton className="h-40 w-full" />
         ) : tracks.length === 0 ? (
           <EmptyState icon={Tags} title="No songs yet" />
         ) : (
           <DetailSection title="Songs">
-            <TrackRows tracks={tracks} numbered={false} onPlay={(i) => playAll(tracks, i)} artistOf={(t) => t.author_or_artist} testidPrefix="genre-track" />
+            <TrackRows tracks={tracks} numbered={false} onPlay={play} artistOf={(t) => t.author_or_artist} testidPrefix="genre-track" more={<MorePages list={trackList} />} />
           </DetailSection>
         )}
       </DetailBody>

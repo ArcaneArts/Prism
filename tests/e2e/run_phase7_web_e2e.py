@@ -1051,6 +1051,133 @@ def transcode_settings(ctx):
     print("[ok] Transcoding: load and save retries, keyboard, validation, reload, touch cancel, reset and legacy workers")
 
 
+SHOWS, BOOKS, SONGS = 430, 450, 1250
+
+
+def fill_catalogue(ctx, root):
+    """Shows, books and songs by the hundred, written straight into the worker's own database, and a member who
+    sees only them. Titles count up from the newest. Every seventh show is rated R.
+    """
+    api = ctx["api"]
+    media = root / "large"
+    media.mkdir()
+    source = api("POST", "/api/v1/admin/sources", {
+        "name": "Large", "driver_kind": "local_fs", "storage_connection_id": None, "encrypt_s3": False,
+        "s3_filename_mode": "plaintext", "root_path_or_prefix": str(media), "access_mode": "read_only", "watch_enabled": False,
+    })["id"]
+    library = api("POST", "/api/v1/admin/libraries", {
+        "name": "Large", "content_type": "mixed", "description": None, "default_upload_source_id": None,
+        "default_upload_subpath": None,
+        "sources": [{"source_id": source, "priority": 0, "include_globs": [], "exclude_globs": [], "allow_uploads": False}],
+    })["id"]
+
+    def items(kind, tab, count, title, rating="'PG'"):
+        return f"""INSERT INTO media_items (id, library_id, item_kind, client_tab, identification_state, title, sort_title,
+                                            duration_ms, content_rating, added_at)
+            SELECT gen_random_uuid(), '{library}', '{kind}', '{tab}', 'matched', name, name, 180000, {rating},
+                   NOW() - make_interval(mins => n)
+            FROM (SELECT n, '{title} ' || lpad(n::text, 4, '0') AS name FROM generate_series(1, {count}) n) numbered;"""
+
+    pid, _, _, port, *_ = (root / "worker" / "pgdata" / "postmaster.pid").read_text().splitlines()
+    postgres = Path(subprocess.run(["ps", "-ww", "-o", "command=", "-p", pid], check=True, capture_output=True, text=True).stdout.split(" -")[0])
+    subprocess.run([str(postgres.with_name("psql")), "-qv", "ON_ERROR_STOP=1", f"postgres://prism@127.0.0.1:{port}/prism", "-c",
+                    items("series", "watch", SHOWS, "Harbor", "CASE WHEN n % 7 = 0 THEN 'R' ELSE 'PG' END")
+                    + items("ebook", "read", BOOKS, "Tome")
+                    + items("track", "listen", SONGS, "Tune")
+                    + f"INSERT INTO ebook_details (item_id, format) SELECT id, 'epub' FROM media_items WHERE library_id = '{library}' AND item_kind = 'ebook';"
+                    + "ANALYZE;"], check=True)
+    member = api("POST", "/api/v1/admin/users", {
+        "username": "collector", "display_name": "Collector", "password": "collector-pass", "is_admin": False,
+    })
+    api("PUT", f"/api/v1/admin/users/{member['id']}/permissions", {"permissions": [
+        {"library_id": library, "access_level": "read", "can_delete": False, "can_download": False}]})
+
+
+def scroll_to_last(page, cards, last, total):
+    """Scrolls like a reader, a screen at a time, until the last title shows. Every title came once."""
+    target = page.get_by_test_id(last)
+    page.wait_for_function("""([cards, last]) => {
+        const end = document.querySelector(`[data-testid="${last}"]`);
+        if (end) { end.scrollIntoView({ block: 'center' }); return true; }
+        window.scrollBy(0, window.innerHeight);
+        return false;
+    }""", arg=[cards, last], polling=50, timeout=90_000)
+    expect(target).to_be_in_viewport()
+    ids = page.locator(cards).evaluate_all("cards => cards.map(card => card.dataset.testid)")
+    assert len(ids) == len(set(ids)) == total, (len(ids), len(set(ids)), total)
+    assert page.get_by_test_id("more-pages").count() == 0
+
+
+def whole_library(ctx, root):
+    """A large library's Shows, Read and Songs scroll to their last title, and a detail page returns to the same spot."""
+    fill_catalogue(ctx, root)
+    browser, page, token = sign_in(ctx, "whole-library", "collector", "collector-pass")
+    try:
+        Api(ctx["base"], token)("POST", "/api/v1/me/profiles", {
+            "name": "Junior", "is_kids": True, "max_content_rating": "PG", "allow_unrated": False,
+        })
+        page.emulate_media(reduced_motion="reduce")
+        go(page, "watch", "shows")
+        show = f"media-card-Harbor {SHOWS:04}"
+        scroll_to_last(page, '[data-testid="shows-grid"] [data-testid^="media-card-"]:not([data-testid$="-play"])', show, SHOWS)
+        capture(page, page.get_by_test_id(show), "shows-last")
+        place = page.evaluate("() => window.scrollY")
+        assert place > 5000, place
+        page.get_by_test_id(show).click(position={"x": 12, "y": 12})
+        expect(page.get_by_test_id("detail-title")).to_have_text(f"Harbor {SHOWS:04}")
+        page.get_by_test_id("detail-back").click()
+        expect(page.get_by_test_id(show)).to_be_in_viewport()
+        page.wait_for_function("y => Math.abs(window.scrollY - y) < 5", arg=place, timeout=10_000)
+        print(f"[ok] Shows scrolled to the last of {SHOWS}, once each, and a show's page returned to it")
+
+        go(page, "read", "library")
+        expect(page.get_by_test_id("read-filter-all")).to_have_text(f"All {BOOKS}")
+        scroll_to_last(page, '[data-testid="books-grid"] [data-testid^="book-card-"]', f"book-card-Tome {BOOKS:04}", BOOKS)
+        print(f"[ok] Read scrolled to the last of {BOOKS} books")
+
+        go(page, "listen", "music")
+        page.get_by_test_id("browse-tile-songs").click()
+        with page.expect_response(lambda r: "/listen/items?kind=track" in r.url) as rest:
+            page.get_by_test_id("play-all-tracks-btn").click()
+        assert rest.value.ok
+        expect(page.get_by_test_id("listen-sub-queue")).to_contain_text(str(min(SONGS, 1200)), timeout=60_000)
+        page.get_by_test_id("mini-player").get_by_role("button", name="Stop", exact=True).click()
+        scroll_to_last(page, '[data-testid^="track-row-"]', f"track-row-Tune {SONGS:04}", SONGS)
+        print(f"[ok] Songs scrolled to the last of {SONGS}; Play all queued past the first page")
+
+        # TV mode by remote: Down reaches the last show, and Back from its page returns to its card.
+        page.goto(f"{ctx['base']}/?tv=1")
+        page.get_by_test_id("tv-nav-shows").click()
+        page.get_by_test_id("tv-shows-grid").wait_for()
+        page.wait_for_function("""last => {
+            const end = document.querySelector(`[data-testid="${last}"]`);
+            if (document.activeElement === end) return true;
+            if (end) end.focus();
+            else document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
+            return false;
+        }""", arg=f"tv-card-Harbor {SHOWS:04}", polling=30, timeout=90_000)
+        page.keyboard.press("Enter")
+        expect(page.get_by_test_id("tv-detail-title")).to_have_text(f"Harbor {SHOWS:04}")
+        page.keyboard.press("Escape")
+        expect(page.get_by_test_id(f"tv-card-Harbor {SHOWS:04}")).to_be_focused()
+        expect(page.get_by_test_id(f"tv-card-Harbor {SHOWS:04}")).to_be_in_viewport()
+        print(f"[ok] TV mode reached the last of {SHOWS} shows by remote and Back returned to its card")
+
+        # A child's list ends sooner: the R shows are neither listed nor counted.
+        page.goto(ctx["base"])
+        page.get_by_test_id("profile-switcher-btn").click()
+        page.get_by_test_id("profile-option-Junior").click()
+        expect(page.get_by_test_id("profile-switcher-btn")).to_have_attribute("data-active-profile", "Junior")
+        go(page, "watch", "shows")
+        allowed = [n for n in range(1, SHOWS + 1) if n % 7]
+        scroll_to_last(page, '[data-testid="shows-grid"] [data-testid^="media-card-"]:not([data-testid$="-play"])',
+                       f"media-card-Harbor {allowed[-1]:04}", len(allowed))
+        assert page.get_by_test_id("media-card-Harbor 0007").count() == 0
+        print(f"[ok] A child's profile reached the last of its {len(allowed)} shows and saw none rated R")
+    finally:
+        browser.close()
+
+
 def main():
     env = {key: value for key, value in os.environ.items() if key != "DATABASE_URL" and not key.startswith("PRISM_")}
     for provider in ("TMDB", "TVMAZE", "MUSICBRAINZ", "COVERART", "OPENLIBRARY", "AUDNEXUS", "AUDIBLE", "LRCLIB", "DEEZER", "ITUNES"):
@@ -1074,6 +1201,7 @@ def main():
                 member_upload(ctx, root)
                 admin_upload_recovery(ctx, root)
                 transcode_settings(ctx)
+                whole_library(ctx, root)
                 assert not ctx["page_errors"], ctx["page_errors"]
                 browser.close()
         finally:

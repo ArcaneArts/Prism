@@ -1,7 +1,9 @@
+import type { ReactNode } from "react";
 import { Headphones, Play, Plus } from "lucide-react";
 import type { ArtistSummaryDto, ListenHomeResponse, MediaItemSummaryDto } from "@prism/api-client";
 import { formatDurationMs } from "@prism/player";
-import { Button, EmptyState, IconButton, List, ListAvatarButton, ListRow, Progressive, Rail, SectionHeader } from "@prism/ui";
+import { Button, EmptyState, IconButton, List, ListAvatarButton, ListRow, Progressive, Rail, SectionHeader, cn } from "@prism/ui";
+import { LONG_LIST } from "../../components/MorePages";
 import { useAudioStore } from "../../lib/audioStore";
 import { AddToPlaylistButton } from "./playlists";
 import { playChildrenOf, toQueueItem } from "./audio";
@@ -9,20 +11,28 @@ import { AudioCard } from "./AudioCard";
 import { ArtistsShelf } from "./MusicShelves";
 
 /** Songs as rows with Play all; a row's play button plays the list from that song. */
-export function TrackList({ tracks, title = "Tracks" }: { tracks: MediaItemSummaryDto[]; title?: string }) {
+export function TrackList({ tracks, title = "Tracks", onPlay, more }: {
+  tracks: MediaItemSummaryDto[];
+  title?: string;
+  /** Plays the list from a row, when there is more of it than `tracks`. */
+  onPlay?: (index: number) => void;
+  /** What loads the rest, under the rows. */
+  more?: ReactNode;
+}) {
   const { playQueue, enqueue } = useAudioStore();
+  const play = onPlay ?? ((index: number) => playQueue(tracks.map(toQueueItem), index));
   if (tracks.length === 0) return null;
   return (
     <section className="space-y-2">
       <SectionHeader
         title={title}
         action={
-          <Button size="sm" variant="secondary" onClick={() => playQueue(tracks.map(toQueueItem), 0)} data-testid="play-all-tracks-btn">
+          <Button size="sm" variant="secondary" onClick={() => play(0)} data-testid="play-all-tracks-btn">
             <Play className="h-3.5 w-3.5 fill-current" /> Play all
           </Button>
         }
       />
-      <List className="prism-stagger">
+      <List className={cn("prism-stagger", LONG_LIST)}>
         {tracks.map((track, idx) => (
           <ListRow
             key={track.id}
@@ -31,7 +41,7 @@ export function TrackList({ tracks, title = "Tracks" }: { tracks: MediaItemSumma
               <ListAvatarButton
                 icon={Play}
                 label={`Play ${track.title}`}
-                onClick={() => playQueue(tracks.map(toQueueItem), idx)}
+                onClick={() => play(idx)}
                 data-testid={`play-track-${idx}`}
               />
             }
@@ -48,6 +58,7 @@ export function TrackList({ tracks, title = "Tracks" }: { tracks: MediaItemSumma
             }
           />
         ))}
+        {more}
       </List>
     </section>
   );

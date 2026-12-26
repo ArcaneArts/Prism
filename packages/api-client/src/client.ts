@@ -53,6 +53,12 @@ export interface MovieBrowseParams {
   offset?: number;
   limit?: number;
 }
+
+/** The part of a full list to fetch: a page shorter than `limit` is the last. */
+export interface ListPage {
+  offset?: number;
+  limit?: number;
+}
 export type ListenHomeResponse = Schemas["ListenHomeResponse"];
 export type ReadHomeResponse = Schemas["ReadHomeResponse"];
 export type ChapterDto = Schemas["ChapterDto"];
@@ -123,6 +129,8 @@ export type ArtistDetailResponse = Schemas["ArtistDetailResponse"];
 export type GenreSummaryDto = Schemas["GenreSummaryDto"];
 /** What Listen > Browse lists in full. */
 export type ListenItemKind = "album" | "track" | "audiobook" | "podcast_episode";
+export type WatchItemKind = "series" | "podcast_episode";
+export type BookFormat = "epub" | "pdf" | "comic";
 export type PlaylistDetailResponse = Schemas["PlaylistDetailResponse"];
 export type PlaylistEntryDto = Schemas["PlaylistEntryDto"];
 export type CreatePlaylistRequest = Schemas["CreatePlaylistRequest"];
@@ -219,6 +227,15 @@ export interface PrismClientConfig {
   relayLinkageKey?: string;
   getAccessToken?: () => string | null;
   onUnauthorized?: () => Promise<string | null>;
+}
+
+/** A list request's query: the filters that are set, then the page. */
+function listQuery(filters: Record<string, string | undefined>, { offset, limit }: ListPage): URLSearchParams {
+  const q = new URLSearchParams();
+  for (const [name, value] of Object.entries(filters)) if (value) q.set(name, value);
+  if (offset) q.set("offset", String(offset));
+  if (limit) q.set("limit", String(limit));
+  return q;
 }
 
 export class PrismApiError extends Error {
@@ -693,27 +710,28 @@ export class PrismClient {
     return this.request("GET", `/api/v1/listen/artist?${qs}`);
   }
   /** Every album artist, those with the most tracks first. */
-  listArtists(libraryId?: string): Promise<ArtistSummaryDto[]> {
-    const qs = libraryId ? `?library_id=${encodeURIComponent(libraryId)}` : "";
-    return this.request("GET", `/api/v1/listen/artists${qs}`);
+  listArtists(opts: { libraryId?: string } & ListPage = {}): Promise<ArtistSummaryDto[]> {
+    return this.request("GET", `/api/v1/listen/artists?${listQuery({ library_id: opts.libraryId }, opts)}`);
   }
   /** The genres music is tagged with, the biggest first. */
-  listGenres(libraryId?: string): Promise<GenreSummaryDto[]> {
-    const qs = libraryId ? `?library_id=${encodeURIComponent(libraryId)}` : "";
-    return this.request("GET", `/api/v1/listen/genres${qs}`);
+  listGenres(opts: { libraryId?: string } & ListPage = {}): Promise<GenreSummaryDto[]> {
+    return this.request("GET", `/api/v1/listen/genres?${listQuery({ library_id: opts.libraryId }, opts)}`);
   }
   /** Every album, song, audiobook or podcast episode, optionally of one genre. */
-  listListenItems(kind: ListenItemKind, opts: { libraryId?: string; genre?: string } = {}): Promise<MediaItemSummaryDto[]> {
-    const qs = new URLSearchParams({ kind });
-    if (opts.libraryId) qs.set("library_id", opts.libraryId);
-    if (opts.genre) qs.set("genre", opts.genre);
-    return this.request("GET", `/api/v1/listen/items?${qs}`);
+  listListenItems(kind: ListenItemKind, opts: { libraryId?: string; genre?: string } & ListPage = {}): Promise<MediaItemSummaryDto[]> {
+    return this.request("GET", `/api/v1/listen/items?${listQuery({ kind, library_id: opts.libraryId, genre: opts.genre }, opts)}`);
   }
   /** One podcast's episodes (audio and video), newest first, grouped by show name. */
-  listPodcastEpisodes(show: string, libraryId?: string): Promise<MediaItemSummaryDto[]> {
-    const qs = new URLSearchParams({ show });
-    if (libraryId) qs.set("library_id", libraryId);
-    return this.request("GET", `/api/v1/podcasts/episodes?${qs}`);
+  listPodcastEpisodes(show: string, opts: { libraryId?: string } & ListPage = {}): Promise<MediaItemSummaryDto[]> {
+    return this.request("GET", `/api/v1/podcasts/episodes?${listQuery({ show, library_id: opts.libraryId }, opts)}`);
+  }
+  /** Every show or video podcast episode, newest first. */
+  listWatchItems(kind: WatchItemKind, opts: { libraryId?: string } & ListPage = {}): Promise<MediaItemSummaryDto[]> {
+    return this.request("GET", `/api/v1/watch/items?${listQuery({ kind, library_id: opts.libraryId }, opts)}`);
+  }
+  /** Every book, newest first, or those of one format. */
+  listBooks(opts: { libraryId?: string; format?: BookFormat } & ListPage = {}): Promise<MediaItemSummaryDto[]> {
+    return this.request("GET", `/api/v1/read/items?${listQuery({ library_id: opts.libraryId, format: opts.format }, opts)}`);
   }
   getReadHome(libraryId?: string): Promise<ReadHomeResponse> {
     const qs = libraryId ? `?library_id=${encodeURIComponent(libraryId)}` : "";

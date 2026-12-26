@@ -1,18 +1,22 @@
 import { useState } from "react";
 import { BookOpen, Library, Plus, Trash2 } from "lucide-react";
-import type { BookshelfDto, MediaItemSummaryDto } from "@prism/api-client";
+import type { BookFormat, BookshelfDto, MediaItemSummaryDto } from "@prism/api-client";
 import { ActionButton, Button, EmptyState, MediaGrid, PageActions, Segmented } from "@prism/ui";
 import { LibraryFilter } from "../../components/LibraryFilter";
-import { useBookshelf, useBookshelves, useReadHome } from "../../lib/queries";
+import { MorePages } from "../../components/MorePages";
+import { useBooks, useBookshelf, useBookshelves, useReadHome } from "../../lib/queries";
 import { BookCard } from "./BookCard";
 import { DeleteShelfDialog, NewShelfDialog } from "./ShelfDialogs";
 
-type Format = "all" | "epub" | "pdf" | "comic";
+type Format = "all" | BookFormat;
 
 const COMIC_FORMATS = new Set(["cbz", "cbr", "cb7"]);
 const isComic = (b: MediaItemSummaryDto) => COMIC_FORMATS.has((b.ebook_format ?? "").toLowerCase());
 
-/** The book library: format filter, shelves, currently reading, then every book (or one shelf). */
+/**
+ * The book library: format filter, shelves, currently reading, then every book (or one shelf),
+ * loaded a page at a time as the grid scrolls.
+ */
 export function LibrarySection({ onOpenBook, onGoPending }: { onOpenBook: (book: MediaItemSummaryDto) => void; onGoPending?: () => void }) {
   const [format, setFormat] = useState<Format>("all");
   const [libraryId, setLibraryId] = useState<string | undefined>(undefined);
@@ -23,18 +27,19 @@ export function LibrarySection({ onOpenBook, onGoPending }: { onOpenBook: (book:
   const shelf = useBookshelf(shelfId);
   const activeShelf = shelves.find((s) => s.id === shelfId) ?? null;
 
-  const comics = home?.all_books.filter(isComic) ?? [];
-  const books = shelfId
-    ? shelf.data?.items ?? []
-    : !home
-      ? []
-      : format === "epub"
-        ? home.recent_epubs
-        : format === "pdf"
-          ? home.recent_pdfs
-          : format === "comic"
-            ? comics
-            : home.all_books;
+  const counts = home?.book_counts;
+  const list = useBooks(format === "all" ? null : format, libraryId ?? null, !shelfId);
+  // The home's newest books show until the whole list arrives.
+  const newest = !home
+    ? []
+    : format === "epub"
+      ? home.recent_epubs
+      : format === "pdf"
+        ? home.recent_pdfs
+        : format === "comic"
+          ? home.all_books.filter(isComic)
+          : home.all_books;
+  const books = shelfId ? shelf.data?.items ?? [] : list.data ?? newest;
   const reading = !shelfId && format === "all" ? home?.currently_reading ?? [] : [];
 
   return (
@@ -54,10 +59,10 @@ export function LibrarySection({ onOpenBook, onGoPending }: { onOpenBook: (book:
             setShelfId(null);
           }}
           options={[
-            { value: "all", label: `All ${home?.all_books.length ?? 0}`, testid: "read-filter-all" },
-            { value: "epub", label: `EPUB ${home?.recent_epubs.length ?? 0}`, testid: "read-filter-epub" },
-            { value: "pdf", label: `PDF ${home?.recent_pdfs.length ?? 0}`, testid: "read-filter-pdf" },
-            ...(comics.length > 0 ? [{ value: "comic" as const, label: `Comics ${comics.length}`, testid: "read-filter-comic" }] : []),
+            { value: "all", label: `All ${counts?.all ?? 0}`, testid: "read-filter-all" },
+            { value: "epub", label: `EPUB ${counts?.epub ?? 0}`, testid: "read-filter-epub" },
+            { value: "pdf", label: `PDF ${counts?.pdf ?? 0}`, testid: "read-filter-pdf" },
+            ...(counts?.comic ? [{ value: "comic" as const, label: `Comics ${counts.comic}`, testid: "read-filter-comic" }] : []),
           ]}
         />
         <LibraryFilter value={libraryId} onChange={setLibraryId} />
@@ -84,15 +89,16 @@ export function LibrarySection({ onOpenBook, onGoPending }: { onOpenBook: (book:
       <section className="space-y-3">
         {reading.length > 0 && books.length > 0 && <h2 className="text-lg font-semibold">All books</h2>}
         {books.length > 0 ? (
-          <MediaGrid className="prism-stagger">
+          <MediaGrid className="prism-stagger" data-testid="books-grid">
             {books.map((book) => (
               <BookCard key={book.id} book={book} onOpen={() => onOpenBook(book)} shelves={shelves} activeShelfId={shelfId} />
             ))}
+            {!shelfId && <MorePages list={list} />}
           </MediaGrid>
         ) : shelfId ? (
           <EmptyState icon={Library} title="Empty shelf" testid="shelf-empty" />
         ) : (
-          home && <EmptyState icon={BookOpen} title="No books yet" />
+          list.data && <EmptyState icon={BookOpen} title="No books yet" />
         )}
       </section>
 

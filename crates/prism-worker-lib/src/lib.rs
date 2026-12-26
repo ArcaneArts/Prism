@@ -89,6 +89,7 @@ pub fn build_router(state: WorkerState) -> Router {
         )
         .route("/api/v1/watch/home", get(routes::catalog::watch_home))
         .route("/api/v1/watch/movies", get(routes::movies::browse_movies))
+        .route("/api/v1/watch/items", get(routes::catalog::watch_items))
         .route(
             "/api/v1/items/{item_id}/collections",
             get(routes::collections::item_collections),
@@ -115,6 +116,7 @@ pub fn build_router(state: WorkerState) -> Router {
             get(routes::music_shelves::podcast_show_episodes),
         )
         .route("/api/v1/read/home", get(routes::catalog::read_home))
+        .route("/api/v1/read/items", get(routes::catalog::read_items))
         .route("/api/v1/car/browse", get(car::browse))
         .route("/api/v1/pending", get(routes::pending::list_pending))
         .route(

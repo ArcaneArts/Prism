@@ -45,6 +45,7 @@ export function App() {
     const refresh = () => {
       for (const queryKey of [
         queryKeys.readHomeAll(),
+        queryKeys.booksAll(),
         queryKeys.readingGoals(),
         queryKeys.seriesProgress(),
         queryKeys.bookshelfAll(),

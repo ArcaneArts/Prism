@@ -1,3 +1,4 @@
+import { useCallback } from "react";
 import {
   queryOptions,
   skipToken,
@@ -5,12 +6,24 @@ import {
   useQuery,
   useInfiniteQuery,
   useQueryClient,
+  type InfiniteData,
   type QueryClient,
   type QueryKey,
   type UseMutationOptions,
 } from "@tanstack/react-query";
 import { errorText, toast } from "@prism/ui";
-import type { ControlPlayerRequest, DashboardRange, ListenItemKind, MovieBrowseParams } from "@prism/api-client";
+import type {
+  ArtistSummaryDto,
+  BookFormat,
+  ControlPlayerRequest,
+  DashboardRange,
+  GenreSummaryDto,
+  ListPage,
+  ListenItemKind,
+  MediaItemSummaryDto,
+  MovieBrowseParams,
+  WatchItemKind,
+} from "@prism/api-client";
 import { prismClient, useAuthStore } from "./store";
 
 /**
@@ -29,15 +42,22 @@ export const queryKeys = {
   listenHomeAll: () => ["listen-home"] as const,
   listenHome: (libraryId: string | null) => ["listen-home", libraryId] as const,
   artist: (name: string, libraryId: string | null) => ["artist", name.trim().toLowerCase(), libraryId] as const,
-  // Under "listen-home" so whatever refreshes the Listen home refreshes Browse too.
-  listenArtists: (libraryId: string | null) => ["listen-home", "artists", libraryId] as const,
-  listenGenres: (libraryId: string | null) => ["listen-home", "genres", libraryId] as const,
-  listenItems: (kind: string, genre: string | null, libraryId: string | null) =>
-    ["listen-home", "items", kind, genre?.toLowerCase() ?? null, libraryId] as const,
-  podcastEpisodes: (show: string) => ["listen-home", "podcast-episodes", show.toLowerCase()] as const,
 
   readHomeAll: () => ["read-home"] as const,
   readHome: (libraryId: string | null) => ["read-home", libraryId] as const,
+
+  // The full lists, loaded in pages. Apart from the homes: playing something changes a home's
+  // shelves, never which titles a list holds, so it doesn't fetch every loaded page again.
+  lists: () => ["lists"] as const,
+  watchItems: (kind: WatchItemKind, libraryId: string | null) => ["lists", "watch", kind, libraryId] as const,
+  listenArtists: (libraryId: string | null) => ["lists", "artists", libraryId] as const,
+  listenGenres: (libraryId: string | null) => ["lists", "genres", libraryId] as const,
+  listenItems: (kind: ListenItemKind, genre: string | null, libraryId: string | null) =>
+    ["lists", "listen", kind, genre?.toLowerCase() ?? null, libraryId] as const,
+  podcastEpisodes: (show: string) => ["lists", "podcast-episodes", show.toLowerCase()] as const,
+  booksAll: () => ["lists", "books"] as const,
+  books: (format: BookFormat | null, libraryId: string | null) => ["lists", "books", format, libraryId] as const,
+  allTitles: (kind: "series" | "audiobook") => ["lists", "all", kind] as const,
 
   pending: () => ["pending"] as const,
   search: (q: string, tab: string | null) => ["search", q.trim().toLowerCase(), tab] as const,
@@ -94,12 +114,13 @@ export const queryKeys = {
   },
 } as const;
 
-/** Invalidate the primary catalog home queries (optionally including pending). */
+/** Invalidate the catalog's homes and full lists (optionally including pending). */
 export function invalidateMediaHomes(qc: QueryClient, includePending = false): Promise<void[]> {
   const keys: QueryKey[] = [
     queryKeys.watchHomeAll(),
     queryKeys.listenHomeAll(),
     queryKeys.readHomeAll(),
+    queryKeys.lists(),
     ["movies"],
   ];
   if (includePending) keys.push(queryKeys.pending());
@@ -261,34 +282,128 @@ export function useArtist(name: string, libraryId: string | null) {
   });
 }
 
-export function useListenArtists(libraryId: string | null, enabled = true) {
-  return useQuery({
+/** Titles a page of a full list fetches. */
+const LIST_PAGE = 200;
+/** The most the worker sends at once: for pages that show or count a whole genre or podcast. */
+export const LONG_PAGE = 1000;
+
+const itemId = (item: MediaItemSummaryDto) => item.id;
+const rowName = (row: ArtistSummaryDto | GenreSummaryDto) => row.name;
+
+/** What decides whether a list's next page loads; see `MorePages`. */
+export interface PagedList {
+  hasNextPage: boolean;
+  isFetchingNextPage: boolean;
+  isFetchNextPageError: boolean;
+  fetchNextPage: () => Promise<unknown>;
+}
+
+/** The rows of a list's pages. A title added between two pages moves the rest along; what comes twice shows once. */
+export function joinPages<T>(pages: T[][], rowKey: (row: T) => string): T[] {
+  const rows = new Map<string, T>();
+  for (const row of pages.flat()) if (!rows.has(rowKey(row))) rows.set(rowKey(row), row);
+  return [...rows.values()];
+}
+
+/** Where a list's next page starts. A short page is the last; so is one a worker from before paging repeats. */
+export function nextOffset<T>(pages: T[][], size: number, rowKey: (row: T) => string): number | undefined {
+  const last = pages[pages.length - 1] ?? [];
+  const [row, first] = [last[0], pages[0]?.[0]];
+  const repeats = pages.length > 1 && row && first && rowKey(row) === rowKey(first);
+  return last.length === size && !repeats ? pages.length * size : undefined;
+}
+
+/**
+ * A full list, a page at a time: `data` holds the rows loaded so far, and `MorePages` under them
+ * fetches the next page as it nears.
+ */
+function useList<T>({ queryKey, fetchPage, rowKey, page = LIST_PAGE, enabled }: {
+  queryKey: QueryKey;
+  fetchPage: (page: ListPage) => Promise<T[]>;
+  rowKey: (row: T) => string;
+  page?: number;
+  enabled?: boolean;
+}) {
+  const select = useCallback((data: InfiniteData<T[]>) => joinPages(data.pages, rowKey), [rowKey]);
+  return useInfiniteQuery({
+    queryKey,
+    initialPageParam: 0,
+    queryFn: ({ pageParam }) => fetchPage({ offset: pageParam, limit: page }),
+    getNextPageParam: (_last, pages) => nextOffset(pages, page, rowKey),
+    select,
+    enabled,
+  });
+}
+
+export function useListenArtists(libraryId: string | null) {
+  return useList({
     queryKey: queryKeys.listenArtists(libraryId),
-    queryFn: () => prismClient.listArtists(libraryId ?? undefined),
-    enabled,
+    fetchPage: (page) => prismClient.listArtists({ libraryId: libraryId ?? undefined, ...page }),
+    rowKey: rowName,
   });
 }
 
-export function useListenGenres(libraryId: string | null, enabled = true) {
-  return useQuery({
+export function useListenGenres(libraryId: string | null) {
+  return useList({
     queryKey: queryKeys.listenGenres(libraryId),
-    queryFn: () => prismClient.listGenres(libraryId ?? undefined),
-    enabled,
+    fetchPage: (page) => prismClient.listGenres({ libraryId: libraryId ?? undefined, ...page }),
+    rowKey: rowName,
   });
 }
 
-export function useListenItems(kind: ListenItemKind, opts: { libraryId: string | null; genre?: string | null; enabled?: boolean }) {
-  return useQuery({
-    queryKey: queryKeys.listenItems(kind, opts.genre ?? null, opts.libraryId),
-    queryFn: () => prismClient.listListenItems(kind, { libraryId: opts.libraryId ?? undefined, genre: opts.genre ?? undefined }),
-    enabled: opts.enabled ?? true,
+/** Browse's albums, songs, audiobooks or podcast episodes; one genre's come in long pages. */
+export function useListenItems(kind: ListenItemKind, { libraryId, genre = null }: { libraryId: string | null; genre?: string | null }) {
+  return useList({
+    queryKey: queryKeys.listenItems(kind, genre, libraryId),
+    fetchPage: (page) => prismClient.listListenItems(kind, { libraryId: libraryId ?? undefined, genre: genre ?? undefined, ...page }),
+    rowKey: itemId,
+    page: genre ? LONG_PAGE : LIST_PAGE,
   });
 }
 
 export function usePodcastEpisodes(show: string) {
-  return useQuery({
+  return useList({
     queryKey: queryKeys.podcastEpisodes(show),
-    queryFn: () => prismClient.listPodcastEpisodes(show),
+    fetchPage: (page) => prismClient.listPodcastEpisodes(show, page),
+    rowKey: itemId,
+    page: LONG_PAGE,
+  });
+}
+
+/** Watch > Shows and > Podcasts, newest first. */
+export function useWatchItems(kind: WatchItemKind, libraryId: string | null, enabled = true) {
+  return useList({
+    queryKey: queryKeys.watchItems(kind, libraryId),
+    fetchPage: (page) => prismClient.listWatchItems(kind, { libraryId: libraryId ?? undefined, ...page }),
+    rowKey: itemId,
+    enabled,
+  });
+}
+
+/** Read's books, newest first; `format` null is all of them. */
+export function useBooks(format: BookFormat | null, libraryId: string | null, enabled = true) {
+  return useList({
+    queryKey: queryKeys.books(format, libraryId),
+    fetchPage: (page) => prismClient.listBooks({ libraryId: libraryId ?? undefined, format: format ?? undefined, ...page }),
+    rowKey: itemId,
+    enabled,
+  });
+}
+
+/** Every show or audiobook at once, for a menu to pick one from. */
+export function useAllTitles(kind: "series" | "audiobook", enabled: boolean) {
+  return useQuery({
+    queryKey: queryKeys.allTitles(kind),
+    enabled,
+    queryFn: async () => {
+      const titles = new Map<string, MediaItemSummaryDto>();
+      for (;;) {
+        const page = { offset: titles.size, limit: LONG_PAGE };
+        const rows = kind === "series" ? await prismClient.listWatchItems(kind, page) : await prismClient.listListenItems(kind, page);
+        for (const row of rows) titles.set(row.id, row);
+        if (rows.length < LONG_PAGE || titles.size === page.offset) return [...titles.values()];
+      }
+    },
   });
 }
 
