@@ -10,7 +10,7 @@
 
 use std::cmp::Ordering;
 use std::fs::File;
-use std::io::Read;
+use std::io::{BufWriter, Read, Write};
 use std::path::Path;
 
 use prism_core::{PrismError, Result};
@@ -154,16 +154,23 @@ pub fn natural_cmp(a: &str, b: &str) -> Ordering {
     }
 }
 
-/// Every entry name in the archive (files only).
-fn list_names(path: &Path, format: ArchiveFormat) -> Result<Vec<String>> {
+/// Every file in the archive with its unpacked size.
+fn list_entries(path: &Path, format: ArchiveFormat) -> Result<Vec<(String, u64)>> {
     match format {
         ArchiveFormat::Zip => {
-            let z = zip::ZipArchive::new(File::open(path).map_err(io_err(path))?)
+            let mut z = zip::ZipArchive::new(File::open(path).map_err(io_err(path))?)
                 .map_err(|e| PrismError::Internal(format!("invalid zip: {e}")))?;
-            Ok(z.file_names()
-                .map(str::to_string)
-                .filter(|n| !n.ends_with('/'))
-                .collect())
+            let mut out = Vec::new();
+            for index in 0..z.len() {
+                // Raw: the directory alone, also of an entry with an unknown method or a password.
+                let entry = z
+                    .by_index_raw(index)
+                    .map_err(|e| PrismError::Internal(format!("invalid zip: {e}")))?;
+                if !entry.name().ends_with('/') {
+                    out.push((entry.name().to_string(), entry.size()));
+                }
+            }
+            Ok(out)
         }
         ArchiveFormat::Rar => {
             let listing = unrar::Archive::new(path)
@@ -173,7 +180,8 @@ fn list_names(path: &Path, format: ArchiveFormat) -> Result<Vec<String>> {
             for h in listing {
                 let h = h.map_err(|e| PrismError::Internal(format!("invalid RAR: {e}")))?;
                 if h.is_file() {
-                    out.push(h.filename.to_string_lossy().replace('\\', "/"));
+                    let name = h.filename.to_string_lossy().replace('\\', "/");
+                    out.push((name, h.unpacked_size));
                 }
             }
             Ok(out)
@@ -185,7 +193,7 @@ fn list_names(path: &Path, format: ArchiveFormat) -> Result<Vec<String>> {
                 .files
                 .iter()
                 .filter(|e| !e.is_directory())
-                .map(|e| e.name().to_string())
+                .map(|e| (e.name().to_string(), e.size()))
                 .collect())
         }
     }
@@ -305,6 +313,38 @@ pub struct ComicPage {
     pub name: String,
     #[serde(default)]
     pub double_page: bool,
+    /// Unpacked bytes. Missing on comics scanned before downloads needed it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<u64>,
+}
+
+const ZIP_LOCAL: u64 = 30;
+const ZIP_DIRECTORY: u64 = 46;
+const ZIP_END: u64 = 22;
+
+/// The size of the file [`write_cbz`] makes of these pages, or `None` if a page's size isn't known.
+pub fn cbz_size(pages: &[ComicPage]) -> Option<u64> {
+    pages.iter().try_fold(ZIP_END, |sum, page| {
+        Some(sum + ZIP_LOCAL + ZIP_DIRECTORY + 2 * page.name.len() as u64 + page.size?)
+    })
+}
+
+/// Packs pages into a plain zip, uncompressed and always the same for the same pages.
+pub fn write_cbz(
+    path: &Path,
+    pages: &[ComicPage],
+    mut read: impl FnMut(usize) -> Result<Vec<u8>>,
+) -> Result<()> {
+    let failed = |e: zip::result::ZipError| PrismError::Storage(format!("write CBZ: {e}"));
+    let mut zip = zip::ZipWriter::new(BufWriter::new(File::create(path).map_err(io_err(path))?));
+    let options =
+        zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+    for (index, page) in pages.iter().enumerate() {
+        zip.start_file(page.name.as_str(), options).map_err(failed)?;
+        zip.write_all(&read(index)?).map_err(io_err(path))?;
+    }
+    let mut out = zip.finish().map_err(failed)?;
+    out.flush().map_err(io_err(path))
 }
 
 pub fn parse_comic_info(xml: &str) -> ComicInfo {
@@ -378,17 +418,34 @@ pub fn parse_comic_info(xml: &str) -> ComicInfo {
 pub struct ComicScan {
     pub format: ArchiveFormat,
     pub pages: Vec<String>,
+    /// The unpacked size of each page.
+    pub sizes: Vec<u64>,
     pub info: ComicInfo,
+}
+
+impl ComicScan {
+    /// The pages as stored in `ebook_details.comic_pages`.
+    pub fn stored_pages(&self) -> Vec<ComicPage> {
+        self.pages
+            .iter()
+            .zip(&self.sizes)
+            .enumerate()
+            .map(|(i, (name, size))| ComicPage {
+                name: name.clone(),
+                double_page: self.info.double_pages.contains(&i),
+                size: Some(*size),
+            })
+            .collect()
+    }
 }
 
 /// Lists pages and reads ComicInfo. Doesn't decode images.
 pub fn scan_comic(path: &Path) -> Result<ComicScan> {
     let format = sniff_file(path)?;
-    let names = list_names(path, format)?;
-    let mut pages: Vec<String> = names.iter().filter(|n| is_page(n)).cloned().collect();
-    pages.sort_by(|a, b| natural_cmp(a, b));
-    let info = names
+    let entries = list_entries(path, format)?;
+    let info = entries
         .iter()
+        .map(|(name, _)| name)
         .find(|n| {
             n.rsplit('/')
                 .next()
@@ -397,9 +454,13 @@ pub fn scan_comic(path: &Path) -> Result<ComicScan> {
         .and_then(|n| read_entry(path, format, n).ok())
         .map(|b| parse_comic_info(&String::from_utf8_lossy(&b)))
         .unwrap_or_default();
+    let mut pages: Vec<_> = entries.into_iter().filter(|(n, _)| is_page(n)).collect();
+    pages.sort_by(|(a, _), (b, _)| natural_cmp(a, b));
+    let (pages, sizes) = pages.into_iter().unzip();
     Ok(ComicScan {
         format,
         pages,
+        sizes,
         info,
     })
 }
@@ -442,16 +503,7 @@ pub(crate) fn scan_comic_file_as(path: &Path, filename: &Path) -> Result<EbookSc
             }
             .to_string(),
         ),
-        comic_pages: Some(
-            scan.pages
-                .iter()
-                .enumerate()
-                .map(|(i, name)| ComicPage {
-                    name: name.clone(),
-                    double_page: scan.info.double_pages.contains(&i),
-                })
-                .collect(),
-        ),
+        comic_pages: Some(scan.stored_pages()),
         ..comic_metadata(filename, &scan.info)
     })
 }
