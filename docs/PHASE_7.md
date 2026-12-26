@@ -5301,3 +5301,15 @@ an optional `upload_id`, so a lost reply no longer reserves a second name.
   parts once, and all six files matched byte for byte. The previous client
   stopped in the same test with the third file still queued.
 - Eleven of the 17 `uploadFile.test.ts` cases fail on the old code.
+
+## Cycle 235: open encrypted files at a plain address
+
+Browsers offer encryption only on secure pages. At an address such as
+`http://nas:8420` small encrypted EPUBs, PDFs, comics, songs and videos failed,
+and all such browsers shared one device ID. The worker now decrypts whenever
+the browser can't, and each browser gets its own ID. An encrypted import says
+that it needs HTTPS or the desktop app instead of failing.
+
+- All five kinds failed before and now play or open through the worker, with no
+  reads from MinIO. On a secure page the same five still come directly from
+  MinIO, with nothing through the worker.

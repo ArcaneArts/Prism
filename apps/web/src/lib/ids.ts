@@ -7,3 +7,23 @@ export function randomId(): string {
   const hex = Array.from(bytes, (n) => n.toString(16).padStart(2, "0")).join("");
   return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join("-");
 }
+
+/** Every browser on a plain LAN address used to share this one. */
+const SHARED_DEVICE_ID = "this-device";
+/** Ids that couldn't be saved. They last as long as the page. */
+const unsaved = new Map<string, string>();
+
+/** This browser's own device id, kept in local storage under `key`. */
+export function deviceId(key: string, prefix = ""): string {
+  try {
+    const saved = localStorage.getItem(key);
+    if (saved && saved !== SHARED_DEVICE_ID) return saved;
+    const id = prefix + randomId();
+    localStorage.setItem(key, id);
+    return id;
+  } catch {
+    const id = unsaved.get(key) ?? prefix + randomId();
+    unsaved.set(key, id);
+    return id;
+  }
+}

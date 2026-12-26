@@ -8,6 +8,7 @@ import subprocess
 import sys
 import threading
 import time
+import uuid
 from contextlib import suppress
 from dataclasses import dataclass
 from urllib.parse import parse_qs, urlsplit
@@ -16,11 +17,11 @@ sys.dont_write_bytecode = True
 
 from run_phase2_web_e2e import trace_import
 from run_phase5_web_e2e import start_import
-from run_phase6_web_e2e import S3_BUCKET
+from run_phase6_web_e2e import S3_BUCKET, webm
 from run_phase7_web_e2e import capture
 from run_phase7_relay_e2e import (
-    ROOT, VIDEO, encrypted_library, fixture, go, import_files, prepare, relay, run_media_test, run_remote,
-    sign_in, stored_file_keys, wait_until,
+    ROOT, VIDEO, audio, encrypted_library, fixture, go, import_files, prepare, reading_files, relay,
+    run_media_test, run_remote, sign_in, stored_file_keys, wait_until,
 )
 
 
@@ -417,33 +418,197 @@ def outage(ctx, _movie):
         wait_until(lambda: everywhere(lambda page: all(page.get_by_test_id(f"import-done-{f.name}").count() for f in files)),
                    120, "both batches to finish by themselves", interval_s=0)
         print(f"[ok] Two batches finished {time.monotonic() - plugged:.1f}s after a {plugged - pulled:.0f}s outage")
+
+        # The worker reads the encrypted files back over the same cable.
+        assert sorted(starts) == sorted(path.name for path in files * 2), starts
+        for name, log in logs.items():
+            confirmed = set()
+            for event, *part in log:
+                assert event == "confirmed" or tuple(part) not in confirmed, (name, part, log)
+                if event == "confirmed":
+                    confirmed.add(tuple(part))
+            repeated = sum(event == "sent" for event, *_ in log) - len({tuple(part) for event, *part in log if event == "sent"})
+            assert confirmed and repeated > 0, (name, log)
+            print(f"[ok] {name}: {len(confirmed)} parts confirmed once, {repeated} interrupted sends repeated")
+        for name, library in libraries.items():
+            saved = wait_until(lambda: (rows := catalog(api, library)) and len(rows) == len(files) and rows, 60, f"{name} files")
+            assert set(saved) == {path.name for path in files} and len({row.obj for row in saved.values()}) == len(files), saved
+            for path in files:
+                status, _, data = api("GET", f"/api/v1/stream/{saved[path.name].file}", raw=True)
+                assert status == 200, (name, path.name, status)
+                assert hashlib.sha256(data).digest() == hashlib.sha256(path.read_bytes()).digest(), (name, path.name)
+        assert not list((root / "Inbox" / ".prism-tmp").iterdir())
+        print("[ok] Six files saved once with their original bytes")
     finally:
         for browser, _ in tabs.values():
             browser.close()
         for cable in cables:
             cable.pull()
 
-    assert sorted(starts) == sorted(path.name for path in files * 2), starts
-    for name, log in logs.items():
-        confirmed = set()
-        for event, *part in log:
-            assert event == "confirmed" or tuple(part) not in confirmed, (name, part, log)
-            if event == "confirmed":
-                confirmed.add(tuple(part))
-        repeated = sum(event == "sent" for event, *_ in log) - len({tuple(part) for event, *part in log if event == "sent"})
-        assert confirmed and repeated > 0, (name, log)
-        print(f"[ok] {name}: {len(confirmed)} parts confirmed once, {repeated} interrupted sends repeated")
-    for name, library in libraries.items():
-        saved = wait_until(lambda: (rows := catalog(api, library)) and len(rows) == len(files) and rows, 60, f"{name} files")
-        assert set(saved) == {path.name for path in files} and len({row.obj for row in saved.values()}) == len(files), saved
-        for path in files:
-            status, _, data = api("GET", f"/api/v1/stream/{saved[path.name].file}", raw=True)
-            assert status == 200 and hashlib.sha256(data).digest() == hashlib.sha256(path.read_bytes()).digest(), path.name
-    assert not list((root / "Inbox" / ".prism-tmp").iterdir())
-    print("[ok] Six files saved once with their original bytes")
+
+OPEN_TIMEOUT = 30_000
+
+
+def open_book(page, title):
+    go(page, "read", "library")
+    # A book that was opened before is also listed under Currently reading.
+    page.get_by_test_id(f"book-card-{title}").last.click(timeout=OPEN_TIMEOUT)
+
+
+def open_epub(page):
+    open_book(page, "Sea Glass")
+    page.get_by_test_id("epub-content-viewport").filter(has_text="The tide fell.").wait_for(timeout=OPEN_TIMEOUT)
+    page.get_by_test_id("close-epub-btn").click()
+
+
+def open_pdf(page):
+    open_book(page, "Field Notes")
+    page.get_by_text("Page 1 of 3").wait_for(timeout=OPEN_TIMEOUT)
+    page.get_by_test_id("close-pdf-btn").click()
+
+
+def open_cbz(page):
+    open_book(page, "Vault Rangers #9: Cipher Night")
+    page.wait_for_function("""() => {
+        const image = document.querySelector('[data-testid="comic-page"]');
+        return image?.complete && image.naturalWidth > 0;
+    }""", timeout=OPEN_TIMEOUT)
+    page.get_by_test_id("close-comic-btn").click()
+
+
+def play_song(page):
+    go(page, "listen", "music")
+    page.get_by_test_id("browse-tile-songs").click()
+    page.get_by_test_id("track-row-Foam").get_by_role("button", name="Play Foam").click()
+    page.wait_for_function("""() => {
+        const audio = document.querySelector('[data-testid="prism-audio-element"]');
+        return audio?.currentTime > 0.2 && !audio.error && audio.webkitAudioDecodedByteCount > 0;
+    }""", timeout=OPEN_TIMEOUT)
+    page.get_by_test_id("mini-player").get_by_role("button", name="Stop", exact=True).click()
+
+
+def play_video(page):
+    go(page, "watch", "movies")
+    page.get_by_test_id("media-card-Harbor Lights").first.click(position={"x": 20, "y": 20})
+    page.get_by_test_id("detail-play-btn").click()
+    page.wait_for_function("""() => {
+        const video = document.querySelector('[data-testid="prism-video-element"]');
+        return video?.videoWidth === 320 && video.currentTime > 0.2 && !video.error;
+    }""", timeout=OPEN_TIMEOUT)
+    page.get_by_test_id("close-player-btn").click()
+
+
+SEALED = {"EPUB": open_epub, "PDF": open_pdf, "comic": open_cbz, "song": play_song, "video": play_video}
+
+
+def open_each(ctx, page, label):
+    """Opens one small encrypted file of each kind and returns how the worker delivered them."""
+    sessions, deliveries, direct, streams = [], [], [], []
+
+    def observe(response):
+        address = urlsplit(response.url)
+        if address.path.endswith("/playback/session") and response.request.method == "POST":
+            sessions.append(response)
+        elif address.netloc == ctx["s3_host"]:
+            direct.append(response.status)
+        elif address.path.startswith("/api/v1/stream/"):
+            streams.append(response.status)
+
+    page.on("response", observe)
+    for opened in SEALED.values():
+        opened(page)
+        deliveries += [response.json()["delivery"] for response in sessions]
+        sessions.clear()
+    print(f"[ok] {label}: {deliveries}, {len(direct)} reads from MinIO, {len(streams)} from the worker")
+    return deliveries, direct, streams
+
+
+def plain_http(ctx, _movie):
+    """Opens the app like http://nas:8420, where browsers have no WebCrypto, service workers or randomUUID."""
+    api, root = ctx["api"], ctx["worker_log"].parent
+    library = encrypted_library(api)
+    local = local_library(api, root / "Inbox")
+    folder = root / "sealed"
+    reading_files(folder)
+    audio(folder / "01 - Foam.mp3", 20, 510, tags={"title": "Foam", "artist": "Blue Shoal", "album": "Shorelines", "track": "1"})
+    webm(folder / "Harbor Lights (2019).webm", 8, 440)
+    files = [path for path in folder.rglob("*") if path.is_file()]
+    assert len(files) == 5 and all(path.stat().st_size < 2 * 1024 * 1024 for path in files)
+    browser, page, _ = sign_in(ctx, "secure")
+    assert page.evaluate("isSecureContext")
+    start_import(page, files, library)
+    for path in files:
+        page.get_by_test_id(f"import-done-{path.name}").wait_for(timeout=60_000)
+    wait_until(lambda: len(rows := catalog(api, library)) == 5 and all(row.encrypted for row in rows.values()), 60, "five encrypted files")
+    deliveries, direct, streams = open_each(ctx, page, "secure page")
+    assert deliveries == ["s3_direct"] * 5 and direct and not streams, (deliveries, streams)
+    browser.close()
+
+    # Chromium trusts loopback addresses, not a name that leads to one.
+    lan = ctx["browser"].browser_type.launch(headless=True, args=[
+        "--disable-audio-output", "--host-resolver-rules=MAP nas.test 127.0.0.1",
+    ])
+    nas = {**ctx, "browser": lan, "base": f"http://nas.test:{urlsplit(api.base).port}"}
+    try:
+        browser, page, _ = sign_in(nas, "plain-http")
+        assert page.evaluate("[isSecureContext, crypto.subtle, crypto.randomUUID, navigator.serviceWorker].every(value => !value)")
+        deliveries, direct, streams = open_each(ctx, page, "plain http page")
+        assert deliveries == ["worker_stream"] * 5 and streams and not direct, (deliveries, direct)
+
+        uploads = []
+        page.on("request", lambda request: uploads.append(request.post_data_json["target_library_id"])
+                if request.method == "POST" and urlsplit(request.url).path == UPLOADS else None)
+        extra = root / "Field Recording.mp4"
+        extra.write_bytes(files[0].read_bytes())
+        go(page, "settings", "import")
+        section = page.get_by_test_id("import-all-tab")
+        choice = page.get_by_test_id("import-library-select")
+        choice.select_option(library)
+        page.get_by_test_id("import-file-input").set_input_files(extra)
+        page.get_by_test_id(f"import-row-{extra.name}").get_by_label("Upload anyway").check(timeout=30_000)
+        section.get_by_role("alert").filter(has_text="HTTPS or the desktop app").wait_for()
+        start = page.get_by_test_id("start-import-upload-btn")
+        assert start.is_disabled() and not uploads
+        capture(page, section, "import-needs-https")
+        choice.select_option(local)
+        assert not section.get_by_role("alert").count()
+        start.click()
+        page.get_by_test_id(f"import-done-{extra.name}").wait_for(timeout=60_000)
+        assert uploads == [local] and (root / "Inbox" / extra.name).read_bytes() == extra.read_bytes()
+        browser.close()
+        print("[ok] Encrypted import explained what it needs and sent nothing. The folder import worked")
+
+        key = "prism_offline_device_id"
+        ids = []
+        for label, script in [("first", None), ("second", None), ("shared", f"""
+            if (!sessionStorage.seeded) {{ localStorage.setItem('{key}', 'this-device'); sessionStorage.seeded = 1; }}""")]:
+            browser, page, _ = sign_in(nas, label, new_device=True, init_script=script)
+            saved = []
+            page.on("request", lambda request: saved.append(request.post_data_json["device_id"])
+                    if request.method == "PUT" and request.url.endswith("/me/launch-state") else None)
+
+            def move():
+                # The app saves a change of place once it has restored where the account was last.
+                go(page, "listen")
+                go(page, "read")
+                page.wait_for_timeout(500)
+                return saved
+
+            wait_until(move, 90, "the launch state to be saved", interval_s=0)
+            ids.append(page.evaluate("key => localStorage.getItem(key)", key))
+            assert set(saved) == {ids[-1]}, (saved, ids)
+            page.reload()
+            page.get_by_test_id("desktop-sidebar").wait_for(timeout=30_000)
+            assert page.evaluate("key => localStorage.getItem(key)", key) == ids[-1]
+            browser.close()
+        assert len(set(ids)) == 3 and all(uuid.UUID(value).version == 4 for value in ids), ids
+        print("[ok] Three browsers got ids of their own, one of them in place of this-device")
+    finally:
+        lan.close()
 
 
 if __name__ == "__main__":
     run_media_test(fixture, prepare, exercise)
     run_remote(exercise, fixture=fixture, link_ttl=None)
     run_remote(outage, fixture=fixture, link_ttl=None)
+    run_remote(plain_http, fixture=fixture, link_ttl=None)

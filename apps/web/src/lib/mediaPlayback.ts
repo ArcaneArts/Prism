@@ -3,6 +3,7 @@ import { DirectS3TransportError, fetchAndDecryptDirectS3ToBlobUrl } from "@prism
 import { MAX_MEDIA_BLOB_BYTES, openBrowserMedia } from "./browserMedia";
 import { getDevicePlaybackPref } from "./devicePlaybackPrefs";
 import { readerFetch } from "./linkRenewal";
+import { canDecrypt } from "./localCrypto";
 import { progressOwner } from "./progressSync";
 import { prismClient } from "./store";
 
@@ -47,6 +48,8 @@ export function createMediaPlayback() {
     if (options.player !== "audio" && getDevicePlaybackPref("sdr")) {
       capabilities.requires_sdr = true;
     }
+    // mpv decrypts by itself.
+    if (options.player !== "mpv" && !canDecrypt()) capabilities.supports_s3_direct_decrypt = false;
     return openMediaPlayback({ ...request, capabilities }, options, negotiate);
   };
 }

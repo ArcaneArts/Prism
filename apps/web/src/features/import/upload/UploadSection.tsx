@@ -1,6 +1,7 @@
 import { useRef, useState, type ChangeEvent } from "react";
 import { AlertTriangle, FilePlus2, FolderUp, RefreshCw, Upload } from "lucide-react";
 import { ActionButton, Card, CardContent, EmptyState, Field, List, SectionHeader, Select } from "@prism/ui";
+import { canEncrypt } from "../../../lib/localCrypto";
 import { useLibraries, useUploadTargets } from "../../../lib/queries";
 import { IdentifyDialog } from "../identify/IdentifyDialog";
 import { inferIdentifyKind, queryFromFilename } from "../identify/kinds";
@@ -31,6 +32,7 @@ export function UploadSection() {
   const count = q.ready.length;
   const busy = q.uploading || q.collecting;
   const disabled = !target || busy;
+  const needsSecurePage = Boolean(target?.encrypt_s3) && !canEncrypt();
 
   function addFiles(event: ChangeEvent<HTMLInputElement>) {
     const input = event.currentTarget;
@@ -84,7 +86,7 @@ export function UploadSection() {
             <ActionButton
               icon={Upload}
               label={q.paused ? "Paused" : q.uploading ? "Uploading…" : `Upload ${count} file${count === 1 ? "" : "s"}`}
-              disabled={disabled || count === 0}
+              disabled={disabled || needsSecurePage || count === 0}
               onClick={() => target && void q.uploadAll(target)}
               data-testid="start-import-upload-btn"
             />
@@ -161,6 +163,11 @@ export function UploadSection() {
               </Select>
             </Field>
             {!target && <p role="alert" className="text-sm md:col-span-2">This destination is no longer available. Choose another.</p>}
+            {needsSecurePage && (
+              <p role="alert" className="text-sm md:col-span-2">
+                Your browser encrypts files for this source before it sends them. That needs HTTPS or the desktop app.
+              </p>
+            )}
           </CardContent>
         </Card>
       )}

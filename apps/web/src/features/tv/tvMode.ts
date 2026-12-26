@@ -1,3 +1,5 @@
+import { deviceId } from "../../lib/ids";
+
 declare global {
   interface Window {
     /** Set by the Android TV Leanback activity to select the 10-foot layout. */
@@ -52,16 +54,7 @@ export function formatUserCodeInput(raw: string): string {
 }
 
 export function tvDeviceId(): string {
-  try {
-    let id = localStorage.getItem(TV_DEVICE_KEY);
-    if (!id) {
-      id = `tv-${crypto.randomUUID()}`;
-      localStorage.setItem(TV_DEVICE_KEY, id);
-    }
-    return id;
-  } catch {
-    return "tv-web";
-  }
+  return deviceId(TV_DEVICE_KEY, "tv-");
 }
 
 export function tvPlatformName(): { platform: string; deviceName: string } {

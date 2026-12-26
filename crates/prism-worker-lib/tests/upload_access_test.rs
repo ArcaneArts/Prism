@@ -1260,15 +1260,18 @@ async fn shared_source_does_not_share_manual_metadata_or_return_sibling_ids() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_repeated_reservation_returns_the_first_session() {
     let importer = Importer::start().await;
-    importer.attach(true).await;
     let worker = &importer.worker;
-    let mut sources = vec![importer.source];
-    if let Ok(endpoint) = std::env::var("PRISM_TEST_MINIO_ENDPOINT") {
-        let source =
-            common::encrypted_minio_source(worker, &endpoint, "prism-reserve", "files").await;
-        sources.push(serde_json::from_value(source["id"].clone()).unwrap());
-    }
-    for source in sources {
+    let minio = std::env::var("PRISM_TEST_MINIO_ENDPOINT").ok();
+    for endpoint in std::iter::once(None).chain(minio.map(Some)) {
+        // Attaching one of the sources detaches the other.
+        let source: Uuid = if let Some(endpoint) = endpoint {
+            let source =
+                common::encrypted_minio_source(worker, &endpoint, "prism-reserve", "files").await;
+            serde_json::from_value(source["id"].clone()).unwrap()
+        } else {
+            importer.attach(true).await;
+            importer.source
+        };
         let upload = Uuid::new_v4();
         let reserve = |token: &str, size: usize| {
             worker

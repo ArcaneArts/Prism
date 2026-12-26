@@ -4,6 +4,7 @@ import {
   cfiSpineStep, decryptAllWebCrypto, fetchBytes, fetchCiphertext, parseEpubArchive, type ParsedEpubBook,
 } from "@prism/player";
 import { readerFetch } from "../../../../lib/linkRenewal";
+import { canDecrypt } from "../../../../lib/localCrypto";
 import { prismClient, useAuthStore } from "../../../../lib/store";
 import { useReadingSession } from "../../../../lib/useReadingSession";
 
@@ -56,7 +57,7 @@ export function useEpubBook(book: MediaItemSummaryDto) {
           start_position_ms: null,
           audio_stream_index: null,
           subtitle_stream_index: null,
-          capabilities: { video_codecs: [], audio_codecs: [], containers: ["epub"], supports_s3_direct_decrypt: true, max_bitrate_bps: null },
+          capabilities: { video_codecs: [], audio_codecs: [], containers: ["epub"], supports_s3_direct_decrypt: canDecrypt(), max_bitrate_bps: null },
         });
         if (signal.aborted) return;
         setDelivery(sess.delivery === "s3_direct" ? (sess.decryption ? "Direct Encrypted S3" : "Direct S3") : "Worker Stream");

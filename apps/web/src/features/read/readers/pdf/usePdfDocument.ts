@@ -5,6 +5,7 @@ import { prismClient, useAuthStore } from "../../../../lib/store";
 import { useReadingSession } from "../../../../lib/useReadingSession";
 import { openRangedPdf, pdfjsLib, type PdfLoad } from "./pdfjs";
 import { readerFetch } from "../../../../lib/linkRenewal";
+import { canDecrypt } from "../../../../lib/localCrypto";
 
 /**
  * Opens a PDF through the playback session (worker stream, direct S3, or encrypted direct S3 read
@@ -48,7 +49,7 @@ export function usePdfDocument(book: MediaItemSummaryDto, twoPageSpread: boolean
           start_position_ms: null,
           audio_stream_index: null,
           subtitle_stream_index: null,
-          capabilities: { video_codecs: [], audio_codecs: [], containers: ["pdf"], supports_s3_direct_decrypt: true, max_bitrate_bps: null },
+          capabilities: { video_codecs: [], audio_codecs: [], containers: ["pdf"], supports_s3_direct_decrypt: canDecrypt(), max_bitrate_bps: null },
         });
         if (signal.aborted) return;
 

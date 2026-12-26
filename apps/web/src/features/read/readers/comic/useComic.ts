@@ -11,6 +11,7 @@ import { prismClient, useAuthStore } from "../../../../lib/store";
 import { useReadingSession } from "../../../../lib/useReadingSession";
 import { saveProgress } from "../../../../lib/progressSync";
 import { readerFetch } from "../../../../lib/linkRenewal";
+import { canDecrypt } from "../../../../lib/localCrypto";
 
 export { comicViews, type ComicView } from "./comicViews";
 
@@ -58,7 +59,7 @@ export function useComic(book: MediaItemSummaryDto) {
             start_position_ms: null,
             audio_stream_index: null,
             subtitle_stream_index: null,
-            capabilities: { video_codecs: [], audio_codecs: [], containers: ["cbz"], supports_s3_direct_decrypt: true, max_bitrate_bps: null },
+            capabilities: { video_codecs: [], audio_codecs: [], containers: ["cbz"], supports_s3_direct_decrypt: canDecrypt(), max_bitrate_bps: null },
           });
           if (signal.aborted) return;
           let src: RangeSource;

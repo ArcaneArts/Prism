@@ -11,6 +11,7 @@ import {
 } from "@prism/player";
 import { errorText, toast } from "@prism/ui";
 import { BookMarked, Headphones, ListMusic, Podcast, Tv, type LucideIcon } from "lucide-react";
+import { deviceId } from "../../lib/ids";
 import { queryKeys } from "../../lib/queries";
 import { prismClient, useAuthStore } from "../../lib/store";
 
@@ -54,16 +55,7 @@ const DEVICE_KEY = "prism_offline_device_id";
 
 /** This install's offline device id: random, kept in local storage. */
 export function localDeviceId(): string {
-  try {
-    let id = localStorage.getItem(DEVICE_KEY);
-    if (!id) {
-      id = crypto.randomUUID();
-      localStorage.setItem(DEVICE_KEY, id);
-    }
-    return id;
-  } catch {
-    return "this-device";
-  }
+  return deviceId(DEVICE_KEY);
 }
 
 export function localDeviceDefaults(): Pick<LoginRequest, "device_name" | "platform"> {

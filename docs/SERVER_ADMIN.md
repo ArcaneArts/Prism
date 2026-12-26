@@ -16,6 +16,11 @@ For a second worker, choose its own data directory and a free address
 with `--bind` or `PRISM_BIND_ADDR`. A bind failure leaves both the data
 directory and provider settings untouched.
 
+Browsers offer encryption only over HTTPS or on the computer the worker runs on. At a plain
+address such as `http://nas:8420` the worker decrypts files from encrypted S3 sources and
+streams them, so reading and playing work but use the worker's bandwidth. Importing to an
+encrypted source needs HTTPS or the desktop app.
+
 On first start with managed PostgreSQL, Prism creates a private directory
 beside the future `pgdata` and renames it to `pgdata` after `initdb`
 succeeds. If initialization stops, restart the worker with the same data
