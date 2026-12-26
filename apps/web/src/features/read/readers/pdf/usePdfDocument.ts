@@ -4,6 +4,7 @@ import { EncryptedS3RangeReader, encryptedRangeSource, httpRangeSource } from "@
 import { prismClient, useAuthStore } from "../../../../lib/store";
 import { useReadingSession } from "../../../../lib/useReadingSession";
 import { openRangedPdf, pdfjsLib, type PdfLoad } from "./pdfjs";
+import { openSession } from "../../../../lib/downloads";
 import { readerFetch } from "../../../../lib/linkRenewal";
 import { canDecrypt } from "../../../../lib/localCrypto";
 
@@ -43,7 +44,7 @@ export function usePdfDocument(book: MediaItemSummaryDto, twoPageSpread: boolean
     let activeTask: PdfLoad | null = null;
     void (async () => {
       try {
-        const sess = await prismClient.createPlaybackSession({
+        const sess = await openSession({
           item_id: book.id,
           media_file_id: null,
           start_position_ms: null,

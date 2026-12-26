@@ -7,6 +7,8 @@ use prism_core::{PrismError, Result};
 use rand::RngCore;
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
+use crate::prismcrypt::PrismCryptFileKey;
+
 const WRAP_NONCE_LEN: usize = 12;
 
 /// Worker Master Key (KEK) used to encrypt sensitive material at rest in PostgreSQL:
@@ -63,6 +65,22 @@ impl KeyWrapper {
     }
 
     /// Encrypts plaintext using AES-256-GCM with random 12-byte nonce prepended.
+    /// The same key and salt each time for the same `context`, which has to change whenever the
+    /// content it seals does.
+    pub fn derive_file_key(&self, context: &[u8], chunk_size: u32) -> Result<PrismCryptFileKey> {
+        let derive = |purpose: &str| {
+            let mut hasher = blake3::Hasher::new_derive_key(purpose);
+            hasher.update(&self.key);
+            hasher.update(context);
+            *hasher.finalize().as_bytes()
+        };
+        PrismCryptFileKey::from_parts(
+            derive("prism 2026-12-26 sealed download key"),
+            derive("prism 2026-12-26 sealed download salt"),
+            chunk_size,
+        )
+    }
+
     pub fn wrap(&self, plaintext: &[u8]) -> Result<Vec<u8>> {
         let cipher = Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(&self.key));
         let mut nonce_bytes = [0u8; WRAP_NONCE_LEN];

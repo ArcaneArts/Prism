@@ -3,6 +3,7 @@ import type { MediaItemSummaryDto, PlaybackSessionResponse } from "@prism/api-cl
 import {
   cfiSpineStep, decryptAllWebCrypto, fetchBytes, fetchCiphertext, parseEpubArchive, type ParsedEpubBook,
 } from "@prism/player";
+import { openSession } from "../../../../lib/downloads";
 import { readerFetch } from "../../../../lib/linkRenewal";
 import { canDecrypt } from "../../../../lib/localCrypto";
 import { prismClient, useAuthStore } from "../../../../lib/store";
@@ -51,7 +52,7 @@ export function useEpubBook(book: MediaItemSummaryDto) {
     void (async () => {
       let bytes: Uint8Array | undefined;
       try {
-        const sess = await prismClient.createPlaybackSession({
+        const sess = await openSession({
           item_id: book.id,
           media_file_id: null,
           start_position_ms: null,

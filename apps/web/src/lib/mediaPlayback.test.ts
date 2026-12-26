@@ -3,8 +3,8 @@ import type { CreatePlaybackSessionRequest } from "@prism/api-client";
 import { createMediaPlayback } from "./mediaPlayback";
 import { prismClient } from "./store";
 
-vi.mock("./store", () => ({ prismClient: { createPlaybackSession: vi.fn(), stopTranscode: vi.fn() } }));
-vi.mock("./progressSync", () => ({ progressOwner: () => "owner" }));
+vi.mock("./store", () => ({ prismClient: { createPlaybackSession: vi.fn(), stopTranscode: vi.fn() }, useAuthStore: { getState: () => ({}) } }));
+vi.mock("./progressOwner", () => ({ progressOwner: () => "owner" }));
 vi.mock("./devicePlaybackPrefs", () => ({ getDevicePlaybackPref: () => false }));
 
 const request: CreatePlaybackSessionRequest = {

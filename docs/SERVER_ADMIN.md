@@ -710,9 +710,13 @@ libraries, subject to profile limits. The worker excludes libraries without Down
 before applying item counts. It ignores entries in new reports that the device cannot
 hold.
 
-Desktop and phone apps request each encrypted S3 original with
+Desktop and phone apps request each original with
 `POST /api/v1/offline/devices/{device_id}/download`, sending `item_id` and `media_file_id`.
-Rules and budgets decide what to sync. They do not grant access. Before returning the signed
+Files on encrypted S3 come straight from the bucket. The worker sends any other file itself, encrypted
+on the way with a key for that version of the file, through a private link that lasts 12 hours. The
+app decrypts and checks both the same way and continues an interrupted transfer. Files the worker sends
+can't be downloaded over the relay.
+Rules and budgets decide what to sync. They do not grant access. Before returning the
 URL and that file's key, the worker checks the session, registered device, active profile,
 Download permission, source attachment, rating and applicable bitrate limit again. A download
 does not create a stream in Now Playing or run a conversion. Use matching worker and app
@@ -727,6 +731,14 @@ or keep it: enabled rules resume automatically if access returns.
 
 Use **Sync now** on desktop or phone to save decrypted copies in the device's vault.
 The web browser can manage rules but has no local vault.
+
+Downloaded titles play without the worker. When it has been out of reach for a few seconds, the app
+shows **Downloads** instead of the current page. The same list is under **On this device** in Settings →
+Offline. Films, music, audiobooks, EPUB, PDF and CBZ open from there. CBR and CB7 comics need the worker,
+and so do subtitle files and formats the device can't decode. New places are kept on the device and sent
+when the worker is back. If a title is on the device, players use that copy when the worker is reachable
+too. A phone learns the details of titles it downloaded in the background the next time it opens with the
+worker in reach.
 
 Desktop downloads write verified chunks to a private temporary file in
 the cache. Leave room for the new copy alongside the old one during
@@ -754,7 +766,7 @@ removes the copies, for example after pausing the last rule.
 Phones can follow their plan with the app closed. Turn on Settings → Offline → "Sync with the
 app closed" on the phone. Android runs it with WorkManager about every 6 hours. iOS runs it as a
 background processing task when the system allows. It can be limited to Wi-Fi (the default) and
-to charging. Only encrypted S3 files are stored. Interrupted downloads resume on the next run.
+to charging. Interrupted downloads resume on the next run.
 Background runs use the phone's companion session ("CarPlay and offline sync" or "Android Auto
 and offline sync" in the session list). Revoking that session stops them until the app is opened
 again.

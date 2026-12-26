@@ -11,6 +11,7 @@ import {
 } from "@prism/player";
 import { errorText, toast } from "@prism/ui";
 import { BookMarked, Headphones, ListMusic, Podcast, Tv, type LucideIcon } from "lucide-react";
+import { rememberDownloads } from "../../lib/downloads";
 import { deviceId } from "../../lib/ids";
 import { queryKeys } from "../../lib/queries";
 import { prismClient, useAuthStore } from "../../lib/store";
@@ -91,6 +92,24 @@ export function localVault(deviceId: string): OfflineVaultAdapter | null {
 function vaultManifestKey(deviceId: string): string {
   const { workerId } = useAuthStore.getState();
   return `prism_offline_vault:${workerId ?? "worker"}:${deviceId}`;
+}
+
+/** The files on this device, for the profile that registered it. */
+async function heldFiles(deviceId: string): Promise<NativeVaultEntry[]> {
+  const native = nativeSync();
+  if (native) {
+    const status = await native.status();
+    return status.deviceId === deviceId ? status.held : [];
+  }
+  // Listing also drops entries whose file is gone.
+  await localVault(deviceId)?.list();
+  return webVaultManifest(deviceId);
+}
+
+/** Keeps the list of downloads in step with the files. A background sync may have changed them. */
+export async function refreshDownloads(): Promise<void> {
+  const id = localDeviceId();
+  await rememberDownloads(id, await heldFiles(id), prismClient.profileSignal);
 }
 
 /** What the web layer's vault recorded, handed to the native sync so nothing downloads twice. */
@@ -227,6 +246,8 @@ export function useSyncNow(deviceId: string | null, onFinished?: () => void) {
         onFinished?.();
         void qc.invalidateQueries({ queryKey: queryKeys.offlineDevices() });
         void qc.invalidateQueries({ queryKey: queryKeys.offlinePlan(deviceId) });
+        void refreshDownloads().catch(() => undefined)
+          .then(() => qc.invalidateQueries({ queryKey: queryKeys.downloads() }));
       }
     }
   };

@@ -27,6 +27,7 @@ pub mod relay_client;
 pub mod removal;
 pub mod routes;
 pub mod scanner;
+mod sealed;
 pub mod series;
 pub mod sidecar_subs;
 pub mod state;
@@ -622,6 +623,10 @@ pub fn build_router(state: WorkerState) -> Router {
         .route(
             "/api/v1/offline/devices/{device_id}/download",
             post(offline::download),
+        )
+        .route(
+            "/api/v1/offline/files/{link_id}/{token}",
+            get(sealed::download),
         )
         .route(
             "/api/v1/offline/devices/{device_id}/report",

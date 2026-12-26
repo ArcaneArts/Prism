@@ -101,7 +101,7 @@ fn receiver_capabilities(r: CastReceiver, max_bitrate_bps: Option<i64>) -> Clien
     }
 }
 
-fn request_origin(headers: &HeaderMap, state: &WorkerState) -> String {
+pub(crate) fn request_origin(headers: &HeaderMap, state: &WorkerState) -> String {
     let proto = headers
         .get("x-forwarded-proto")
         .and_then(|v| v.to_str().ok())

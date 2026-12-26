@@ -170,9 +170,8 @@ interface ManifestEntry {
 /**
  * A vault over a platform's decrypted offline cache (desktop app, iOS, Android), which stores
  * files by source object. A manifest maps the plan's media files to cache entries. Downloads go
- * through a separate download request for each file: an encrypted S3 file comes with its key and is
- * decrypted into the cache. Any other delivery fails with a real error for that file, since the
- * native caches only take encrypted S3 objects today.
+ * through a separate download request for each file. It arrives encrypted, from S3 or sealed by the
+ * worker, together with its key, and is decrypted into the cache.
  */
 export function platformVault(opts: {
   signal?: AbortSignal;
@@ -216,9 +215,7 @@ export function platformVault(opts: {
       opts.signal?.throwIfAborted();
       const session = await opts.openDownload({ item_id: file.item_id, media_file_id: file.media_file_id });
       opts.signal?.throwIfAborted();
-      if (session.delivery !== "s3_direct" || !session.decryption) {
-        throw new Error(`"${file.title}" isn't on encrypted S3, and this device's offline vault only stores encrypted S3 files`);
-      }
+      if (!session.decryption) throw new Error(`Update the worker to download "${file.title}".`);
       if (session.decryption.plaintext_size_bytes !== file.size_bytes) {
         throw new Error("The file size changed. Try Sync now again.");
       }

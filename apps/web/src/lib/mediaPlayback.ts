@@ -2,9 +2,10 @@ import type { CreatePlaybackSessionRequest, PlaybackSessionResponse, RenewedPlay
 import { DirectS3TransportError, fetchAndDecryptDirectS3ToBlobUrl } from "@prism/player";
 import { MAX_MEDIA_BLOB_BYTES, openBrowserMedia } from "./browserMedia";
 import { getDevicePlaybackPref } from "./devicePlaybackPrefs";
+import { openSession } from "./downloads";
 import { readerFetch } from "./linkRenewal";
 import { canDecrypt } from "./localCrypto";
-import { progressOwner } from "./progressSync";
+import { progressOwner } from "./progressOwner";
 import { prismClient } from "./store";
 
 type MediaPlayback = { session: PlaybackSessionResponse } & (
@@ -28,7 +29,7 @@ export function createMediaPlayback() {
     const negotiate = async (body: CreatePlaybackSessionRequest) => {
       const opening = released.then(() => {
         checkOwner(options);
-        return prismClient.createPlaybackSession(body);
+        return openSession(body);
       });
       released = opening.then(async (session) => {
         if (session.delivery !== "worker_hls") return;

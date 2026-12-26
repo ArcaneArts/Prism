@@ -5490,3 +5490,26 @@ closes such a connection instead of reusing it.
   starting its transaction, then writes through every idle connection. The old
   code lost a write after two steps. All of them survive now.
 - The long audiobook test on a busy host showed the error first.
+
+## Cycle 248: play downloads without the worker
+
+Every player and reader asked the worker for a session before it looked at the
+device, so a downloaded book did not open on a plane. Nothing listed what was
+downloaded either, and only files on encrypted S3 could be. The apps now keep
+the details of each title they hold. If the worker doesn't answer within four
+seconds, players and readers open the copy on the device, and a Downloads page
+replaces pages that can't load. Places reached offline are sent later.
+
+The worker seals ordinary files on their way out in the format the apps already
+decrypt, check and resume. The key belongs to that version of the file and is
+derived, not stored.
+
+- `sealed_download_test` downloads local and plain MinIO files whole, from any
+  byte and again later, and compares them with the originals. A replaced file
+  gets another key, and one of another size is refused.
+- The new `downloads` suite synced five files of an ordinary library to a
+  stand-in for the app's file store, stopped the worker and played a song, the
+  next one, an episode from 4 s and a book from the list. After a restart of the
+  app the episode went on at 20.5 s and the book at its chapter. The worker got
+  both places when it came back. Chromium and WebKit.
+- Not tried on a phone. CBR and CB7 comics still need the worker.

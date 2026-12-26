@@ -251,9 +251,7 @@ class OfflineSyncEngine(
             .put("media_file_id", file.mediaFileId)
         val res = call(current(owner), "POST", "/api/v1/offline/devices/${enc(deviceId)}/download", req)
         val dec = res.optJSONObject("decryption")
-        if (res.optString("delivery") != "s3_direct" || dec == null) {
-            throw IllegalStateException("\"${file.title}\" isn't on encrypted S3, and this device's offline vault only stores encrypted S3 files")
-        }
+            ?: throw IllegalStateException("Update the worker to download \"${file.title}\".")
         val params = DecryptionParams.fromMap(dec.keys().asSequence().associateWith { if (dec.isNull(it)) null else dec.get(it) })
         if (!partialDir.mkdirs() && !partialDir.isDirectory) throw IOException("Couldn't create the offline download folder")
         // Ciphertext waits in the partial file; the decrypted copy needs as much again.

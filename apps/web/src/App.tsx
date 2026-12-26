@@ -23,10 +23,13 @@ import { MODES, accentFor, applyAccent, resolveTarget, useMediaQuery, useNavigat
 import { prefetchMediaHomes, queryKeys, useRestrictions } from "./lib/queries";
 import { applyServerEvent, catchUp, dispatchReconnected, dispatchServerEvent } from "./lib/serverEvents";
 import { replayAnnotations } from "./lib/annotationSync";
-import { rememberProgressProfile, replayProgress } from "./lib/progressSync";
+import { connectionBack, connectionLost, useConnection } from "./lib/connection";
+import { forgetDownloads, keepPlaces } from "./lib/downloads";
+import { lastKnownProfile, rememberProgressProfile, replayProgress } from "./lib/progressSync";
 import { launchOwner, reopenAt, type LaunchState } from "./lib/launchState";
 import { useResumeOnLaunch } from "./lib/resumeOnLaunch";
-import { localDeviceDefaults, localDeviceId } from "./features/offline/offline";
+import { DownloadList, useDownloads } from "./features/offline/Downloads";
+import { localDeviceDefaults, localDeviceId, refreshDownloads } from "./features/offline/offline";
 import { prismClient, useAuthStore } from "./lib/store";
 import { lazyNamed } from "./lib/lazy";
 
@@ -72,7 +75,8 @@ export function App() {
   const [linkModal, setLinkModal] = useState<{ open: boolean; code: string }>(() => readInitialLinkParams());
   const restrictionsQuery = useRestrictions();
   // A sub-profile (kids / parental) only browses; Settings > Import and Admin belong to the main profile.
-  const onSubProfile = Boolean(restrictionsQuery.data?.profile_id);
+  // Without the worker, go by the profile this login was on.
+  const onSubProfile = Boolean(restrictionsQuery.data ? restrictionsQuery.data.profile_id : lastKnownProfile());
   const isAdmin = Boolean(user?.is_admin || user?.is_owner);
   const allowedModes: Mode[] = [
     "watch",
@@ -100,6 +104,7 @@ export function App() {
   // A new section blurs in from below (scrolled to its top); leaving a detail page for the section
   // it covers animates back; going nowhere new does nothing.
   const go = useCallback((m: Mode, s?: string) => {
+    setShowDownloads(false);
     const now = where.current;
     const moving = m !== now.mode || (s !== undefined && s !== now.section);
     const update = () => {
@@ -141,7 +146,9 @@ export function App() {
         dispatchServerEvent(evt);
       },
       {
+        onClose: connectionLost,
         onOpen: (reconnected) => {
+          connectionBack();
           if (!reconnected) return;
           catchUp(qc);
           dispatchReconnected();
@@ -152,6 +159,22 @@ export function App() {
     );
   }, [hasSession, activeProfileId, eventsScope, qc]);
 
+  // Titles on this device stay playable while the worker is away.
+  useEffect(() => keepPlaces(), []);
+  const downloads = useDownloads().data ?? [];
+  const workerAway = useConnection((state) => state.away);
+  const [showDownloads, setShowDownloads] = useState(false);
+  useEffect(() => setShowDownloads(workerAway), [workerAway]);
+  const offlineHome = showDownloads && downloads.length > 0;
+  const wasSignedIn = useRef(hasSession);
+  useEffect(() => {
+    if (wasSignedIn.current && !hasSession) {
+      connectionBack();
+      void forgetDownloads().catch(() => undefined);
+    }
+    wasSignedIn.current = hasSession;
+  }, [hasSession]);
+
   // Progress saved while offline goes out once the worker is reachable: on start (as soon as the
   // session's profile is known), when the browser comes back online, and on reconnect above.
   const profileKnown = restrictionsQuery.isSuccess;
@@ -160,6 +183,9 @@ export function App() {
     rememberProgressProfile(activeProfileId);
     void replayProgress(qc);
     void replayAnnotations();
+    void refreshDownloads()
+      .then(() => qc.invalidateQueries({ queryKey: queryKeys.downloads() }))
+      .catch(() => undefined);
   }, [hasSession, profileKnown, activeProfileId, eventsScope, qc]);
   // Resume on launch: mode, section, pages, the audio bar and the video or book in front come back
   // for this profile on this device (from the worker on a device with nothing saved).
@@ -401,7 +427,7 @@ export function App() {
           ) : wide ? (
             // The sidebar already says which mode; the header names the page, lined up with it.
             <h1 className="min-w-0 truncate text-xl font-semibold tracking-tight" data-testid="page-title">
-              {sectionLabel}
+              {offlineHome ? "Downloads" : sectionLabel}
             </h1>
           ) : (
             <ModeSwitcher modes={modes} current={current} onSelect={(m) => go(m)} />
@@ -441,20 +467,28 @@ export function App() {
         className="w-full flex-1"
         style={{ paddingBottom: `calc(var(--prism-bottom-bar, 0px) + ${audioActive ? MINI_BAR_HEIGHT : "0px"} + 1.5rem)` }}
       >
-        {detail && (
+        {offlineHome && (
+          <div className="mx-auto w-full max-w-7xl space-y-6 px-3 pt-4 md:px-6 md:pt-6" data-testid="offline-home">
+            <p className="text-sm text-muted-foreground" role="status">
+              Can't reach your worker. These titles play from this device. Prism reconnects by itself.
+            </p>
+            <DownloadList downloads={downloads} onPlayVideo={setActivePlayback} onOpenBook={setActiveBook} />
+          </div>
+        )}
+        {detail && !offlineHome && (
           // A detail page takes the whole content column; the section under it stays mounted (hidden)
           // so going back finds it as it was.
           <div key={detailStack.length}>
             <DetailPage route={detail} onPlayVideo={setActivePlayback} />
           </div>
         )}
-        <div className={cn("mx-auto w-full max-w-7xl px-3 pt-4 md:px-6 md:pt-6", detail && "hidden")}>
+        <div className={cn("mx-auto w-full max-w-7xl px-3 pt-4 md:px-6 md:pt-6", (detail || offlineHome) && "hidden")}>
         {mode === "watch" && (
           <WatchTab section={section} onPlayItem={setActivePlayback} onGoPending={goPending} />
         )}
         {mode === "listen" && <ListenTab section={section} onGoPending={goPending} />}
         {mode === "read" && <ReadTab section={section} onOpenBook={setActiveBook} onGoPending={goPending} />}
-        {mode === "settings" && <SettingsTab section={section} user={user} onPlayItem={setActivePlayback} />}
+        {mode === "settings" && <SettingsTab section={section} user={user} onPlayItem={setActivePlayback} onOpenBook={setActiveBook} />}
         {mode === "admin" && (
           <Suspense fallback={null}>
             <AdminTab section={section} />

@@ -1,6 +1,7 @@
 import type { QueryClient } from "@tanstack/react-query";
 import type { ProgressDto, UpdateProgressRequest } from "@prism/api-client";
 import { ProgressQueue, localProgressStorage, type FlushResult, type ProgressTarget } from "@prism/player";
+import { announceProgress, confirmedProgressTarget, progressOwner, progressTarget } from "./progressOwner";
 import { invalidateMediaHomes } from "./queries";
 import { applyProgress } from "./serverEvents";
 import { prismClient, useAuthStore } from "./store";
@@ -10,96 +11,22 @@ import { prismClient, useAuthStore } from "./store";
  * device's time; one that can't reach the worker (offline with downloaded media, the worker
  * restarting) is queued and sent again when the connection is back. The worker keeps only writes
  * newer than what it holds, so a late replay never rewinds another device.
- *
- * Queued writes are filed under the server, user and profile that made them. The profile is
- * remembered across launches, because an offline cold start can't ask the worker which profile
- * the session is on.
  */
-
-const PROFILE_KEY = "prism_progress_profile_v1";
-
-interface RememberedProfile {
-  serverUrl: string;
-  userId: string;
-  profileId: string | null;
-}
-
-function readRemembered(): RememberedProfile | null {
-  try {
-    return JSON.parse(localStorage.getItem(PROFILE_KEY) ?? "null") as RememberedProfile | null;
-  } catch {
-    return null;
-  }
-}
+export {
+  confirmedProgressTarget, lastKnownProfile, onProgressProfile, onProgressSaved, progressOwner, rememberProgressProfile,
+} from "./progressOwner";
 
 const queue = new ProgressQueue(localProgressStorage(), (itemId, req) => prismClient.updateProgress(itemId, req));
-let confirmed: (RememberedProfile & ProgressTarget) | null = null;
-const profileListeners = new Set<() => void>();
-
-export function onProgressProfile(listener: () => void) {
-  profileListeners.add(listener);
-  return () => { profileListeners.delete(listener); };
-}
-
-function targetFor({ serverUrl, userId, profileId }: RememberedProfile): ProgressTarget {
-  return {
-    owner: `${serverUrl}|${userId}|${profileId ?? "main"}`,
-    profileKey: profileId ?? userId,
-    signal: prismClient.profileSignal,
-  };
-}
-
-/** The session's profile, as last learned from the worker (`null` = the main profile). */
-export function rememberProgressProfile(profileId: string | null): void {
-  const { serverUrl, user } = useAuthStore.getState();
-  if (!user) return;
-  const profile = { serverUrl, userId: user.id, profileId };
-  confirmed = { ...profile, ...targetFor(profile) };
-  for (const listener of profileListeners) listener();
-  try {
-    localStorage.setItem(PROFILE_KEY, JSON.stringify(profile));
-  } catch {}
-}
-
-function progressTarget(): ProgressTarget | null {
-  const { serverUrl, user } = useAuthStore.getState();
-  if (!user) return null;
-  const target = confirmedProgressTarget();
-  if (target) return target;
-  const known = readRemembered();
-  const profileId = known && known.serverUrl === serverUrl && known.userId === user.id ? known.profileId : null;
-  return targetFor({ serverUrl, userId: user.id, profileId });
-}
-
-/** Replay private writes only after the worker has confirmed this login's profile. */
-export function confirmedProgressTarget(): ProgressTarget | null {
-  const { serverUrl, user } = useAuthStore.getState();
-  return confirmed && confirmed.signal === prismClient.profileSignal && !confirmed.signal.aborted
-    && confirmed.serverUrl === serverUrl && confirmed.userId === user?.id ? confirmed : null;
-}
-
-export function progressOwner(): string | null {
-  return progressTarget()?.owner ?? null;
-}
 
 function stillActive(target: ProgressTarget): boolean {
   return !target.signal.aborted && target.owner === progressOwner();
-}
-
-type SavedListener = (itemId: string, positionMs: number) => void;
-const savedListeners = new Set<SavedListener>();
-
-/** Hears every position the players save (resume on launch keeps the open video's). */
-export function onProgressSaved(listener: SavedListener): () => void {
-  savedListeners.add(listener);
-  return () => savedListeners.delete(listener);
 }
 
 /** Fire and forget: the players report every few seconds and never wait on it. */
 export function saveProgress(itemId: string, req: UpdateProgressRequest, qc?: QueryClient): void {
   const target = progressTarget();
   if (!target) return;
-  for (const listener of savedListeners) listener(itemId, req.position_ms);
+  announceProgress(itemId, req);
   void queue
     .write(target, itemId, req)
     .then((kept) => {

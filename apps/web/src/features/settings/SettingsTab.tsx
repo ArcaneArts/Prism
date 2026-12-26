@@ -3,7 +3,7 @@ import { AudioLines, Contrast, Film, History, Pencil, SkipForward, SunMoon, Tv, 
 import type { UserDto } from "@prism/api-client";
 import { Button, List, ListRow, Segmented, Switch, errorText, toast } from "@prism/ui";
 import { ActivitySection, PendingSection, UploadSection } from "../import";
-import { OfflineSection } from "../offline";
+import { OfflineSection, type OpenDownload } from "../offline";
 import { ManageProfilesDialog, ProfileAvatar, profileKind } from "../profiles";
 import { LinkDeviceDialog } from "../tv";
 import { AppearanceDialog } from "../../components/AppearanceDialog";
@@ -319,13 +319,15 @@ export function SettingsTab({
   section,
   user,
   onPlayItem,
+  onOpenBook,
 }: {
   section: string;
   user: UserDto;
-  onPlayItem: (item: { id: string; title: string }) => void;
+  onPlayItem: (item: { id: string; title: string; startPositionMs?: number }) => void;
+  onOpenBook: OpenDownload["onOpenBook"];
 }) {
   if (section === "offline") {
-    return <OfflineSection />;
+    return <OfflineSection onPlayVideo={onPlayItem} onOpenBook={onOpenBook} />;
   }
   if (section === "import") {
     return (

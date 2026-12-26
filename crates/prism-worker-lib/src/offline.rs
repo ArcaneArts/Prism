@@ -9,7 +9,7 @@
 use std::collections::HashSet;
 
 use axum::extract::{Path, Query, State};
-use axum::http::{header, StatusCode};
+use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::IntoResponse;
 use axum::Json;
 use chrono::Utc;
@@ -28,12 +28,14 @@ use serde::Deserialize;
 use uuid::Uuid;
 
 use crate::auth::AuthUser;
+use crate::cast::request_origin;
 use crate::error::AppResult;
 use crate::routes::catalog::parse_item_kind;
 use crate::routes::playback::{
     check_delivery, check_original_bitrate, is_playable_role, sign_s3_link,
 };
 use crate::routes::playlists::{smart_item_ids, Viewer};
+use crate::sealed::SealedFile;
 use crate::state::{ResolvedDriver, WorkerState};
 
 /// The original wire value for per-file key delivery at download time.
@@ -384,6 +386,7 @@ pub async fn download(
     State(state): State<WorkerState>,
     auth: AuthUser,
     Path(device_id): Path<String>,
+    headers: HeaderMap,
     Json(request): Json<OfflineDownloadRequest>,
 ) -> AppResult<impl IntoResponse> {
     let pool = state.db.pool();
@@ -403,19 +406,57 @@ pub async fn download(
         .await?
         .filter(|file| file.item_id == item.id && is_playable_role(&file.role))
         .ok_or_else(|| PrismError::NotFound("offline file unavailable".into()))?;
-    if !file.is_encrypted_s3 {
-        return Err(PrismError::BadRequest(format!(
-            "\"{}\" isn't on encrypted S3. Offline sync only stores encrypted S3 files.",
-            item.title
-        ))
-        .into());
-    }
     let limit = viewer
         .restrictions
         .max_bitrate_bps
         .map(BitrateLimit::new)
         .transpose()?;
     check_original_bitrate(&file, limit)?;
+    let purpose = PlaybackPurpose::Offline {
+        device_id: &device_id,
+    };
+    if !file.is_encrypted_s3 {
+        // The relay carries one request at a time, so a film would block everything else.
+        if auth.via_relay {
+            return Err(PrismError::BadRequest(format!(
+                "Connect to your worker's network to download \"{}\".",
+                item.title
+            ))
+            .into());
+        }
+        let sealed = SealedFile::open(&state, &file).await?;
+        let (link, token) = (Uuid::now_v7(), prism_crypto::generate_opaque_token());
+        let lifetime = chrono::Duration::hours(crate::dashboard::FORGET_AFTER_HOURS);
+        let grant = lock_playback(
+            pool,
+            auth.session_id,
+            viewer.scope,
+            item.library_id,
+            &file,
+            purpose,
+        )
+        .await?;
+        let mut grant = check_delivery(grant, &file, None)?;
+        grant
+            .save_file_link(
+                link,
+                item.library_id,
+                &prism_crypto::hash_token(&token),
+                lifetime,
+            )
+            .await?;
+        grant.commit().await?;
+        let origin = request_origin(&headers, &state);
+        return Ok((
+            [(header::CACHE_CONTROL, "no-store")],
+            Json(OfflineDownloadDto {
+                delivery: DeliveryMode::WorkerStream,
+                stream_url: format!("{origin}/api/v1/offline/files/{link}/{token}"),
+                expires_at: Utc::now() + lifetime,
+                decryption: sealed.decryption(file.source_object_id),
+            }),
+        ));
+    }
     let source = storage::get_source(pool, file.source_id)
         .await?
         .ok_or_else(|| PrismError::NotFound("source not found".into()))?;
@@ -429,9 +470,7 @@ pub async fn download(
         viewer.scope,
         item.library_id,
         &file,
-        PlaybackPurpose::Offline {
-            device_id: &device_id,
-        },
+        purpose,
     )
     .await?;
     let _grant = check_delivery(grant, &file, None)?;

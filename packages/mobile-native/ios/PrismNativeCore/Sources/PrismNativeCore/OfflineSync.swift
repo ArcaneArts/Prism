@@ -310,10 +310,10 @@ public final class OfflineSyncEngine: @unchecked Sendable {
         guard let res = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             throw TransientSyncError(message: "Prism returned an invalid offline response")
         }
-        guard res["delivery"] as? String == "s3_direct", let dec = res["decryption"] as? [String: Any],
+        guard let dec = res["decryption"] as? [String: Any],
               let stream = (res["stream_url"] as? String).flatMap(URL.init(string:))
         else {
-            throw PrismCryptError.io("\"\(file.title)\" isn't on encrypted S3, and this device's offline vault only stores encrypted S3 files")
+            throw PrismCryptError.io("Update the worker to download \"\(file.title)\".")
         }
         let params = try PrismDecryptionParams(json: dec)
         let partial = partialDir.appendingPathComponent(params.vaultFileName + ".enc.part")

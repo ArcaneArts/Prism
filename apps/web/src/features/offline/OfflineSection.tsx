@@ -38,6 +38,7 @@ import { ago, count } from "../account/format";
 import { formatBytes } from "../../lib/format";
 import { queryKeys, useOfflineDevices, useOfflinePlan, useProfiles } from "../../lib/queries";
 import { prismClient } from "../../lib/store";
+import { DownloadList, useDownloads, type OpenDownload } from "./Downloads";
 import { DeviceDialog, RemoveDeviceDialog, RuleDialog } from "./OfflineDialogs";
 import { describeRule, localDeviceDefaults, localDeviceId, ruleIcon, useBackgroundSync, useSyncNow } from "./offline";
 
@@ -98,8 +99,9 @@ function backgroundDetail(b: ReturnType<typeof useBackgroundSync>): string {
 }
 
 /** Per-device offline rules, synced space, and the server's evaluated download plan. */
-export function OfflineSection() {
+export function OfflineSection(open: OpenDownload) {
   const qc = useQueryClient();
+  const downloads = useDownloads().data ?? [];
   const thisId = useMemo(() => localDeviceId(), []);
   const devicesQuery = useOfflineDevices();
   const devices = devicesQuery.data?.devices ?? [];
@@ -168,9 +170,13 @@ export function OfflineSection() {
 
   if (!devicesQuery.data) {
     return (
-      <div className="space-y-4" data-testid="settings-offline">
-        <Skeleton className="h-28" />
-        <Skeleton className="h-16" />
+      <div className="space-y-8" data-testid="settings-offline">
+        {devicesQuery.isError ? <DownloadList title="On this device" downloads={downloads} {...open} /> : (
+          <div className="space-y-4">
+            <Skeleton className="h-28" />
+            <Skeleton className="h-16" />
+          </div>
+        )}
       </div>
     );
   }
@@ -292,6 +298,8 @@ export function OfflineSection() {
           </p>
         )}
       </Card>
+
+      {isThis && downloads.length > 0 && <DownloadList title="On this device" downloads={downloads} {...open} />}
 
       {isThis && background.available && (
         <List title="Background sync" data-testid="offline-background">

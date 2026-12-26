@@ -24,6 +24,8 @@ import type {
   MovieBrowseParams,
   WatchItemKind,
 } from "@prism/api-client";
+import { itemDetail } from "./downloads";
+import { progressOwner } from "./progressOwner";
 import { prismClient, useAuthStore } from "./store";
 
 /**
@@ -81,6 +83,7 @@ export const queryKeys = {
   seriesProgress: () => ["series-progress"] as const,
   offlineDevices: () => ["offline-devices"] as const,
   offlinePlan: (deviceId: string | null) => ["offline-plan", deviceId] as const,
+  downloads: () => ["downloads", progressOwner()] as const,
 
   playbackPreferences: () => ["playback-preferences"] as const,
   identifySuggestions: (sourceObjectId: string | undefined) =>
@@ -423,7 +426,7 @@ export function useItemDetail(id: string | null | undefined) {
   return useQuery({
     queryKey: queryKeys.itemDetail(id),
     enabled: !!id,
-    queryFn: () => prismClient.getItemDetail(id!),
+    queryFn: () => itemDetail(id!),
   });
 }
 

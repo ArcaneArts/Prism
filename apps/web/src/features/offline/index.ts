@@ -1,2 +1,3 @@
+export { DownloadList, useDownloads, type OpenDownload } from "./Downloads";
 export { OfflineSection } from "./OfflineSection";
-export { describeRule, localDeviceDefaults, localDeviceId, localVault, useBackgroundSync, useSyncNow } from "./offline";
+export { describeRule, localDeviceDefaults, localDeviceId, localVault, refreshDownloads, useBackgroundSync, useSyncNow } from "./offline";

@@ -244,7 +244,7 @@ describe("platformVault", () => {
     expect(manifest).toBe("next account");
   });
 
-  function setup(delivery = "s3_direct", copySizes?: (ids: string[]) => Promise<Record<string, number | null>>) {
+  function setup(delivery = "s3_direct", copySizes?: (ids: string[]) => Promise<Record<string, number | null>>, keys = true) {
     const map = new Map<string, string>();
     const store = { getItem: (k: string) => map.get(k) ?? null, setItem: (k: string, v: string) => void map.set(k, v) };
     const downloads: string[] = [];
@@ -256,7 +256,7 @@ describe("platformVault", () => {
       openDownload: async (request) => ({
         delivery,
         stream_url: `https://s3.example/${request.media_file_id}`,
-        decryption: delivery === "s3_direct" ? decryption(`obj-${request.media_file_id}`) : null,
+        decryption: keys ? decryption(`obj-${request.media_file_id}`) : null,
       }),
       downloadDecrypted: async (url, d) => {
         downloads.push(`${url}|${d.source_object_id}`);
@@ -306,10 +306,12 @@ describe("platformVault", () => {
     expect(removed).toEqual(["shared"]);
   });
 
-  it("fails a file that isn't on encrypted S3 with the reason", async () => {
-    const { vault } = setup("worker_stream");
-    const result = await reconcile([file("a", 7, false)], vault);
-    expect(result.failed[0]?.error).toMatch(/isn't on encrypted S3/);
-    expect(await vault.list()).toEqual([]);
+  it("takes any file that comes sealed with its key, and says so when an older worker sends none", async () => {
+    const sealed = setup("worker_stream");
+    expect((await reconcile([file("a", 7, false)], sealed.vault)).held).toEqual([{ mediaFileId: "a", bytes: 7 }]);
+    const plain = setup("worker_stream", undefined, false);
+    const result = await reconcile([file("a", 7, false)], plain.vault);
+    expect(result.failed[0]?.error).toMatch(/Update the worker/);
+    expect(await plain.vault.list()).toEqual([]);
   });
 });

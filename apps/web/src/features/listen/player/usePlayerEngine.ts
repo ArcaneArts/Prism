@@ -14,6 +14,7 @@ import type { AudioQueueItem } from "@prism/player";
 import { useLatest } from "@prism/ui";
 import { useAudioStore } from "../../../lib/audioStore";
 import { installMediaSessionHandlers, publishMediaSession } from "../../../lib/mediaSession";
+import { extra, itemDetail } from "../../../lib/downloads";
 import { audioRemoteCommandTarget, listenForMobileCommands } from "../../../lib/mobileBridge";
 import { useAirPlay, useCasting, type AfterCast } from "../../cast";
 import { AudioNormalizer } from "../../../lib/normalizer";
@@ -259,9 +260,9 @@ export function usePlayerEngine({ videoActive }: { videoActive: boolean }) {
       try {
         if (!detail) {
           const [item, itemLoudness, itemPrefs] = await Promise.all([
-            prismClient.getItemDetail(currentItem.id),
-            prismClient.getItemLoudness(currentItem.id).catch(() => null),
-            isSpokenWord ? prismClient.getItemPrefs(currentItem.id).catch(() => null) : Promise.resolve(null),
+            itemDetail(currentItem.id),
+            extra(currentItem.id, prismClient.getItemLoudness(currentItem.id)),
+            isSpokenWord ? extra(currentItem.id, prismClient.getItemPrefs(currentItem.id)) : null,
           ]);
           if (signal.aborted) return;
           detail = item;

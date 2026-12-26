@@ -10,6 +10,7 @@ import {
 import { prismClient, useAuthStore } from "../../../../lib/store";
 import { useReadingSession } from "../../../../lib/useReadingSession";
 import { saveProgress } from "../../../../lib/progressSync";
+import { comicManifest, openSession } from "../../../../lib/downloads";
 import { readerFetch } from "../../../../lib/linkRenewal";
 import { canDecrypt } from "../../../../lib/localCrypto";
 
@@ -50,10 +51,10 @@ export function useComic(book: MediaItemSummaryDto) {
     setFailed({});
     void (async () => {
       try {
-        const m = await prismClient.getComicManifest(book.id);
+        const m = await comicManifest(book.id);
         if (signal.aborted) return;
         if (m.delivery === "client_ranged") {
-          const sess = await prismClient.createPlaybackSession({
+          const sess = await openSession({
             item_id: book.id,
             media_file_id: m.media_file_id,
             start_position_ms: null,
