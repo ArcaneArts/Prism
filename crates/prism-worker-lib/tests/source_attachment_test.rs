@@ -4,7 +4,7 @@ use std::process::Command;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
-use common::Harness;
+use common::{probe_counts, wait_for_probes, Harness};
 use prism_core::{DeliveryMode, RelPath};
 use prism_db::repos::storage;
 use prism_protocol::{
@@ -182,26 +182,6 @@ fn write_clip(path: &std::path::Path, size: &str, seconds: u32, options: &[&str]
     let original = std::fs::read(&source).unwrap();
     std::fs::rename(source, path).unwrap();
     original
-}
-
-async fn probe_counts(worker: &Harness) -> (i64, i64) {
-    sqlx::query_as(
-        "SELECT count(*) FILTER (WHERE state = 'succeeded'), count(*) FILTER (WHERE state <> 'succeeded')
-         FROM jobs WHERE job_type = 'probe_object'",
-    )
-    .fetch_one(worker.worker.state.db.pool())
-    .await
-    .unwrap()
-}
-
-async fn wait_for_probes(worker: &Harness, expected: i64) {
-    timeout(Duration::from_secs(30), async {
-        while probe_counts(worker).await != (expected, 0) {
-            sleep(Duration::from_millis(50)).await;
-        }
-    })
-    .await
-    .expect("probes did not settle");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

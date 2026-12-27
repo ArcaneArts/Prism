@@ -270,6 +270,28 @@ impl Harness {
     }
 }
 
+pub async fn probe_counts(worker: &Harness) -> (i64, i64) {
+    sqlx::query_as(
+        "SELECT count(*) FILTER (WHERE state = 'succeeded'), count(*) FILTER (WHERE state <> 'succeeded')
+         FROM jobs WHERE job_type = 'probe_object'",
+    )
+    .fetch_one(worker.worker.state.db.pool())
+    .await
+    .unwrap()
+}
+
+/// Filing makes items visible before their probes finish. Wait for the jobs themselves
+/// before checking Pending or simulating a failure that the next scan must retry.
+pub async fn wait_for_probes(worker: &Harness, expected: i64) {
+    tokio::time::timeout(Duration::from_secs(30), async {
+        while probe_counts(worker).await != (expected, 0) {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("probes did not settle");
+}
+
 /// Follow the queue behind this transaction. A second writer can be blocked by
 /// the first one rather than directly by the barrier. Ignore unrelated locks.
 pub async fn wait_for_blocked_writers(pool: &sqlx::PgPool, blocker: i32, count: i64) {

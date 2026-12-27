@@ -65,11 +65,10 @@ fn library_media(root: &std::path::Path) {
 
 async fn ingest(h: &Harness) {
     h.scan().await;
-    wait_until("tracks and book filed", || async {
-        let read: ReadHomeResponse = h.get("/api/v1/read/home").await;
-        (items(h, "track").await.len() == 2 && read.all_books.len() == 1).then_some(())
-    })
-    .await;
+    common::wait_for_probes(h, 3).await;
+    let read: ReadHomeResponse = h.get("/api/v1/read/home").await;
+    assert_eq!(items(h, "track").await.len(), 2);
+    assert_eq!(read.all_books.len(), 1);
 }
 
 async fn rescan(harness: &Harness) -> JobDto {

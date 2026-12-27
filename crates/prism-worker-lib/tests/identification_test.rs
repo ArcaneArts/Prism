@@ -179,22 +179,15 @@ async fn untagged_music_and_id_named_pdfs_get_real_titles() {
     let h = Harness::start(media.path(), None).await;
     h.scan().await;
 
-    // Wait until both books and both tracks are filed.
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
-    let (books, tracks) = loop {
-        let read: ReadHomeResponse = h.get("/api/v1/read/home").await;
-        let items: Vec<MediaItemSummaryDto> = h
-            .get(&format!(
-                "/api/v1/libraries/{}/items?kind=track",
-                h.library.id
-            ))
-            .await;
-        if read.all_books.len() >= 2 && items.len() >= 2 {
-            break (read.all_books, items);
-        }
-        assert!(tokio::time::Instant::now() < deadline, "ingest timed out");
-        tokio::time::sleep(Duration::from_millis(250)).await;
-    };
+    common::wait_for_probes(&h, 4).await;
+    let read: ReadHomeResponse = h.get("/api/v1/read/home").await;
+    let books = read.all_books;
+    let tracks: Vec<MediaItemSummaryDto> = h
+        .get(&format!(
+            "/api/v1/libraries/{}/items?kind=track",
+            h.library.id
+        ))
+        .await;
 
     // The PDF's heading beats a same-size brand mark; the export id is never a title.
     let mut titles: Vec<&str> = books.iter().map(|b| b.title.as_str()).collect();

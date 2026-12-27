@@ -5766,3 +5766,20 @@ samples and the selected tone within 3 Hz. Both FFmpeg versions measured
 WebKit played adaptive video at 880 Hz and audio alone at 440 Hz. The
 VideoToolbox suites on disk and MinIO, native failure recovery and the
 cleanup audit passed.
+
+## Cycle 265: wait for the initial file probes
+
+Linux CI caught two tests reading a scan too early. Tracks appear in the
+catalog before the worker finishes identifying them. The identification
+test could still see a track in Pending. The rescan test could mark a file
+as failed while its probe was still running, so the next scan correctly
+declined to queue a duplicate.
+
+Both tests now share the probe completion check from the source attachment
+suite. They still check the actual catalog, Pending and rescan results.
+In disposable PostgreSQL databases, delaying the Ready update by 1.8 seconds
+and the job completion update by 2.5 seconds reproduced both failures.
+With the same delays both tests passed. The rescan case took 7.19 seconds
+after previously reaching its 60-second timeout. All three identification
+and six removal tests passed without injected delays. No matching rules
+changed.
