@@ -131,7 +131,9 @@ public final class LoopbackDecryptServer: @unchecked Sendable {
     private let session: URLSession
     private let windowChunks: UInt64
     private let vaultLookup: @Sendable (PrismDecryptionParams) -> URL?
-    public private(set) var port: UInt16 = 0
+    private var waiting: [CheckedContinuation<UInt16, Error>] = []
+    private var boundPort: UInt16 = 0
+    public var port: UInt16 { lock.sync { boundPort } }
 
     public init(
         session: URLSession = .shared,
@@ -143,10 +145,26 @@ public final class LoopbackDecryptServer: @unchecked Sendable {
         self.vaultLookup = vaultLookup
     }
 
+    deinit { stop() }
+
     /// Starts listening (idempotent) and returns the bound loopback port.
     @discardableResult
     public func start() async throws -> UInt16 {
-        if let existing = lock.sync({ self.listener }), existing.state == .ready { return port }
+        try await withCheckedThrowingContinuation { reply in
+            lock.sync {
+                if boundPort != 0 { return reply.resume(returning: boundPort) }
+                do {
+                    if listener == nil { try listen() }
+                    waiting.append(reply)
+                } catch {
+                    reply.resume(throwing: error)
+                }
+            }
+        }
+    }
+
+    // Called with the lock held. Playback and upload requests can arrive together.
+    private func listen() throws {
         let params = NWParameters.tcp
         params.requiredLocalEndpoint = NWEndpoint.hostPort(host: .ipv4(.loopback), port: .any)
         params.allowLocalEndpointReuse = true
@@ -159,37 +177,44 @@ public final class LoopbackDecryptServer: @unchecked Sendable {
             connection.start(queue: self.queue)
             Task { await self.handle(connection) }
         }
-        let bound: UInt16 = try await withCheckedThrowingContinuation { cont in
-            let once = OnceFlag()
-            listener.stateUpdateHandler = { state in
+        listener.stateUpdateHandler = { [weak self, weak listener] state in
+            guard let self, let listener else { return }
+            self.lock.sync {
+                // A stop followed by a restart can leave callbacks from the old port.
+                guard self.listener === listener else { return }
                 switch state {
                 case .ready:
-                    if once.claim() { cont.resume(returning: listener.port?.rawValue ?? 0) }
+                    guard let port = listener.port?.rawValue, port != 0 else {
+                        return self.close(PrismCryptError.io("loopback listener has no port"))
+                    }
+                    self.boundPort = port
+                    for reply in self.waiting { reply.resume(returning: port) }
+                    self.waiting.removeAll()
                 case .failed(let error):
-                    if once.claim() { cont.resume(throwing: error) }
+                    self.close(error)
                 case .cancelled:
-                    if once.claim() { cont.resume(throwing: PrismCryptError.io("loopback listener cancelled")) }
+                    self.close(PrismCryptError.io("loopback listener cancelled"))
                 default:
                     break
                 }
             }
-            listener.start(queue: queue)
         }
-        lock.sync {
-            self.listener = listener
-            self.port = bound
-        }
-        return bound
+        self.listener = listener
+        listener.start(queue: queue)
     }
 
     public func stop() {
-        lock.sync {
-            listener?.cancel()
-            listener = nil
-            registrations.removeAll()
-            receivers.removeAll()
-            port = 0
-        }
+        lock.sync { close(PrismCryptError.io("loopback listener cancelled")) }
+    }
+
+    private func close(_ error: Error) {
+        listener?.cancel()
+        listener = nil
+        registrations.removeAll()
+        receivers.removeAll()
+        boundPort = 0
+        for reply in waiting { reply.resume(throwing: error) }
+        waiting.removeAll()
     }
 
     /// Registers an encrypted S3 object and returns `http://127.0.0.1:<port>/stream/<token>`.
@@ -224,7 +249,7 @@ public final class LoopbackDecryptServer: @unchecked Sendable {
 
     public func unregister(_ url: URL) {
         lock.sync {
-            if url.host == "127.0.0.1", url.port == Int(port) {
+            if url.host == "127.0.0.1", url.port == Int(boundPort) {
                 registrations[url.lastPathComponent] = nil
                 receivers[url.lastPathComponent] = nil
             }
@@ -240,14 +265,13 @@ public final class LoopbackDecryptServer: @unchecked Sendable {
         var rng = SystemRandomNumberGenerator()
         for i in raw.indices { raw[i] = UInt8.random(in: 0...255, using: &rng) }
         let token = raw.map { String(format: "%02x", $0) }.joined()
-        let port = lock.sync { () -> UInt16 in
+        return try lock.sync {
+            guard boundPort != 0, let url = URL(string: "http://127.0.0.1:\(boundPort)/\(kind)/\(token)") else {
+                throw PrismCryptError.io("loopback server is not running")
+            }
             register(token)
-            return self.port
+            return url
         }
-        guard port != 0, let url = URL(string: "http://127.0.0.1:\(port)/\(kind)/\(token)") else {
-            throw PrismCryptError.io("loopback server is not running")
-        }
-        return url
     }
 
     // MARK: - HTTP handling
@@ -442,19 +466,6 @@ public final class LoopbackDecryptServer: @unchecked Sendable {
             connection, status: status, reason: reason,
             headers: ["Content-Type": "text/plain; charset=utf-8", "Content-Length": String(bytes.count)])
         try await send(connection, bytes)
-    }
-}
-
-/// Thread-safe one-shot flag for resuming a continuation exactly once.
-final class OnceFlag: @unchecked Sendable {
-    private let lock = NSLock()
-    private var done = false
-    func claim() -> Bool {
-        lock.sync {
-            if done { return false }
-            done = true
-            return true
-        }
     }
 }
 

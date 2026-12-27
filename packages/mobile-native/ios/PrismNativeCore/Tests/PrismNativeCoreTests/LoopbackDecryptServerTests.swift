@@ -115,6 +115,45 @@ final class LoopbackDecryptServerTests: XCTestCase {
         return (http.statusCode, headers, [UInt8](data))
     }
 
+    func testSimultaneousStartsShareOnePortAndRetireOldURLs() async throws {
+        let server = LoopbackDecryptServer()
+        defer { server.stop() }
+        let ports = try await withThrowingTaskGroup(of: UInt16.self) { group in
+            for _ in 0..<16 { group.addTask { try await server.start() } }
+            var ports = Set<UInt16>()
+            for try await port in group { ports.insert(port) }
+            return ports
+        }
+        XCTAssertEqual(ports, [server.port])
+        let vector = try XCTUnwrap(loadVectors().first { $0.name == "multi_chunk_partial_tail" })
+        s3.put("/film", vector.ciphertext)
+        let url = try server.register(presignedUrl: s3.url("/film"), params: vector.params, contentType: "video/mp4")
+        let first = try await get(url, range: "bytes=0-15")
+        XCTAssertEqual(first.2, Array(vector.plaintext.prefix(16)))
+        server.stop()
+        XCTAssertEqual(server.port, 0)
+        let next = try await server.start()
+        var old = try XCTUnwrap(URLComponents(url: url, resolvingAgainstBaseURL: false))
+        old.port = Int(next)
+        let retired = try await get(try XCTUnwrap(old.url))
+        XCTAssertEqual(retired.0, 404)
+    }
+
+    func testFailedRegistrationReleasesTheReader() throws {
+        final class Reader: PlaintextRangeReader {
+            func read(start: UInt64, endExclusive: UInt64) async throws -> [UInt8] { [42] }
+        }
+        let server = LoopbackDecryptServer()
+        defer { server.stop() }
+        weak var retained: Reader?
+        do {
+            let reader = Reader()
+            retained = reader
+            XCTAssertThrowsError(try server.register(reader: reader, size: 1, contentType: "audio/mpeg"))
+        }
+        XCTAssertNil(retained)
+    }
+
     func testRawAudioRetriesOnlyTheDeniedWindowAndChecksTheOriginalFileAndOwner() async throws {
         let track = Array(UInt8(0)...31)
         s3.put("/old", track)
