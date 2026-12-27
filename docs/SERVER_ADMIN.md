@@ -596,11 +596,15 @@ Read takes `.cbz`, `.cbr` and `.cb7` files as books, from a folder or through Im
 - **Reading CBZ:** the browser reads the zip's directory and then each page with ranged reads,
   from the worker stream or straight from S3. On encrypted S3 it decrypts in the browser, so
   the worker sends 0 media bytes.
-- **Reading CBR and CB7 (exception to 0 worker bytes):** RAR and 7z archives are often solid and
+- **Reading CBR and CB7 online (exception to 0 worker bytes):** RAR and 7z archives are often solid and
   have no index to read pages from, so the worker extracts them. The first page request extracts
   every page in one pass into `data_dir/tmp/comics/`; an encrypted S3 file is decrypted on the
   worker for this, and plaintext never goes back to S3. Extractions untouched for six hours are
   deleted. To keep encrypted comics off the worker, store them as CBZ.
+- **Reading offline.** For CBR and CB7, the worker packs the scanned pages into an
+  uncompressed ZIP and leaves the source archive intact. The device budget counts
+  the ZIP size. Prism uses the scanned page sizes or measures the finished ZIP
+  when needed. CBZ downloads use the original file.
 - **Scanning encrypted S3 books:** after an upload to encrypted S3, the worker decrypts a temp
   copy of the book (any format) to read its metadata, then deletes it.
 - **RAR license:** RAR support uses the [`unrar`](https://crates.io/crates/unrar) crate, which
@@ -723,12 +727,18 @@ libraries, subject to profile limits. The worker excludes libraries without Down
 before applying item counts. It ignores entries in new reports that the device cannot
 hold.
 
-Desktop and phone apps request each original with
+Desktop and phone apps request each download with
 `POST /api/v1/offline/devices/{device_id}/download`, sending `item_id` and `media_file_id`.
-Files on encrypted S3 come straight from the bucket. The worker sends any other file itself, encrypted
-on the way with a key for that version of the file, through a private link that lasts 12 hours. The
-app decrypts and checks both the same way and continues an interrupted transfer. Files the worker sends
-can't be downloaded over the relay.
+Encrypted S3 originals come straight from the bucket. For CBR and CB7 on any
+storage, the worker sends the ZIP described in [Comics](#8-comics). It also
+sends files from local folders and unencrypted S3. These worker downloads need
+a direct connection to the worker and cannot go through the relay. The worker
+encrypts each version with its own key and issues a private link valid for 12 hours.
+
+The app decrypts and verifies downloads from either source. After an interruption,
+phones can resume from the encrypted bytes saved on the device. On desktop,
+choose **Sync now** to retry the interrupted file from the beginning.
+
 Rules and budgets decide what to sync. They do not grant access. Before returning the
 URL and that file's key, the worker checks the session, registered device, active profile,
 Download permission, source attachment, rating and applicable bitrate limit again. A download
@@ -747,8 +757,8 @@ The web browser can manage rules but has no local vault.
 
 Downloaded titles play without the worker. When it has been out of reach for a few seconds, the app
 shows **Downloads** instead of the current page. The same list is under **On this device** in Settings →
-Offline. Films, music, audiobooks, EPUB, PDF and CBZ open from there. CBR and CB7 comics need the worker,
-and so do subtitle files and formats the device can't decode. New places are kept on the device and sent
+Offline. Films, music, audiobooks, EPUB, PDF, CBZ, CBR and CB7 open from there.
+Subtitle files and formats the device can't decode still need the worker. New places are kept on the device and sent
 when the worker is back. If a title is on the device, players use that copy when the worker is reachable
 too. A phone learns the details of titles it downloaded in the background the next time it opens with the
 worker in reach.
