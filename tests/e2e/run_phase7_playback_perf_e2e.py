@@ -154,12 +154,27 @@ def new_viewer(ctx, name):
     return sign_in(ctx, name, username=f"viewer-{name}")
 
 
-def compare(ctx, item, mode, caps, reason):
+def compare(ctx, item, mode, caps, reason, *, late_end=False):
     api = ctx["api"]
     browser, page, _ = new_viewer(ctx, mode)
     root = ctx["worker_log"].parent / "worker" / "transcode"
     sessions, stopped = observe_jobs(page)
     requests = []
+    final_buffer = []
+
+    def finish_playlist(route):
+        # A final reload can arrive after the last Opus packet has extended
+        # MediaSource beyond the file duration. Preserve every real segment.
+        response = route.fetch()
+        body = response.body()
+        if b"#EXT-X-ENDLIST" in body:
+            end = page.get_by_test_id(VIDEO).evaluate(
+                "v => v.buffered.length ? v.buffered.end(v.buffered.length - 1) : 0")
+            if end < DURATION - 0.1:
+                body = body.replace(b"#EXT-X-ENDLIST", b"")
+            else:
+                final_buffer.append(end)
+        route.fulfill(response=response, body=body)
 
     def capabilities(route):
         body = route.request.post_data_json
@@ -171,6 +186,8 @@ def compare(ctx, item, mode, caps, reason):
         route.continue_(post_data=json.dumps(body))
 
     try:
+        if late_end:
+            page.route("**/transcode/**/main.m3u8*", finish_playlist)
         page.route("**/api/v1/playback/session", capabilities)
         page.get_by_test_id(f"media-card-{FILM}").first.click(position={"x": 20, "y": 20})
         page.get_by_test_id("detail-play-btn").wait_for()
@@ -232,6 +249,9 @@ def compare(ctx, item, mode, caps, reason):
                 probe = page.evaluate("probe")
                 duration, dropped = video.evaluate("v => [v.duration, v.getVideoPlaybackQuality().droppedVideoFrames]")
                 assert abs(duration - DURATION) < 0.2, duration
+                if late_end:
+                    assert final_buffer, "missing playlist reload after the last segment"
+                    print(f"[ok] Late ENDLIST after {final_buffer[-1]:.3f} s of video ended at {duration:.3f} s")
                 page.get_by_test_id("close-player-btn").click()
                 if mode != "direct":
                     wait_until(lambda: page.wait_for_timeout(20) or len(stopped) == len(sessions),
@@ -383,7 +403,7 @@ def exercise(ctx, item, *, paced=False):
         "max_concurrent_transcodes": 1, "hls_segment_duration_secs": 2,
     })
     if paced:
-        probe = compare(ctx, item, "full", *MODES["full"])
+        probe = compare(ctx, item, "full", *MODES["full"], late_end=True)
         assert probe["initialEnd"] < SEEK and probe["bufferWait"] > 0, probe
         print("[ok] The paced encoder filled the target after pause without a second session")
     else:

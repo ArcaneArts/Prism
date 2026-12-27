@@ -155,6 +155,13 @@ export async function attachWorkerHls({
   let reconnectedAt: number | null = null;
   hls.once(HlsPlayer.Events.FRAG_LOADING, () => { fragmentRequested = true; });
   hls.on(HlsPlayer.Events.LEVEL_UPDATED, (_, { details }) => {
+    // When encoding barely keeps up, the first slow download can exhaust
+    // a short segment before the player switches quality. Ask for six seconds
+    // in that case. Keep the usual one-segment start for four seconds or more.
+    // hls.js ignores the minimum once the playlist is complete.
+    if (!fragmentRequested && targetMs === 0 && hls.levels.length > 1 && details.live && details.targetduration < 4) {
+      hls.config.initialLiveManifestSize = Math.min(3, Math.ceil(6 / details.targetduration));
+    }
     // Before the first media timestamps arrive, hls.js can add the previous
     // playlist's start on top of timelineOffset on reload. Our EVENT playlists
     // always retain segment zero. Anchor it once on the original file clock.
@@ -200,7 +207,20 @@ export async function attachWorkerHls({
     if (seekMs < startMs - 1 || seekMs >= generatedEndMs) reopen(seekMs);
   }, { signal });
   signal.addEventListener("abort", () => hls.destroy(), { once: true });
+  // The file duration makes the whole timeline seekable while FFmpeg is
+  // working. The last encoded audio packet can extend it by a few ms.
+  // Shortening MediaSource on a late ENDLIST can strand Chromium at the end.
+  let source: MediaSource | undefined;
+  hls.on(HlsPlayer.Events.MEDIA_ATTACHED, (_, data) => { source = data.mediaSource; });
   hls.loadSource(url);
-  hls.attachMedia(durationMs > 0 ? { media, overrides: { duration: durationMs / 1000 } } : media);
+  hls.attachMedia(durationMs > 0 ? {
+    media,
+    overrides: {
+      get duration() {
+        const end = source?.duration;
+        return end && Number.isFinite(end) ? Math.max(durationMs / 1000, end) : durationMs / 1000;
+      },
+    },
+  } : media);
   media.currentTime = targetMs / 1000;
 }

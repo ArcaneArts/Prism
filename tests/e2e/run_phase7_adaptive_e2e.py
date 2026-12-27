@@ -84,6 +84,7 @@ def adaptive(ctx, item_id):
     started = time.monotonic()
     fragments = []
     sessions = []
+    opening_playlists = []
 
     def bandwidth(kbps):
         network.send("Network.emulateNetworkConditions", {
@@ -94,6 +95,8 @@ def adaptive(ctx, item_id):
     def observe(response):
         if response.url.endswith("/playback/session"):
             sessions.append(response)
+        if not fragments and urlsplit(response.url).path.endswith(("/main.m3u8", "/low.m3u8")):
+            opening_playlists.append(response)
 
     def download(route):
         path = urlsplit(route.request.url).path
@@ -123,6 +126,9 @@ def adaptive(ctx, item_id):
     }""")
     hz = hear(video, 880)
     print(f"{time.monotonic() - started:.2f}s: audio {hz} Hz")
+    opening = opening_playlists[-1].text()
+    print(f"Segments available at first request: {opening.count('#EXTINF:')}")
+    assert opening.count("#EXTINF:") >= 3 or "#EXT-X-ENDLIST" in opening
     session = sessions[-1].json()
     print(session["decision_reason"])
     assert "adaptive" in session["decision_reason"] and "2000 kbps" in session["decision_reason"]

@@ -8,7 +8,7 @@ flow, **partial** means work or proof remains, **unbuilt** means the feature is 
 
 | Flow | Implementation and evidence | Remaining work and next test |
 |---|---|---|
-| HLS access | Verified for direct WebKit and linked relay conversions. Cycles 1 and 53 bound segments and stop to the opening account and profile. Cycle 144 verified relay access, refresh, reconnect and revocation with FFmpeg and WebKit. Phase 7 includes the full MinIO launch and renewal suite. Cycles 145 and 149 verified fallback in Watch, including a lost reply with one conversion slot. Cycle 155 verified one HLS retry on a linked Chromium restart. Cycle 202 verified paused recovery and adaptive quality changes during conversion in macOS WebKit. Cycle 212 verified subsecond adaptive clips in Chromium and WebKit. Cycle 243 answered playlist requests held at shutdown with a retry instead of an error. | Test physical receivers. |
+| HLS access | Verified for direct WebKit and linked relay conversions. Cycles 1 and 53 bound segments and stop to the opening account and profile. Cycle 144 verified relay access, refresh, reconnect and revocation with FFmpeg and WebKit. Phase 7 includes the full MinIO launch and renewal suite. Cycles 145 and 149 verified fallback in Watch, including a lost reply with one conversion slot. Cycle 155 verified one HLS retry on a linked Chromium restart. Cycle 202 verified paused recovery and adaptive quality changes during conversion in macOS WebKit. Cycle 212 verified subsecond adaptive clips in Chromium and WebKit. Cycle 243 answered playlist requests held at shutdown with a retry instead of an error. Cycle 284 buffered short adaptive segments and preserved the final audio packet across a late playlist reload. | Test physical receivers. |
 | Playback choice and quality | Partial: `prism-transcode` selects direct, remux, audio or video. Cycles 13–15 verified segment sync and limits, 31–33 audio selection and retry, 36–38 VP9/Opus recovery, 50–52 adaptive switches and seeks beyond generated video and audio. Cycles 54 and 56 verified native WebKit and mpv file time and progress. Cycles 59–61 and 67 verified subtitle timing, selection, fallback, short and uncached mpv seeks. Cycle 78 verified per-device stereo mixing on Watch and Listen. Cycles 80, 82 and 87 recovered missing picture or sound, over-limit copied video and direct VP9 decoder failures. Cycles 88–89 verified HDR10 and HLG conversion on full encodes and by device request. Cycle 113 verified retry on a growing playlist at a nonzero offset. Cycle 143 verified missing channel counts with and without a known layout. Cycle 157 verified series soundtrack preferences across Up Next, mpv and a second browser. Cycle 158 verified subtitle language and Off across Up Next, browser and mpv. Cycle 159 verified direct mpv playback with an alternate soundtrack and embedded captions. Cycles 160 and 263 verified embedded PGS subtitles and paused track changes in a macOS window. Cycle 196 verified the Apple TV client's resume, skip and progress with macOS AVPlayer. Cycles 222 and 223 kept films, conversions, music, mpv and the Apple TV player running past the access token's lifetime. Cycle 226 resumed a cleared conversion in the Apple TV player. Cycle 230 finished long titles at their end. Cycle 231 gave the Apple TV player the same recovery as the others. Cycle 240 reconnected browser, mpv and native players that lost their stream. Cycle 242 showed captions stored inside video files. Cycle 243 kept a new conversion from running dry. Cycle 246 converted songs and books the browser can't decode. Cycle 255 let each device choose a streaming quality. Cycle 258 kept old mpv positions and end events out of the next file. | Test physical TV timing, codec/profile, native surround output, and physical HDR output. |
 | Encoder and session lifetime | Partial: Cycles 2, 20 and 68–74 covered startup, capacity, idle cleanup, damage, stalls and worker death. Cycles 75–77 verified VideoToolbox, explicit hardware choices, software recovery and dashboard reporting. Cycle 79 caught clean EOF inside declared MP4 media on disk and S3. Cycles 81–84 verified post-start failure reporting, capped segment cleanup, hls.js quality changes and Watch retry in Chromium and native WebKit HLS. Cycle 181 verified tool discovery, recovery and automatic VideoToolbox on local disk and MinIO. Cycle 213 verified startup and active conversion on a full disposable macOS volume. Cycle 215 verified capped adaptive VideoToolbox on disk and MinIO, with software recovery on oversized output. Cycle 225 resumed conversions cleared during a long pause or lost to a worker restart in hls.js, native WebKit and mpv. | Verify automatic selection and real NVENC, QSV, VAAPI and AMF output on Linux and Windows. Avoid the short wait when an encoder near real time falls behind just after a start. Check signed packages, other input damage, rates on the remaining hardware, HDR and errors on mpv, TV and physical devices. |
 | Remote media | Partial: Cycle 4 verified bounded raw and encrypted S3 inputs for HLS and Cast. Cycle 19 verified Cast and sender expiry. Cycles 34 and 44 tested encrypted Watch and Listen ranges, renewal, cancellation, CORS fallback and revocation. Cycle 45 checked receiver key lifetime and large-file fallback in Chromium. Cycles 47–48 verified Next, pause, outage recovery and denial during raw S3 renewal. Cycles 62–63 verified mpv track selection and recovery, browser subtitles and early S3 refusals in Watch and Listen. Cycles 124, 127 and 135 verified encrypted and raw S3 renewal in both native car clients. Cycle 146 measured encrypted Listen through the relay with one renewal and zero proxied media bytes. Cycle 147 verified revoked relay renewal and fresh access in Watch and Listen. Cycle 150 verified large authenticated relay file reads and cancellation. Cycle 151 verified linked Watch, Listen, EPUB, PDF and CBZ file reads. Cycles 152–154 verified in-app artwork, card tint and browser and mpv subtitles after relay fallback. Cycle 155 verified relay playback after app reload and token rotation. Cycle 161 measured peak worker memory during competing raw and encrypted MinIO seeks. Cycles 162–163 verified recovery during silent encrypted and raw S3 opens. Cycle 194 verified bounded recovery of interrupted encrypted reads after opening. Cycle 235 opened encrypted files from a worker at a plain HTTP address. Cycle 245 cast queues, series and long evenings against a stand-in receiver. Cycles 271–272 bounded encrypted ranges on phones and desktop, including open-ended desktop seeks. | Check OS media artwork and recovery on receivers. |
@@ -21,8 +21,8 @@ flow, **partial** means work or proof remains, **unbuilt** means the feature is 
 | Device picker and transfer | Verified: Cycle 112 lists live players for the current account and profile. Cycle 115 verified remote transport, redelivery and expiry. Cycle 116 verified fresh destination authorization, paused queue and track continuity, readiness gating, exact position preservation, denied-destination recovery and source withdrawal with two live clients. Cycle 216 verified retry during a stalled refresh and timeout before readiness. | Test native clients and physical-device handoff separately; keep the web flow in integrated acceptance. |
 | Native and Part B | Partial: see Phases 3–5 §4. Cycles 40–41 and 43 covered simulated receivers. Cycles 55–59 verified real libmpv decode, tracks, seeks, recovery, replay, sidecars and macOS pixels with timed ASS subtitles. Cycles 122–125 and 127 verified CarPlay's AVPlayer engine on macOS and Android Auto's Media3 engine under Robolectric with HLS, local MP3, encrypted MinIO, renewal and synced files. Cycles 126, 128 and 130 verified first sync, repairs, removal and session loss against MinIO. Cycle 132 tested delayed companion linking with a bridge double. Cycle 135 checked raw MinIO ranges and revoked renewal on both clients. Cycle 142 verified desktop command routing using bridge doubles and real headless mpv. Cycle 183 verified the car engines again with local and MinIO audio. Cycle 214 verified macOS video windows and controls without shell library paths. Cycle 244 checked the Mac's sleep assertions with real libmpv. Cycle 267 added opt-in biometric PIN entry and verified fallback with two workers and a phone bridge double. Cycle 269 connected the phone lock screen to Watch and verified room control permissions with a Capacitor double. Cycles 279 and 281 verified Cast handoff, Stop and rewind with a simulated TV. Standalone AVPlayer and Media3 room sync remains unbuilt. | Test physical media keys, native room drift under 300 ms, PIN prompts, background transfers, packaged mpv controls and sound, TVs, Cast, AirPlay and closed-app car playback on hardware. |
 | Usability and performance | Partial: Phase 6 captured setup and player screens. Cycles 65–66 verified mpv menu contrast and separate HTML5 skip and seek targets at 390/820/1280/1920 px. Cycles 86, 161 and 179 measured catalog latency on 21,200 items. Cycle 179 compared four playback paths through 36 rescans with no stalls. Cycle 219 measured HLS buffering separately from seeks. Cycle 180 reduced Watch, Listen and Read home latency and restored episode numbers. | Check touch, focus and reduced motion across screens and longer play under load. |
-| Integrated acceptance | Verified on `85f4e6a`, 228 cycles in: the unskipped Phase 1–7 chain passed all 37 Phase 7 suite invocations and 12 cleanup audits. | On `6d9fccc` Phases 1–6 and 7.1–7.4 passed. Chromium closed during adaptive playback in 7.5. All 12 cleanup audits passed. The unchanged adaptive test passed in isolation. Repeat the full chain. |
-| Linux CI | On `6d9fccc` Linux passed all 486 tests it ran with three skips. This includes the Cycle 270 and 275 regressions. The macOS job passed too. | Check the integrated changes on both runners. |
+| Integrated acceptance | Verified on `85f4e6a`, 228 cycles in: the unskipped Phase 1–7 chain passed all 37 Phase 7 suite invocations and 12 cleanup audits. | On `4f55639` Phases 1–6 and 7.1–7.4 passed. Chromium stalled twice during adaptive playback in 7.5. All 12 cleanup audits passed. Repeat the full chain after Cycle 284. |
+| Linux CI | On `4f55639` Linux passed all 486 tests it ran with three skips. This includes the Cycle 270 and 275 regressions. The macOS job passed too. | Check the integrated changes on both runners. |
 
 ## Open work
 
@@ -6159,3 +6159,52 @@ unchanged.
   The admin guide now explains the offline comic ZIP budget, when a
   direct worker connection is needed and how interrupted downloads
   resume on phones or restart on desktop.
+
+## Cycle 284: play a growing adaptive conversion through to the end
+
+On a busy host the first playlist held two seconds of video. The encoder
+took about two seconds to prepare each new segment. When bandwidth fell
+from 5,000 to 850 kbps, one download took 4.06 seconds and playback froze
+for 2.8 seconds before changing quality. With hls.js, a new adaptive stream
+using two- or three-second segments now starts when the playlist offers
+six seconds or finishes. This trades some startup time for a buffer.
+Longer segments, single-quality streams and nonzero starts keep their
+existing behavior.
+
+A separate freeze occurred after a buffered seek to 26.5 seconds. The
+last Opus packet extended the 36.008-second source to 36.020 seconds.
+A late final playlist reset MediaSource to the shorter duration. Chromium
+stayed in waiting at 36.008 seconds for over a minute. The worker's
+reported file length now sets a minimum for the seek bar while the
+conversion grows. It no longer cuts off the last packet.
+
+- With FFmpeg paced, the first media request went from one available
+  segment to three. One pair of runs heard audio at 6.94 and 9.26 seconds.
+  On the final build the unpaced test started with four segments, heard
+  879 Hz at 4.91 seconds, switched 960 → 480 → 960 and reached 60.020
+  seconds without waiting. CPU availability varied between runs.
+- The paced regression delivered the last playlist after all 18 segments
+  had buffered. Playback ended at 36.020 seconds in one session. Filling
+  the seek target took 8.93 seconds, then seeking took 22 ms. A four-second
+  segment still started on its own at 1× and 1.25× without stalls.
+- Type checking, 267 web tests, embedded worker build, adaptive playback,
+  refusal of oversized segments, keyboard and far seeks, short clips in
+  Chromium and WebKit, playback comparisons, catalog probe and cleanup
+  passed. Rapid seeks reached 22.33 seconds paused on track 2 at 1.25×.
+
+The same 36-second film played during rescans. Each path used one
+session with zero stalls or dropped frames. CPU and RSS sample the
+worker and its media processes. Seek time excludes waiting for HLS data.
+
+| Path | First frame (ms) | Seek (ms) | CPU (s) | Peak RSS (MiB) | Scratch (MiB) | Media bytes |
+|---|---:|---:|---:|---:|---:|---:|
+| Direct | 690 | 23 | 0.27 | 79.5 | 0 | 10,799,408 |
+| Remux | 444 | 6 | 0.28 | 80.9 | 7.82 | 8,196,052 |
+| Convert audio | 441 | 10 | 0.33 | 109.6 | 8.35 | 8,759,865 |
+| Adaptive VP9 at 6.32× | 1,479 | 11 | 11.09 | 454.7 | 7.61 | 5,623,829 |
+
+On 21,200 items, Watch, Listen and Read home p95 measured 164, 159 and
+70 ms in the integrated run and 51, 109 and 22 ms on a quieter repeat.
+Listen previously reached 1,811 ms under heavy load. Catalog code was
+unchanged. Host load and the random selection of 600 titles with
+progress both vary, so these numbers cannot isolate a code change.
