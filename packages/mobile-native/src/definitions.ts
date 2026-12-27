@@ -123,6 +123,7 @@ export interface PrismNativePlugin {
     decryption: S3DecryptionParamsDto;
     contentType: string;
   }): Promise<{ url: string }>;
+  unregisterEncryptedStream(options: { url: string }): Promise<void>;
 
   /** Downloads an encrypted object, decrypts it natively, and stores plaintext in the offline vault. */
   downloadOfflineDecrypted(options: {

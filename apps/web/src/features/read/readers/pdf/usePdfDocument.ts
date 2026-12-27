@@ -60,7 +60,7 @@ export function usePdfDocument(book: MediaItemSummaryDto, twoPageSpread: boolean
           setDelivery("Direct Encrypted S3 (Progressive Range)");
           const platform = window.__PRISM_PLATFORM__;
           if (platform?.resolveEncryptedStreamUrl) {
-            const localUrl = await platform.resolveEncryptedStreamUrl(sess.stream_url, sess.decryption, "application/pdf");
+            const localUrl = await platform.resolveEncryptedStreamUrl(sess.stream_url, sess.decryption, "application/pdf", signal);
             if (signal.aborted) return;
             task = pdfjsLib.getDocument({ url: localUrl, rangeChunkSize: 65536, disableAutoFetch: true, disableStream: true });
           } else {

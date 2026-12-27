@@ -1,4 +1,4 @@
-import type { NativeUploads, PlatformAdapter, UploadOwner } from "@prism/player";
+import { openNativeStream, type NativeUploads, type PlatformAdapter, type UploadOwner } from "@prism/player";
 import type { CarQueueItem, CarSessionOptions, PrismNativePlugin, RemoteCommandEvent } from "./definitions";
 
 /** Secrets are namespaced so `secureClear` on logout only touches Prism-owned entries. */
@@ -72,14 +72,12 @@ export function createMobilePlatformAdapter(
     async deleteSecret(key) {
       await plugin.secureDelete({ key: SECRET_PREFIX + key });
     },
-    async resolveEncryptedStreamUrl(presignedUrl, decryption, mimeType = "application/octet-stream") {
-      await ensureLoopback();
-      const { url } = await plugin.registerEncryptedStream({
-        presignedUrl,
-        decryption,
-        contentType: mimeType,
-      });
-      return url;
+    resolveEncryptedStreamUrl(presignedUrl, decryption, contentType = "application/octet-stream", signal) {
+      return openNativeStream(signal, async () => {
+        await ensureLoopback();
+        signal.throwIfAborted();
+        return (await plugin.registerEncryptedStream({ presignedUrl, decryption, contentType })).url;
+      }, (url) => plugin.unregisterEncryptedStream({ url }));
     },
     async downloadOfflineDecrypted(presignedUrl, decryption) {
       const { path } = await plugin.downloadOfflineDecrypted({ presignedUrl, decryption });

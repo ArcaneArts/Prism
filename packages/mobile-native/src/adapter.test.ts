@@ -30,6 +30,9 @@ function recordingPlugin(): {
       record("registerEncryptedStream", args);
       return { url: `http://127.0.0.1:41234/stream/tok-${calls.length}` };
     },
+    async unregisterEncryptedStream(args: { url: string }) {
+      record("unregisterEncryptedStream", args);
+    },
     async downloadOfflineDecrypted(args: unknown) {
       record("downloadOfflineDecrypted", args);
       return { path: "/vault/abc.bin", sizeBytes: 10 };
@@ -200,8 +203,10 @@ describe("createMobilePlatformAdapter", () => {
   it("starts the loopback decryptor once and registers each encrypted stream", async () => {
     const { plugin, calls } = recordingPlugin();
     const adapter = createMobilePlatformAdapter(plugin);
-    const a = await adapter.resolveEncryptedStreamUrl!("https://s3/a", decryption, "audio/flac");
-    const b = await adapter.resolveEncryptedStreamUrl!("https://s3/b", decryption);
+    const first = new AbortController();
+    const second = new AbortController();
+    const a = await adapter.resolveEncryptedStreamUrl!("https://s3/a", decryption, "audio/flac", first.signal);
+    const b = await adapter.resolveEncryptedStreamUrl!("https://s3/b", decryption, undefined, second.signal);
     expect(a).toMatch(/^http:\/\/127\.0\.0\.1:41234\/stream\//);
     expect(a).not.toBe(b);
     expect(calls.filter((c) => c.method === "startLoopback")).toHaveLength(1);
@@ -210,6 +215,44 @@ describe("createMobilePlatformAdapter", () => {
       "audio/flac",
       "application/octet-stream",
     ]);
+    const closed = () => calls.filter((c) => c.method === "unregisterEncryptedStream").map((c) => c.args);
+    first.abort();
+    expect(closed()).toEqual([{ url: a }]);
+    second.abort();
+    expect(closed()).toEqual([{ url: a }, { url: b }]);
+  });
+
+  it("releases a registration delivered after the reader was closed", async () => {
+    const { plugin, calls } = recordingPlugin();
+    const adapter = createMobilePlatformAdapter(plugin);
+    const reader = new AbortController();
+    plugin.registerEncryptedStream = async () => {
+      reader.abort();
+      return { url: "http://127.0.0.1:41234/stream/late" };
+    };
+    await expect(adapter.resolveEncryptedStreamUrl!("https://s3/book", decryption, "application/pdf", reader.signal))
+      .rejects.toMatchObject({ name: "AbortError" });
+    expect(calls.at(-1)).toEqual({
+      method: "unregisterEncryptedStream", args: { url: "http://127.0.0.1:41234/stream/late" },
+    });
+  });
+
+  it("releases the original and renewed streams once when the page closes", async () => {
+    const { plugin, calls } = recordingPlugin();
+    const adapter = createMobilePlatformAdapter(plugin);
+    const page = new EventTarget();
+    const playback = new AbortController();
+    vi.stubGlobal("window", page);
+    try {
+      const urls = await Promise.all(["old", "new"].map((name) =>
+        adapter.resolveEncryptedStreamUrl!(`https://s3/${name}`, decryption, "video/mp4", playback.signal)));
+      page.dispatchEvent(new Event("pagehide"));
+      playback.abort();
+      expect(calls.filter((call) => call.method === "unregisterEncryptedStream").map((call) => call.args))
+        .toEqual(urls.map((url) => ({ url })));
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("forwards Now Playing extras for spoken-word content", async () => {

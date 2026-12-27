@@ -119,6 +119,36 @@ export interface NativeUploads {
   remove(uploadId: string): Promise<void>;
 }
 
+/** Each native URL owns a file key. Retire it even if the bridge replies after close. */
+export async function openNativeStream(
+  signal: AbortSignal,
+  register: () => Promise<string>,
+  unregister: (url: string) => Promise<void>,
+): Promise<string> {
+  signal.throwIfAborted();
+  let url: string | undefined;
+  let closed = false;
+  const close = () => {
+    closed = true;
+    signal.removeEventListener("abort", close);
+    globalThis.window?.removeEventListener("pagehide", close);
+    if (url) {
+      void unregister(url).catch(() => console.warn("[prism] could not release a native stream"));
+      url = undefined;
+    }
+  };
+  signal.addEventListener("abort", close, { once: true });
+  globalThis.window?.addEventListener("pagehide", close, { once: true });
+  try {
+    url = await register();
+    if (closed) throw new DOMException("Playback closed", "AbortError");
+    return url;
+  } catch (error) {
+    close();
+    throw error;
+  }
+}
+
 export interface PlatformAdapter {
   readonly runtime: "web" | "desktop" | "mobile";
   getSecret(key: string): Promise<string | null>;
@@ -134,7 +164,8 @@ export interface PlatformAdapter {
   resolveEncryptedStreamUrl?(
     presignedUrl: string,
     params: S3DecryptionParamsDto,
-    mimeType?: string
+    mimeType: string | undefined,
+    signal: AbortSignal,
   ): Promise<string>;
   downloadOfflineDecrypted?(
     presignedUrl: string,

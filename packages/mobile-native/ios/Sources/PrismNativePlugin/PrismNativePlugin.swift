@@ -13,6 +13,7 @@ public class PrismNativePlugin: CAPPlugin, CAPBridgedPlugin {
     public let pluginMethods: [CAPPluginMethod] = [
         CAPPluginMethod(name: "startLoopback", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "registerEncryptedStream", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "unregisterEncryptedStream", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "downloadOfflineDecrypted", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "hasOfflineCopy", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "removeOfflineCopy", returnType: CAPPluginReturnPromise),
@@ -105,6 +106,14 @@ public class PrismNativePlugin: CAPPlugin, CAPBridgedPlugin {
                 call.reject("Failed to register encrypted stream: \(error)", "LOOPBACK_REGISTER", error)
             }
         }
+    }
+
+    @objc func unregisterEncryptedStream(_ call: CAPPluginCall) {
+        guard let value = call.getString("url"), let url = URL(string: value), url.path.hasPrefix("/stream/") else {
+            return call.reject("A stream URL is required", "INVALID_ARGUMENT")
+        }
+        loopback.unregister(url)
+        call.resolve()
     }
 
     // MARK: - Offline vault

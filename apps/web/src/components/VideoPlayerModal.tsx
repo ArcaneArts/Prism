@@ -412,7 +412,7 @@ export function VideoPlayerModal({
               return;
             }
             // The desktop loopback decryptor: mpv reads plain bytes from 127.0.0.1.
-            url = await resolve(res.stream_url, res.decryption, "video/mp4");
+            url = await resolve(res.stream_url, res.decryption, "video/mp4", playback.signal);
           } else if (res.delivery === "s3_direct") {
             url = res.stream_url;
           } else if (res.delivery === "worker_hls") {
@@ -551,7 +551,7 @@ export function VideoPlayerModal({
               apply: async (renewed) => {
                 const resolve = window.__PRISM_PLATFORM__?.resolveEncryptedStreamUrl;
                 const next = renewed.decryption && resolve
-                  ? await resolve(renewed.stream_url, renewed.decryption, "video/mp4")
+                  ? await resolve(renewed.stream_url, renewed.decryption, "video/mp4", playback.signal)
                   : renewed.stream_url;
                 playback.signal.throwIfAborted();
                 await engine.load({

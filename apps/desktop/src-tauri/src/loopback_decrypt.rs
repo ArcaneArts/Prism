@@ -33,9 +33,15 @@ pub struct RegisteredEncryptedStream {
     pub content_type: String,
 }
 
+struct Registration {
+    stream: RegisteredEncryptedStream,
+    // Removing this registration drops the only sender, waking every open read.
+    lifetime: watch::Sender<()>,
+}
+
 #[derive(Clone)]
 struct LoopbackState {
-    streams: Arc<RwLock<HashMap<String, RegisteredEncryptedStream>>>,
+    streams: Arc<RwLock<HashMap<String, Registration>>>,
     cache_dir: PathBuf,
     download_slot: Arc<tokio::sync::Mutex<()>>,
     http: reqwest::Client,
@@ -142,13 +148,22 @@ impl LoopbackDecryptorServer {
         let token = hex::encode(raw);
         self.state.streams.write().await.insert(
             token.clone(),
-            RegisteredEncryptedStream {
-                presigned_url,
-                decryption,
-                content_type,
+            Registration {
+                stream: RegisteredEncryptedStream {
+                    presigned_url,
+                    decryption,
+                    content_type,
+                },
+                lifetime: watch::channel(()).0,
             },
         );
         format!("http://{}/stream/{token}", self.local_addr)
+    }
+
+    pub async fn unregister_stream(&self, url: &str) {
+        if let Some(token) = url.strip_prefix(&format!("http://{}/stream/", self.local_addr)) {
+            self.state.streams.write().await.remove(token);
+        }
     }
 
     pub fn offline_cache_path(&self, source_object_id: uuid::Uuid) -> PathBuf {
@@ -294,6 +309,7 @@ impl LoopbackDecryptorServer {
     }
 
     pub async fn shutdown(self) {
+        self.state.streams.write().await.clear();
         let _ = self.shutdown_tx.send(true);
         let _ = self.task.await;
     }
@@ -373,9 +389,10 @@ async fn serve_decrypted_stream(
 ) -> Response {
     let entry = {
         let map = state.streams.read().await;
-        map.get(&token).cloned()
+        map.get(&token)
+            .map(|r| (r.stream.clone(), r.lifetime.subscribe()))
     };
-    let Some(entry) = entry else {
+    let Some((entry, mut lifetime)) = entry else {
         return (StatusCode::NOT_FOUND, "unknown loopback stream token").into_response();
     };
 
@@ -420,11 +437,19 @@ async fn serve_decrypted_stream(
             },
         );
         let mut windows = windows.boxed();
-        let Ok(Some(first)) = windows.try_next().await else {
+        let first = tokio::select! {
+            biased;
+            _ = lifetime.changed() => return StatusCode::NOT_FOUND.into_response(),
+            first = windows.try_next() => first,
+        };
+        let Ok(Some(first)) = first else {
             return (StatusCode::BAD_GATEWAY, "loopback read failed").into_response();
         };
         Body::from_stream(stream::once(async move { Ok(first) }).chain(windows))
     };
+    let body = Body::from_stream(body.into_data_stream().take_until(async move {
+        let _ = lifetime.changed().await;
+    }));
     build_range_response(
         body,
         start,
@@ -552,6 +577,7 @@ fn build_range_response(
             StatusCode::OK
         })
         .header(header::CONTENT_TYPE, content_type)
+        .header(header::CACHE_CONTROL, "no-store")
         .header(header::ACCEPT_RANGES, "bytes")
         .header(
             header::CONTENT_LENGTH,

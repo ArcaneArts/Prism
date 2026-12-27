@@ -17,7 +17,7 @@ async function fetchEpubBytes(sess: PlaybackSessionResponse, signal: AbortSignal
   }
   const platform = window.__PRISM_PLATFORM__;
   if (platform?.resolveEncryptedStreamUrl) {
-    const localUrl = await platform.resolveEncryptedStreamUrl(sess.stream_url, sess.decryption, "application/epub+zip");
+    const localUrl = await platform.resolveEncryptedStreamUrl(sess.stream_url, sess.decryption, "application/epub+zip", signal);
     return (await fetchBytes({ fetch: (url, init) => fetch(url, init), url: localUrl, signal })).data;
   }
   // Browser: fetch the ciphertext straight from S3 and decrypt it here (0 worker media bytes).

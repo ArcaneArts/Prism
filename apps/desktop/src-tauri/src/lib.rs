@@ -139,6 +139,17 @@ async fn register_encrypted_stream(
 }
 
 #[tauri::command]
+async fn unregister_encrypted_stream(
+    state: State<'_, DesktopAppState>,
+    url: String,
+) -> Result<(), String> {
+    if let Some(server) = state.loopback.lock().await.as_ref() {
+        server.unregister_stream(&url).await;
+    }
+    Ok(())
+}
+
+#[tauri::command]
 fn begin_offline_download(webview: tauri::Webview) -> tauri::ResourceId {
     webview.resources_table().add(OfflineDownload::default())
 }
@@ -852,6 +863,7 @@ pub fn run_with_context(
         .invoke_handler(tauri::generate_handler![
             get_desktop_status,
             register_encrypted_stream,
+            unregister_encrypted_stream,
             begin_offline_download,
             download_offline_decrypted,
             finish_offline_download,

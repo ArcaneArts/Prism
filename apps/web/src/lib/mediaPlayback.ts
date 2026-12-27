@@ -77,11 +77,11 @@ async function openMediaPlayback(
   const mime = player === "audio" ? "audio/mpeg" : "video/mp4";
   const resolve = window.__PRISM_PLATFORM__?.resolveEncryptedStreamUrl;
   if (resolve) {
-    const local = await resolve(url, decryption, mime);
+    const local = await resolve(url, decryption, mime, signal);
     checkOwner(options);
     return {
       kind: "direct", session, url: local,
-      renew: (link) => resolve(link.stream_url, link.decryption ?? decryption, mime),
+      renew: (link) => resolve(link.stream_url, link.decryption ?? decryption, mime, signal),
     };
   }
 

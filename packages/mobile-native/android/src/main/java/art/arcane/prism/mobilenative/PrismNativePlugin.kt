@@ -94,6 +94,13 @@ class PrismNativePlugin : Plugin() {
         }
     }
 
+    @PluginMethod
+    fun unregisterEncryptedStream(call: PluginCall) {
+        val url = call.getString("url") ?: return call.reject("A stream URL is required", "INVALID_ARGUMENT")
+        loopback.unregister(url)
+        call.resolve()
+    }
+
     // ---- Offline vault ------------------------------------------------------------------------
 
     @PluginMethod

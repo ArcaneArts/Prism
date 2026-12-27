@@ -1,4 +1,5 @@
 import type { RemoteCommandTarget } from "@prism/mobile-native";
+import { openNativeStream } from "@prism/player";
 import type {
   NativeMpvBridge,
   NativeMpvEventPayload,
@@ -77,12 +78,10 @@ export function initDesktopBridge(): void {
     async deleteSecret(key) {
       localStorage.removeItem(`prism_secret:${key}`);
     },
-    resolveEncryptedStreamUrl: (presignedUrl, decryption, mimeType = "video/mp4") =>
-      tauri.invoke<string>("register_encrypted_stream", {
-        presignedUrl,
-        decryption,
-        contentType: mimeType,
-      }),
+    resolveEncryptedStreamUrl: (presignedUrl, decryption, contentType = "video/mp4", signal) =>
+      openNativeStream(signal,
+        () => tauri.invoke<string>("register_encrypted_stream", { presignedUrl, decryption, contentType }),
+        (url) => tauri.invoke<void>("unregister_encrypted_stream", { url })),
     async downloadOfflineDecrypted(presignedUrl, decryption, signal) {
       signal?.throwIfAborted();
       // Allocate the handle before sending the URL so even an immediate abort

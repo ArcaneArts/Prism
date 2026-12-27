@@ -250,6 +250,9 @@ async fn loopback_s3_aes256gcm_range_decryptor_and_offline_cache() {
     assert_eq!(std::fs::read(&cached_file).unwrap(), plaintext);
 
     // 4. Even if presigned URL expires/is dead, loopback serves from local decrypted offline cache!
+    loopback.unregister_stream(&local_url).await;
+    let closed = http.get(&local_url).send().await.unwrap();
+    assert_eq!(closed.status(), reqwest::StatusCode::NOT_FOUND);
     let offline_url = loopback
         .register_stream(
             "http://127.0.0.1:1/expired-presigned-url".into(),
@@ -264,6 +267,7 @@ async fn loopback_s3_aes256gcm_range_decryptor_and_offline_cache() {
         .await
         .unwrap();
     assert_eq!(cached_resp.status(), reqwest::StatusCode::PARTIAL_CONTENT);
+    assert_eq!(cached_resp.headers()["cache-control"], "no-store");
     assert_eq!(
         cached_resp.bytes().await.unwrap().as_ref(),
         &plaintext[65_500..=65_600]
@@ -659,6 +663,24 @@ async fn loopback_streams_open_ended_seeks_in_bounded_authenticated_windows() {
             (third, params.ciphertext_size_bytes as usize - 1)
         ]
     );
+    // A second read blocks on the middle window again. Revoking the URL must
+    // wake it without the origin sending that window or finishing the movie.
+    let mut pending = http.get(&url).send().await.unwrap();
+    assert_eq!(pending.headers()[header::CACHE_CONTROL], "no-store");
+    assert!(pending.chunk().await.unwrap().is_some());
+    server.unregister_stream(&url).await;
+    assert!(
+        tokio::time::timeout(Duration::from_secs(3), pending.bytes())
+            .await
+            .expect("revoked read still waiting on storage")
+            .is_err()
+    );
+    resume.notify_one();
+    assert_eq!(
+        http.get(&url).send().await.unwrap().status(),
+        StatusCode::NOT_FOUND
+    );
+
     for mode in ["ignored", "extra", "denied"] {
         let url = server
             .register_stream(

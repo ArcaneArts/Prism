@@ -68,7 +68,7 @@ export function useComic(book: MediaItemSummaryDto) {
             setDelivery(m.localSession ? "Downloaded ZIP" : "Direct Encrypted S3 (Ranged Zip)");
             const platform = window.__PRISM_PLATFORM__;
             if (platform?.resolveEncryptedStreamUrl) {
-              const localUrl = await platform.resolveEncryptedStreamUrl(sess.stream_url, sess.decryption, "application/zip");
+              const localUrl = await platform.resolveEncryptedStreamUrl(sess.stream_url, sess.decryption, "application/zip", signal);
               src = await httpRangeSource(localUrl, {}, undefined, signal);
             } else {
               const reader = new EncryptedS3RangeReader(sess.stream_url, sess.decryption, readerFetch(sess));
