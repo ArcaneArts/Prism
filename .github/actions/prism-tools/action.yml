@@ -3,6 +3,18 @@ description: FFmpeg 8.1, PostgreSQL and MinIO without Docker or sudo, for a host
 runs:
   using: composite
   steps:
+    # git clean runs before rust-cache saves dependencies. Keep the build in
+    # the job's temporary directory until the runner cleans it after all posts.
+    - id: cargo-target
+      shell: bash
+      run: |
+        mkdir -p "$RUNNER_TEMP/prism-target"
+        ln -sT "$RUNNER_TEMP/prism-target" target
+        echo "relative=$(realpath --relative-to=. "$RUNNER_TEMP/prism-target")" >> "$GITHUB_OUTPUT"
+    - uses: Swatinem/rust-cache@v2
+      with:
+        shared-key: linux
+        workspaces: ". -> ${{ steps.cargo-target.outputs.relative }}"
     - uses: mamba-org/setup-micromamba@v3
       with:
         environment-name: prism-tools

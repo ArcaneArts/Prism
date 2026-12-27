@@ -46,9 +46,6 @@ jobs:
         with:
           node-version: ${{ env.NODE_VERSION }}
       - uses: dtolnay/rust-toolchain@1.93.0
-      - uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: linux
       - uses: ./.github/actions/prism-tools
       - uses: actions/setup-python@v6
         with:
@@ -71,7 +68,8 @@ jobs:
           SUITES: ${{ inputs.suites }}
         run: |
           mkdir "$PRISM_TEST_ROOT"
-          python -Bu tests/e2e/run_suites.py $SUITES
+          read -r -a suites <<< "${SUITES//$'\n'/ }"
+          python -Bu tests/e2e/run_suites.py "${suites[@]}"
       - name: Leave nothing behind
         if: always()
         run: |

@@ -1,6 +1,6 @@
 name: CI
 # Lets a caller find the run it started. Empty keeps the usual title.
-run-name: ${{ inputs.ref && format('CI {0} {1}', inputs.ref, inputs.suites) || '' }}
+run-name: ${{ inputs.ref && format('CI {0}', inputs.ref) || '' }}
 
 on:
   push:
@@ -32,7 +32,7 @@ jobs:
   linux:
     name: TypeScript, Clippy and Rust tests
     runs-on: ${{ github.event_name == 'pull_request' && 'ubuntu-24.04' || fromJSON('["self-hosted", "linux", "x64", "dans-builder"]') }}
-    timeout-minutes: 90
+    timeout-minutes: 180
     env:
       PRISM_TEST_MINIO_BUCKET: prism-ci
       PRISM_TEST_MINIO_ACCESS_KEY: prismminio
@@ -51,9 +51,6 @@ jobs:
       - uses: dtolnay/rust-toolchain@1.93.0
         with:
           components: clippy
-      - uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: linux
       - uses: ./.github/actions/prism-tools
       - run: pnpm install --frozen-lockfile
       - run: pnpm typecheck

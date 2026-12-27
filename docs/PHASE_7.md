@@ -5709,3 +5709,17 @@ the account password.
   PIN and accepted a valid PIN or the account password. After a kids profile
   signed out, a different member saw no shortcut even after a reload. The
   original account could return to the saved server.
+
+## Cycle 262: keep the Linux build for the cache step
+
+On `223fb13`, Linux CI spent 46 minutes on Clippy. The job reached its
+90-minute limit while building the test executables. Cleanup then raced
+ongoing compiler writes. Even after a successful build, `git clean` removed
+the target directory before the cache action could save the dependencies.
+
+Both Linux workflows now build in the runner's job-specific temporary
+directory. A link keeps the usual paths available to the tests. A disposable
+Cargo build verified that cleanup removes the link while the build remains
+readable for the cache action. The runner clears its temporary directory
+after the job. The Linux CI job allows three hours for a cold build. Individual
+test limits are unchanged.
