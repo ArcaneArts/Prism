@@ -30,28 +30,35 @@ struct RawS3RangeReader: PlaintextRangeReader {
     }
 }
 
-private struct StorageObject: Equatable {
+struct StorageObject: Equatable {
     let size: UInt64
     let etag: String?
 }
 
-private final class StorageRange: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+final class StorageRange: NSObject, URLSessionDataDelegate, @unchecked Sendable {
     typealias Result = (object: StorageObject, bytes: Data)
     private let range: Range<UInt64>
+    private let ciphertextSize: UInt64?
+    private var bodyLength: Int
     private var object: StorageObject?
     private var status: Int?
     private var bytes = Data()
     private var completion: CheckedContinuation<Result?, Error>?
 
-    init(_ range: Range<UInt64>) { self.range = range }
+    init(_ range: Range<UInt64>, ciphertextSize: UInt64? = nil) {
+        self.range = range
+        self.ciphertextSize = ciphertextSize
+        self.bodyLength = range.count
+    }
 
     private var offsets: String { "\(range.lowerBound)-\(range.upperBound - 1)" }
 
-    func load(_ url: URL) async throws -> Result? {
-        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
+    func load(_ url: URL, configuration: URLSessionConfiguration = .ephemeral) async throws -> Result? {
+        let timeout = ciphertextSize == nil ? 15 : configuration.timeoutIntervalForRequest
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData, timeoutInterval: timeout)
         request.setValue("bytes=\(offsets)", forHTTPHeaderField: "Range")
         request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
-        let session = URLSession(configuration: .ephemeral, delegate: self, delegateQueue: nil)
+        let session = URLSession(configuration: configuration, delegate: self, delegateQueue: nil)
         defer { session.finishTasksAndInvalidate() }
         let box = TaskBox()
         return try await withTaskCancellationHandler {
@@ -72,15 +79,26 @@ private final class StorageRange: NSObject, URLSessionDataDelegate, @unchecked S
                     completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
         let http = response as? HTTPURLResponse
         status = http?.statusCode
-        guard status == 206, let header = http?.value(forHTTPHeaderField: "Content-Range"),
-              let total = header.split(separator: "/").last.flatMap({ UInt64($0) }), total >= range.upperBound,
-              header == "bytes \(offsets)/\(total)" else { return completionHandler(.cancel) }
-        object = StorageObject(size: total, etag: http?.value(forHTTPHeaderField: "ETag"))
+        if status == 206, let header = http?.value(forHTTPHeaderField: "Content-Range"),
+           let total = header.split(separator: "/").last.flatMap({ UInt64($0) }), total >= range.upperBound,
+           header == "bytes \(offsets)/\(total)", ciphertextSize == nil || ciphertextSize == total {
+            object = StorageObject(size: total, etag: http?.value(forHTTPHeaderField: "ETag"))
+        } else if status == 200, let ciphertextSize, ciphertextSize <= 1 << 20, range.upperBound <= ciphertextSize {
+            // Keep the small-file fallback, but never download a movie for one seek.
+            bodyLength = Int(ciphertextSize)
+            object = StorageObject(size: ciphertextSize, etag: nil)
+        } else {
+            return completionHandler(.cancel)
+        }
+        if response.expectedContentLength >= 0 && response.expectedContentLength != bodyLength {
+            object = nil
+            return completionHandler(.cancel)
+        }
         completionHandler(.allow)
     }
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
-        guard data.count <= range.count - bytes.count else {
+        guard object != nil, data.count <= bodyLength - bytes.count else {
             object = nil
             return dataTask.cancel()
         }
@@ -91,12 +109,17 @@ private final class StorageRange: NSObject, URLSessionDataDelegate, @unchecked S
         defer { completion = nil }
         if status == 401 || status == 403 {
             completion?.resume(returning: nil)
-        } else if status != nil && object == nil {
-            completion?.resume(throwing: CarPlaybackError.cannotPlay)
-        } else if let object, error == nil, bytes.count == range.count {
+        } else if let object, error == nil, bytes.count == bodyLength {
+            if status == 200 {
+                bytes = bytes.subdata(in: Int(range.lowerBound)..<Int(range.upperBound))
+            }
             completion?.resume(returning: (object, bytes))
+        } else if let error, status == nil || object != nil {
+            completion?.resume(throwing: error)
+        } else if ciphertextSize != nil {
+            completion?.resume(throwing: PrismCryptError.io("Storage did not return the requested range"))
         } else {
-            completion?.resume(throwing: error ?? CarPlaybackError.cannotPlay)
+            completion?.resume(throwing: CarPlaybackError.cannotPlay)
         }
     }
 }

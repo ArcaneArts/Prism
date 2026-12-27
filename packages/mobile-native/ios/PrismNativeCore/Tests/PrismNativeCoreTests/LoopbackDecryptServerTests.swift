@@ -72,8 +72,10 @@ final class FakeS3Server: @unchecked Sendable {
             if let (object, etag) = stored {
                 if path != "/whole", let range, case .satisfiable(let s, let e, _) = parseByteRange(range, totalSize: UInt64(object.count)) {
                     let body = Array(object[Int(s)...Int(e)])
-                    response = Data("HTTP/1.1 206 Partial Content\r\nContent-Length: \(body.count)\r\nETag: \"\(etag)\"\r\nContent-Range: bytes \(s)-\(e)/\(object.count)\r\nConnection: close\r\n\r\n".utf8)
+                    let length = path == "/extra" ? "" : "Content-Length: \(body.count)\r\n"
+                    response = Data("HTTP/1.1 206 Partial Content\r\n\(length)ETag: \"\(etag)\"\r\nContent-Range: bytes \(s)-\(e)/\(object.count)\r\nConnection: close\r\n\r\n".utf8)
                     response.append(contentsOf: body)
+                    if path == "/extra" { response.append(0) }
                 } else {
                     response = Data("HTTP/1.1 200 OK\r\nContent-Length: \(object.count)\r\nConnection: close\r\n\r\n".utf8)
                     response.append(contentsOf: object)
@@ -259,6 +261,33 @@ final class LoopbackDecryptServerTests: XCTestCase {
         unknown.path = "/stream/deadbeef"
         let (notFound, _, _) = try await get(unknown.url!)
         XCTAssertEqual(notFound, 404)
+    }
+
+    func testEncryptedSeekRejectsLargeWholeResponsesAndChangedSizes() async throws {
+        let v = try XCTUnwrap(loadVectors().first { $0.name == "default_chunk_two_chunks" })
+        let plain = patternPlaintext(18 * Int(v.chunkSize))
+        let encrypted = try PrismCrypt.encryptAll(fileKey: v.params.fileKey(), plaintext: plain)
+        let params = PrismDecryptionParams(
+            sourceObjectId: v.params.sourceObjectId, fileKeyBase64: v.keyB64, fileSaltBase64: v.saltB64,
+            chunkSize: v.chunkSize, ciphertextSize: UInt64(encrypted.count), plaintextSize: UInt64(plain.count))
+        let server = LoopbackDecryptServer(session: session)
+        try await server.start()
+        defer { server.stop() }
+        for path in ["/whole", "/resized", "/extra", "/range"] {
+            s3.put(path, path == "/resized" ? encrypted + [0] : encrypted)
+            let url = try server.register(presignedUrl: s3.url(path), params: params, contentType: "video/mp4")
+            let (status, _, body) = try await get(url, range: "bytes=-32")
+            XCTAssertEqual(status, path == "/range" ? 206 : 502, path)
+            if path == "/range" { XCTAssertEqual(body, Array(plain.suffix(32))) }
+        }
+        XCTAssertEqual(s3.requests.count, 4)
+
+        // A small object still works on storage without byte ranges.
+        s3.put("/whole", v.ciphertext)
+        let url = try server.register(presignedUrl: s3.url("/whole"), params: v.params, contentType: "audio/mpeg")
+        let (status, _, body) = try await get(url, range: "bytes=-32")
+        XCTAssertEqual(status, 206)
+        XCTAssertEqual(body, Array(v.plaintext.suffix(32)))
     }
 
     func testExpiredLinkIsReplacedOnceForAllRangesOfARegistration() async throws {

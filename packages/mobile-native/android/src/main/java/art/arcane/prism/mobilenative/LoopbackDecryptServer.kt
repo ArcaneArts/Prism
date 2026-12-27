@@ -122,20 +122,28 @@ class EncryptedS3RangeReader(
             conn.connectTimeout = connectTimeoutMs
             conn.readTimeout = readTimeoutMs
             conn.useCaches = false
-            conn.setRequestProperty("Range", "bytes=${plan.ciphertextStart}-${plan.ciphertextEnd - 1}")
+            val offsets = "${plan.ciphertextStart}-${plan.ciphertextEnd - 1}"
+            conn.setRequestProperty("Range", "bytes=$offsets")
+            conn.setRequestProperty("Accept-Encoding", "identity")
             val status = conn.responseCode
             if (status == 401 || status == 403) return null
-            if (status != 206 && status != 200) throw PrismCryptException("S3 range fetch returned HTTP $status")
-            return DataInputStream(conn.inputStream).use { input ->
-                var skip = if (status == 200) plan.ciphertextStart else 0L
-                while (skip > 0) {
-                    val skipped = input.skip(skip)
-                    if (skipped > 0) skip -= skipped
-                    else if (input.read() < 0) throw EOFException()
-                    else skip--
-                }
-                ByteArray(Math.toIntExact(plan.ciphertextEnd - plan.ciphertextStart)).also { input.readFully(it) }
+            val size = params.ciphertextSize
+            val length = when {
+                status == 206 && conn.getHeaderField("Content-Range") == "bytes $offsets/$size" ->
+                    plan.ciphertextEnd - plan.ciphertextStart
+                // Keep the small-file fallback, but never skip through a movie to seek.
+                status == 200 && size <= 1_048_576 -> size
+                else -> throw PrismCryptException("Storage did not return the requested range (HTTP $status)")
             }
+            val declared = conn.getHeaderField("Content-Length")?.toLongOrNull()
+            if (declared != null && declared != length) throw PrismCryptException("Incorrect storage response length")
+            val body = ByteArray(Math.toIntExact(length))
+            DataInputStream(conn.inputStream).use { input ->
+                input.readFully(body)
+                if (input.read() != -1) throw PrismCryptException("Storage returned too much data")
+            }
+            return if (status == 206) body
+            else body.copyOfRange(plan.ciphertextStart.toInt(), plan.ciphertextEnd.toInt())
         } finally {
             conn.disconnect()
         }

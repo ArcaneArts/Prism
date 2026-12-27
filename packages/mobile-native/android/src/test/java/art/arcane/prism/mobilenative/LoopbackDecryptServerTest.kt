@@ -71,9 +71,11 @@ class LoopbackDecryptServerTest {
             val parsed = ByteRange.parse(range, obj.size.toLong())
             if (path != "/whole" && range != null && parsed is ByteRange.Satisfiable) {
                 val body = obj.copyOfRange(parsed.start.toInt(), parsed.end.toInt() + 1)
-                out.write(("HTTP/1.1 206 Partial Content\r\nContent-Length: ${body.size}\r\n" +
+                val length = if (path == "/extra") "" else "Content-Length: ${body.size}\r\n"
+                out.write(("HTTP/1.1 206 Partial Content\r\n$length" +
                     "ETag: \"$etag\"\r\nContent-Range: bytes ${parsed.start}-${parsed.end}/${obj.size}\r\nConnection: close\r\n\r\n").toByteArray())
                 out.write(body)
+                if (path == "/extra") out.write(0)
             } else {
                 out.write("HTTP/1.1 200 OK\r\nContent-Length: ${obj.size}\r\nConnection: close\r\n\r\n".toByteArray())
                 out.write(obj)
@@ -209,6 +211,30 @@ class LoopbackDecryptServerTest {
             assertEquals("bytes */5000", bad.headers["content-range"])
 
             assertEquals(404, get(url.substringBeforeLast('/') + "/deadbeef").status)
+        } finally {
+            server.stop()
+        }
+    }
+
+    @Test fun encryptedSeekRejectsLargeWholeResponsesAndChangedSizes() {
+        val v = vectors.first { it.name == "default_chunk_two_chunks" }
+        val plain = patternPlaintext(18 * v.chunkSize)
+        val encrypted = PrismCrypt.encryptAll(v.fileKey(), plain)
+        val params = v.params().copy(ciphertextSize = encrypted.size.toLong(), plaintextSize = plain.size.toLong())
+        val server = LoopbackDecryptServer()
+        try {
+            server.start()
+            fun seek(path: String): Resp {
+                objects[path] = if (path == "/resized") encrypted + 0.toByte() else encrypted
+                return get(server.register(s3Url(path), params, "video/mp4"), "bytes=-32")
+            }
+            val good = seek("/range")
+            assertEquals(206, good.status)
+            assertArrayEquals(plain.copyOfRange(plain.size - 32, plain.size), good.body)
+            for (path in listOf("/whole", "/resized", "/extra")) {
+                assertEquals(path, 502, seek(path).status)
+            }
+            assertEquals(4, s3Ranges.size)
         } finally {
             server.stop()
         }

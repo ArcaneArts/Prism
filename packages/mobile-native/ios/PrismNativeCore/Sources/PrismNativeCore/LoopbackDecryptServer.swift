@@ -70,24 +70,11 @@ public struct EncryptedS3RangeReader: PlaintextRangeReader {
             plaintextStart: start, plaintextEnd: endExclusive, chunkSize: params.chunkSize,
             ciphertextSize: params.ciphertextSize)
         if plan.expectedPlaintextLength == 0 { return [] }
-        let (data, status): (Data, Int) = try await link.fetch { url in
-            var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData)
-            request.setValue("bytes=\(plan.ciphertextStart)-\(plan.ciphertextEnd - 1)", forHTTPHeaderField: "Range")
-            let (data, response) = try await session.prismData(for: request)
-            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-            return status == 401 || status == 403 ? nil : (data, status)
+        let ciphertext: Data = try await link.fetch { url in
+            let request = StorageRange(plan.ciphertextStart..<plan.ciphertextEnd, ciphertextSize: params.ciphertextSize)
+            return try await request.load(url, configuration: session.configuration)?.bytes
         }
-        let ciphertext: [UInt8]
-        switch status {
-        case 206:
-            ciphertext = [UInt8](data)
-        case 200 where UInt64(data.count) == params.ciphertextSize:
-            // Origin ignored the Range header; slice locally.
-            ciphertext = [UInt8](data[Int(plan.ciphertextStart)..<Int(plan.ciphertextEnd)])
-        default:
-            throw PrismCryptError.io("S3 range fetch returned HTTP \(status) (\(data.count) bytes)")
-        }
-        return try PrismCrypt.decryptRange(fileKey: fileKey, header: header, plan: plan, ciphertextChunks: ciphertext)
+        return try PrismCrypt.decryptRange(fileKey: fileKey, header: header, plan: plan, ciphertextChunks: [UInt8](ciphertext))
     }
 }
 
