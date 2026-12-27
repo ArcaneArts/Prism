@@ -169,6 +169,8 @@ mod macos {
                 "play",
                 "seek",
                 "subtitle",
+                "hide PGS",
+                "show PGS again",
                 "playing PGS",
                 "cleared PGS",
                 "rewind into PGS",
@@ -203,13 +205,13 @@ mod macos {
                             && frame.red > 0.8
                             && frame.blue < 0.2
                     }
-                    "seek" => {
+                    "seek" | "hide PGS" => {
                         paused
                             && position.abs_diff(2500) < 50
                             && frame.blue > 0.8
                             && frame.red < 0.2
                     }
-                    "subtitle" | "rewind into PGS" => {
+                    "subtitle" | "show PGS again" | "rewind into PGS" => {
                         paused
                             && position.abs_diff(2500) < 50
                             && frame.green > 0.8
@@ -254,7 +256,7 @@ mod macos {
                 engine.seek(2667).unwrap();
             } else if stage == "nudge past cue" {
                 engine.seek(500).unwrap();
-            } else if stage == "seek" || stage == "play" {
+            } else if matches!(stage, "seek" | "play" | "hide PGS") {
                 let sidecar_id = sidecar.map(|_| "overlay");
                 let overlay = engine
                     .tracks()
@@ -275,6 +277,8 @@ mod macos {
                     engine.set_subtitle_track(Some(overlay.id)).unwrap();
                 }
             } else if stage == "subtitle" && sidecar.is_none() {
+                engine.set_subtitle_track(None).unwrap();
+            } else if stage == "show PGS again" {
                 engine.set_rate(0.25).unwrap();
                 engine.play().unwrap();
             } else if stage == "subtitle" || stage == "rewind into PGS" {

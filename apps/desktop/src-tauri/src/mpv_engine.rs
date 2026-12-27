@@ -372,6 +372,9 @@ impl MpvEngine {
             let _ = handle.set_opt_str("input-default-bindings", "no");
             let _ = handle.set_opt_str("input-vo-keyboard", "no");
             let _ = handle.set_opt_str("idle", "yes");
+            // Give local files the same seekable packet cache as network streams.
+            // Otherwise a subtitle refresh can discard the keyframe of a concurrent seek.
+            handle.set_opt_str("demuxer-seekable-cache", "yes")?;
             handle.set_opt_str("keep-open", "yes")?;
             handle.set_opt_str("demuxer-lavf-o", "live_start_index=0")?;
             match &target {
@@ -511,7 +514,24 @@ impl MpvEngine {
             .map(|id| id.to_string())
             .unwrap_or_else(|| "no".into());
         self.handle.set_prop_str("sid", &val)?;
-        Ok(self.handle.read_tracks())
+        let tracks = self.handle.read_tracks();
+        // A paused frame can outlive the demuxer's asynchronous track switch.
+        // Decode it again at the same timestamp with the embedded bitmap selected.
+        if track_id.is_some()
+            && tracks.iter().any(|track| {
+                track.track_type == "sub"
+                    && track.selected
+                    && track.sidecar_id.is_none()
+                    && matches!(
+                        track.codec.as_deref(),
+                        Some("hdmv_pgs_subtitle" | "dvd_subtitle" | "dvb_subtitle")
+                    )
+            })
+            && self.handle.get_prop_str("pause").as_deref() == Some("yes")
+        {
+            self.handle.run_cmd(&["seek", "0", "relative+exact"])?;
+        }
+        Ok(tracks)
     }
 
     pub fn set_volume(&self, volume_0_to_100: f64) -> Result<(), String> {
