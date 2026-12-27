@@ -21,7 +21,7 @@ flow, **partial** means work or proof remains, **unbuilt** means the feature is 
 | Device picker and transfer | Verified: Cycle 112 lists live players for the current account and profile. Cycle 115 verified remote transport, redelivery and expiry. Cycle 116 verified fresh destination authorization, paused queue and track continuity, readiness gating, exact position preservation, denied-destination recovery and source withdrawal with two live clients. Cycle 216 verified retry during a stalled refresh and timeout before readiness. | Test native clients and physical-device handoff separately; keep the web flow in integrated acceptance. |
 | Native and Part B | Partial: see Phases 3–5 §4. Cycles 40–41 and 43 covered simulated receivers. Cycles 55–59 verified real libmpv decode, tracks, seeks, recovery, replay, sidecars and macOS pixels with timed ASS subtitles. Cycles 122–125 and 127 verified CarPlay's AVPlayer engine on macOS and Android Auto's Media3 engine under Robolectric with HLS, local MP3, encrypted MinIO, renewal and synced files. Cycles 126, 128 and 130 verified first sync, repairs, removal and session loss against MinIO. Cycle 132 tested delayed companion linking with a bridge double. Cycle 135 checked raw MinIO ranges and revoked renewal on both clients. Cycle 142 verified desktop command routing using bridge doubles and real headless mpv. Cycle 183 verified the car engines again with local and MinIO audio. Cycle 214 verified macOS video windows and controls without shell library paths. Cycle 244 checked the Mac's sleep assertions with real libmpv. Cycle 267 added opt-in biometric PIN entry and verified fallback with two workers and a phone bridge double. | Test physical media keys, native room drift under 300 ms, PIN prompts, background transfers, packaged mpv controls and sound, TVs, Cast, AirPlay and closed-app car playback on hardware. |
 | Usability and performance | Partial: Phase 6 captured setup and player screens. Cycles 65–66 verified mpv menu contrast and separate HTML5 skip and seek targets at 390/820/1280/1920 px. Cycles 86, 161 and 179 measured catalog latency on 21,200 items. Cycle 179 compared four playback paths through 36 rescans with no stalls. Cycle 219 measured HLS buffering separately from seeks. Cycle 180 reduced Watch, Listen and Read home latency and restored episode numbers. | Check touch, focus and reduced motion across screens and longer play under load. |
-| Integrated acceptance | Verified on `85f4e6a`, 228 cycles in: the unskipped Phase 1–7 chain passed all 37 Phase 7 suite invocations and 12 cleanup audits. | On `460550f` Phases 1–6, the desktop window including paused PGS and all 12 cleanup audits passed. Phase 7.5 stopped waiting for Retry after a corrupt direct video response. Repeat the unskipped chain on the integrated changes. |
+| Integrated acceptance | Verified on `85f4e6a`, 228 cycles in: the unskipped Phase 1–7 chain passed all 37 Phase 7 suite invocations and 12 cleanup audits. | On `460550f` Phases 1–6, the desktop window including paused PGS and all 12 cleanup audits passed. Phase 7.5 stopped waiting for Retry after a corrupt direct video response. Cycle 268 reproduced and fixed the test. Repeat the unskipped chain on the integrated changes. |
 
 ## Open work
 
@@ -5826,3 +5826,19 @@ of the logs. Signing out or switching servers removes saved PINs.
   require their separate fixtures. On real phones, verify fresh prompts,
   biometric lockout, enrollment changes, PIN and password fallback, and
   deletion on sign-out.
+
+## Cycle 268: keep a damaged video damaged through reconnect
+
+The alternate audio test replaced only the first media response with bad
+bytes. In the fifth traced run the worker's one-byte availability check
+also lost its connection. Watch reopened the file at 7.33 seconds, got the
+original healthy video and resumed correctly. The test waited 30 seconds
+for an error that no longer applied. Dropping that check on purpose
+reproduced the timeout.
+
+The test now drops the first check and serves the damaged file through
+exactly one automatic reconnect. It requires a decode error, then restores
+the file before the viewer presses Retry. Six consecutive runs restored
+the original audio track, red frame and French captions at 7.33 seconds.
+All six also released the conversion opened while the viewer was closing
+the player. The cleanup audit passed. Playback code is unchanged.

@@ -301,17 +301,39 @@ def check_recovery(api, page, video, track):
     print(f"[ok] denied fragment stopped HLS, keyboard retry resumed {heard} Hz at {restarted['start_position_ms']} ms")
     video.evaluate("video => { video.pause(); video.currentTime = 7.33; }")
     check_position(video)
-    page.route("**/api/v1/stream/**", lambda route: route.fulfill(
-        status=200, content_type="video/webm", body=b"not a video"), times=1)
+    # A lost reachability check reopens the stream once. Keep the file corrupt
+    # across that reconnect, until the viewer explicitly retries the repair.
+    stream = "**/api/v1/stream/**"
+    damaged = set()
+    probes = []
+
+    def corrupt_file(route):
+        request = route.request
+        if request.resource_type == "media":
+            damaged.add(request.url)
+            route.fulfill(status=200, content_type="video/webm", body=b"not a video")
+        elif request.resource_type == "xhr" and request.headers.get("range") == "bytes=0-0":
+            probes.append(request.url)
+            if len(probes) == 1:
+                route.abort("connectionclosed")
+            else:
+                route.continue_()
+        else:
+            route.continue_()
+
+    page.route(stream, corrupt_file)
     track.select_option("1")
     retry.wait_for(timeout=30_000)
     assert "decode" in page.get_by_role("alert").inner_text()
+    assert len(damaged) == 2 and set(probes) == damaged, (len(damaged), len(probes))
+    page.unroute(stream, corrupt_file)
     with page.expect_response(endpoint) as direct:
         retry.tap()
     assert direct.value.request.post_data_json["audio_stream_index"] == 1
+    assert abs(direct.value.request.post_data_json["start_position_ms"] - 7330) < 120
     check_position(video)
     expect_captions(video, "fr", "Français: Red", 7, 8)
-    print("[ok] corrupt direct response, retry restored the original track and frame")
+    print("[ok] corrupt direct file across one reconnect, retry restored the original track and frame")
 
 
 def check_incompatible_hls(page, video, track):
