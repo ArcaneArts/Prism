@@ -35,16 +35,16 @@ def first_segment(ctx, viewer, job):
     return path, round(path.stat().st_size * 8 / seconds)
 
 
-def growing_watch(ctx, item_id):
-    # WebKit can report time zero while paused with only the live edge buffered.
-    # Keep the first twelve seconds available until the viewer presses Play.
+def growing_watch(ctx, item_id, count=6):
+    # With six segments WebKit can open at the live edge. With three it
+    # can report playing while the clock stays on the first frame.
     receiver = Api(ctx["base"])
     release = Event()
 
     def partial(method, path, **kwargs):
         status, headers, body = receiver(method, path, **kwargs)
         if path.endswith("index.m3u8") and status == 200 and not release.is_set():
-            body = b"#EXTINF:".join(body.split(b"#EXTINF:")[:7])
+            body = b"#EXTINF:".join(body.split(b"#EXTINF:")[:count + 1])
         return status, headers, body
 
     with observe_segments(partial) as (proxy, fragments):
@@ -62,7 +62,21 @@ def watch(ctx, item_id, *, proxy=None, release=None, fragments=None):
     assert direct.value.json()["delivery"] == "worker_stream"
     video = page.get_by_test_id(VIDEO)
     wait_until(lambda: video.evaluate("media => media.readyState >= 2 && media.currentTime > 0.2"), 60, "direct video")
-    video.evaluate("video => { video.pause(); video.playbackRate = 1.25; video.currentTime = 7.33; }")
+    # WebKit can report the new clock while the previous black frame is
+    # still on screen. Require presentation of the target frame before sampling it.
+    video.evaluate("""video => {
+        video.pause();
+        video.playbackRate = 1.25;
+        const presented = (_, frame) => {
+            video.frameTime = frame.mediaTime;
+            if (frame.mediaTime < 7) video.requestVideoFrameCallback(presented);
+        };
+        video.requestVideoFrameCallback(presented);
+        video.currentTime = 7.33;
+    }""")
+    page.wait_for_function("v => v.frameTime >= 7", arg=video.element_handle(), timeout=60_000)
+    frame_time = video.evaluate("v => v.frameTime")
+    assert abs(frame_time - 7.33) < 0.12, frame_time
     check_position(video)
     choose_captions(video, "fr")
     expect_captions(video, "fr", "Français: Red", 7, 8)
@@ -152,6 +166,8 @@ def watch(ctx, item_id, *, proxy=None, release=None, fragments=None):
     first_play = next(at for event, at in playing[7] if event == "play")
     assert first_play < 0.12, playing
     if proxy:
+        seeks = [at for event, at in playing[7] if event == "seeking"]
+        assert len(seeks) <= 1 and all(at < 0.12 for at in seeks), playing
         wait_until(lambda: video.evaluate("media => Number.isFinite(media.duration)"), 60, "completed playlist")
     assert len(requests) == 1 and requests[0].url == ctx["base"] + copy["native_hls_url"]
     close_player(page, sessions, stopped, 2)
@@ -232,4 +248,6 @@ def listen(ctx, prepared):
 if __name__ == "__main__" and on_macos("explaining a failed conversion in WebKit", APPLE_HLS):
     run_media_test(lambda media: variable_movie(media, native=True), prepare, watch, webkit=True)
     run_media_test(lambda media: variable_movie(media, native=True), prepare, growing_watch, webkit=True)
+    run_media_test(lambda media: variable_movie(media, native=True), prepare,
+                   lambda ctx, item: growing_watch(ctx, item, count=3), webkit=True)
     run_media_test(library, tracks, listen, webkit=True)

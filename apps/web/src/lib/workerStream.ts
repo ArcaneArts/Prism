@@ -87,6 +87,28 @@ function secondsAhead(media: HTMLMediaElement): number {
   return 0;
 }
 
+/** WebKit can fire "playing" again as a growing playlist finishes, yet
+ * stay on the opening frame with a full buffer. Seek within that frame
+ * once, only after the clock has actually failed to advance. */
+export function watchNativeHlsStart(media: HTMLMediaElement, signal: AbortSignal) {
+  const src = media.src;
+  let timer: number | undefined;
+  let recovered = false;
+  const cancel = () => window.clearTimeout(timer);
+  media.addEventListener("playing", () => {
+    cancel();
+    if (recovered || media.currentTime >= 0.001) return;
+    timer = window.setTimeout(() => {
+      if (media.src !== src || media.paused || media.ended || media.error || media.seeking || media.playbackRate <= 0) return;
+      if (media.currentTime >= 0.001 || media.readyState < media.HAVE_FUTURE_DATA || secondsAhead(media) < 0.001) return;
+      recovered = true;
+      media.currentTime = 0.001;
+    }, STALL_CHECK_MS);
+  }, { signal });
+  for (const event of ["pause", "seeking", "waiting", "ended", "error"]) media.addEventListener(event, cancel, { signal });
+  signal.addEventListener("abort", cancel, { once: true });
+}
+
 interface QuietPlayer {
   media: HTMLMediaElement;
   durationMs: number;

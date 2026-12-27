@@ -1,7 +1,7 @@
 import type { PlaybackSessionResponse } from "@prism/api-client";
 import { bindNativeHlsTimeline, EARLY_END_MS, mediaPositionMs } from "@prism/player";
 import { prismClient } from "./store";
-import { CONNECTION_LOST, MAX_FAILURE_BYTES, askWorker, awaitWorker, cleared, unreachable, watchQuietPlayer } from "./workerStream";
+import { CONNECTION_LOST, MAX_FAILURE_BYTES, askWorker, awaitWorker, cleared, unreachable, watchNativeHlsStart, watchQuietPlayer } from "./workerStream";
 
 interface WorkerHlsOptions {
   media: HTMLMediaElement;
@@ -132,6 +132,7 @@ export async function attachWorkerHls({
     signal.addEventListener("abort", () => media.removeAttribute("data-native-hls"), { once: true });
     media.src = url;
     bindNativeHlsTimeline(media, { startMs, durationMs, targetMs, reopen, signal });
+    if (targetMs === startMs) watchNativeHlsStart(media, signal);
     return;
   }
 

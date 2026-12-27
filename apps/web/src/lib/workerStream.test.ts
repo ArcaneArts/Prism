@@ -1,9 +1,54 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { watchWorkerFile } from "./workerStream";
+import { watchNativeHlsStart, watchWorkerFile } from "./workerStream";
 
 afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllGlobals();
+});
+
+function nativeStart() {
+  vi.useFakeTimers();
+  vi.stubGlobal("window", globalThis);
+  const controller = new AbortController();
+  const buffered: TimeRanges = { length: 1, start: () => 0, end: () => 16.58 };
+  const media = Object.assign(new EventTarget(), {
+    src: "replacement.m3u8", currentTime: 0.000003, paused: false, seeking: false, playbackRate: 1.25,
+    readyState: 4, HAVE_FUTURE_DATA: 3, buffered,
+  });
+  watchNativeHlsStart(media as HTMLMediaElement, controller.signal);
+  media.dispatchEvent(new Event("playing"));
+  return { media, controller };
+}
+
+it("gives a buffered native start one same-frame seek only after playing failed to advance", () => {
+  const { media, controller } = nativeStart();
+  media.dispatchEvent(new Event("waiting"));
+  vi.advanceTimersByTime(5000);
+  media.dispatchEvent(new Event("playing"));
+  vi.advanceTimersByTime(3999);
+  expect(media.currentTime).toBe(0.000003);
+  vi.advanceTimersByTime(1);
+  expect(media.currentTime).toBe(0.001);
+  media.currentTime = 0;
+  media.dispatchEvent(new Event("playing"));
+  vi.advanceTimersByTime(5000);
+  expect(media.currentTime).toBe(0);
+  controller.abort();
+});
+
+it("leaves ordinary playback, pause, empty buffers, seeks and replaced native sources alone", () => {
+  for (const state of [
+    { currentTime: 1 }, { paused: true }, { readyState: 2 }, { buffered: { length: 0 } },
+    { seeking: true }, { src: "another.m3u8" }, { playbackRate: 0 }, { ended: true }, { error: { code: 2 } }, null,
+  ]) {
+    const { media, controller } = nativeStart();
+    if (state) Object.assign(media, state);
+    else controller.abort();
+    const before = media.currentTime;
+    vi.advanceTimersByTime(5000);
+    expect(media.currentTime).toBe(before);
+    controller.abort();
+  }
 });
 
 function playback() {
