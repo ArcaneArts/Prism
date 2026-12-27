@@ -12,7 +12,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
-use futures_util::TryStreamExt;
+use futures_util::{StreamExt, TryStreamExt, stream};
 use prism_crypto::{
     PRISM_CRYPT_HEADER_LEN, PRISM_CRYPT_TAG_LEN, PrismCryptFileKey, PrismCryptHeader,
     decrypt_chunk, map_plaintext_range_to_ciphertext,
@@ -23,7 +23,7 @@ use tokio::fs::File;
 use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::sync::{RwLock, watch};
-use tokio_util::io::StreamReader;
+use tokio_util::io::{ReaderStream, StreamReader};
 use tower_http::cors::{Any, CorsLayer};
 
 #[derive(Debug, Clone)]
@@ -392,56 +392,47 @@ async fn serve_decrypted_stream(
         }
     };
 
-    // 1. Prefer decrypted local offline cache when available (zero S3 egress!)
     let cached_path = cache_path_for(&state.cache_dir, entry.decryption.source_object_id);
-    if let Ok(bytes) = read_file_slice(&cached_path, total_size, start, end).await {
-        return build_range_response(
-            bytes,
-            start,
-            end,
-            total_size,
-            is_partial,
-            &entry.content_type,
-        );
-    }
-
-    // 2. Otherwise fetch only the aligned ciphertext chunks directly from S3 and decrypt in Rust!
-    match fetch_and_decrypt_range(&state.http, &entry, start, end).await {
-        Ok(bytes) => build_range_response(
-            bytes,
-            start,
-            end,
-            total_size,
-            is_partial,
-            &entry.content_type,
-        ),
-        Err(err) => (
-            StatusCode::BAD_GATEWAY,
-            format!("loopback S3 decrypt failed: {err}"),
-        )
-            .into_response(),
-    }
-}
-
-async fn read_file_slice(
-    path: &Path,
-    total_size: u64,
-    start: u64,
-    end: u64,
-) -> std::io::Result<Vec<u8>> {
-    let mut file = File::open(path).await?;
-    if file.metadata().await?.len() != total_size {
-        return Err(std::io::Error::other("incomplete offline copy"));
-    }
-    let len = if end >= start {
-        (end - start + 1) as usize
+    let body = if total_size == 0 {
+        Body::empty()
+    } else if let Ok(mut file) = File::open(cached_path).await
+        && file
+            .metadata()
+            .await
+            .is_ok_and(|m| m.is_file() && m.len() == total_size)
+        && file.seek(std::io::SeekFrom::Start(start)).await.is_ok()
+    {
+        Body::from_stream(ReaderStream::new(file.take(end - start + 1)))
     } else {
-        0
+        // Players often ask for bytes=N-. Authenticate the first window before
+        // committing headers, then let the player drive each subsequent read.
+        let windows = stream::try_unfold(
+            (state.http, entry.clone(), start),
+            move |(http, entry, pos)| async move {
+                if pos > end {
+                    return Ok::<_, anyhow::Error>(None);
+                }
+                let chunk = u64::from(entry.decryption.chunk_size_bytes);
+                anyhow::ensure!(chunk > 0, "invalid chunk size");
+                let last = end.min(pos.saturating_add(16 * chunk - pos % chunk - 1));
+                let data = fetch_and_decrypt_range(&http, &entry, pos, last).await?;
+                Ok(Some((data, (http, entry, last + 1))))
+            },
+        );
+        let mut windows = windows.boxed();
+        let Ok(Some(first)) = windows.try_next().await else {
+            return (StatusCode::BAD_GATEWAY, "loopback read failed").into_response();
+        };
+        Body::from_stream(stream::once(async move { Ok(first) }).chain(windows))
     };
-    file.seek(std::io::SeekFrom::Start(start)).await?;
-    let mut buf = vec![0u8; len];
-    file.read_exact(&mut buf).await?;
-    Ok(buf)
+    build_range_response(
+        body,
+        start,
+        end,
+        total_size,
+        is_partial,
+        &entry.content_type,
+    )
 }
 
 fn parse_file_key(dec: &S3DecryptionParamsDto) -> anyhow::Result<PrismCryptFileKey> {
@@ -477,18 +468,37 @@ async fn fetch_and_decrypt_range(
     )
     .map_err(|e| anyhow::anyhow!("range plan error: {e}"))?;
 
-    let s3_range = format!(
-        "bytes={}-{}",
-        plan.ciphertext_range.start,
-        plan.ciphertext_range.end.saturating_sub(1)
-    );
-    let resp = http
+    let range = &plan.ciphertext_range;
+    let offsets = format!("{}-{}", range.start, range.end - 1);
+    let mut resp = http
         .get(&entry.presigned_url)
-        .header(header::RANGE, s3_range)
+        .header(header::RANGE, format!("bytes={offsets}"))
+        .header(header::ACCEPT_ENCODING, "identity")
         .send()
-        .await?
-        .error_for_status()?;
-    let ct_slice = resp.bytes().await?;
+        .await
+        .map_err(reqwest::Error::without_url)?;
+    let expected = usize::try_from(range.end - range.start)?;
+    let content_range = format!("bytes {offsets}/{}", dec.ciphertext_size_bytes);
+    anyhow::ensure!(
+        resp.status() == StatusCode::PARTIAL_CONTENT
+            && resp
+                .headers()
+                .get(header::CONTENT_RANGE)
+                .is_some_and(|h| h == &content_range)
+            && resp
+                .content_length()
+                .is_none_or(|length| length == expected as u64),
+        "storage did not return the requested range"
+    );
+    let mut ct_slice = Vec::with_capacity(expected);
+    while let Some(bytes) = resp.chunk().await.map_err(reqwest::Error::without_url)? {
+        anyhow::ensure!(
+            bytes.len() <= expected - ct_slice.len(),
+            "oversized storage response"
+        );
+        ct_slice.extend_from_slice(&bytes);
+    }
+    anyhow::ensure!(ct_slice.len() == expected, "incomplete storage response");
 
     let chunk_size = dec.chunk_size_bytes as usize;
     let encrypted_chunk_stride = chunk_size + PRISM_CRYPT_TAG_LEN;
@@ -528,7 +538,7 @@ async fn fetch_and_decrypt_range(
 }
 
 fn build_range_response(
-    bytes: Vec<u8>,
+    body: Body,
     start: u64,
     end: u64,
     total_size: u64,
@@ -543,7 +553,10 @@ fn build_range_response(
         })
         .header(header::CONTENT_TYPE, content_type)
         .header(header::ACCEPT_RANGES, "bytes")
-        .header(header::CONTENT_LENGTH, bytes.len());
+        .header(
+            header::CONTENT_LENGTH,
+            if total_size == 0 { 0 } else { end - start + 1 },
+        );
     if is_partial {
         builder = builder.header(
             header::CONTENT_RANGE,
@@ -551,7 +564,7 @@ fn build_range_response(
         );
     }
     builder
-        .body(Body::from(bytes))
+        .body(body)
         .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
 }
 

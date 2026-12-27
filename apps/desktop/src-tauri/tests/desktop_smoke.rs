@@ -541,3 +541,141 @@ async fn desktop_download_authenticates_empty_and_exact_chunk_files_and_redacts_
     let _ = origin.await;
     server.shutdown().await;
 }
+
+#[tokio::test]
+async fn loopback_streams_open_ended_seeks_in_bounded_authenticated_windows() {
+    use axum::{
+        Router,
+        body::Body,
+        http::{HeaderMap, StatusCode, header},
+        response::Response,
+        routing::get,
+    };
+    use std::sync::{Arc, Mutex};
+
+    let dir = tempfile::tempdir().unwrap();
+    let server = LoopbackDecryptorServer::start(dir.path().to_owned())
+        .await
+        .unwrap();
+    let chunk = PRISM_CRYPT_DEFAULT_CHUNK_SIZE as usize;
+    let plain: Vec<u8> = (0..(35 * chunk + 93)).map(|i| (i % 251) as u8).collect();
+    let key = PrismCryptFileKey::generate(PRISM_CRYPT_DEFAULT_CHUNK_SIZE).unwrap();
+    let data = bytes::Bytes::from(encrypt_all(&key, &plain).unwrap());
+    let params = S3DecryptionParamsDto {
+        source_object_id: Uuid::now_v7(),
+        cipher_suite: CipherSuite::Aes256GcmV1,
+        chunk_size_bytes: PRISM_CRYPT_DEFAULT_CHUNK_SIZE,
+        plaintext_size_bytes: plain.len() as u64,
+        ciphertext_size_bytes: data.len() as u64,
+        file_salt_b64: STANDARD.encode(key.salt),
+        file_key_b64: STANDARD.encode(key.key),
+    };
+    let ranges = Arc::new(Mutex::new(Vec::new()));
+    let requests = ranges.clone();
+    let resume = Arc::new(tokio::sync::Notify::new());
+    let gate = resume.clone();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let app = Router::new().route(
+        "/{mode}",
+        get(
+            move |axum::extract::Path(mode): axum::extract::Path<String>, headers: HeaderMap| {
+                let data = data.clone();
+                let requests = requests.clone();
+                let gate = gate.clone();
+                async move {
+                    let (start, end) = headers[header::RANGE]
+                        .to_str()
+                        .unwrap()
+                        .strip_prefix("bytes=")
+                        .unwrap()
+                        .split_once('-')
+                        .unwrap();
+                    let start = start.parse::<usize>().unwrap();
+                    let end = end.parse::<usize>().unwrap();
+                    if mode == "ignored" {
+                        return Response::new(Body::from(data));
+                    }
+                    if mode == "denied" {
+                        return Response::builder()
+                            .status(StatusCode::FORBIDDEN)
+                            .body(Body::empty())
+                            .unwrap();
+                    }
+                    if mode == "stream" {
+                        requests.lock().unwrap().push((start, end));
+                        if start == 64 + 16 * (chunk + 16) {
+                            gate.notified().await;
+                        }
+                    }
+                    let last = if mode == "extra" { end + 1 } else { end };
+                    Response::builder()
+                        .status(StatusCode::PARTIAL_CONTENT)
+                        .header(
+                            header::CONTENT_RANGE,
+                            format!("bytes {start}-{end}/{}", data.len()),
+                        )
+                        .body(Body::from(data.slice(start..=last)))
+                        .unwrap()
+                }
+            },
+        ),
+    );
+    let origin = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let http = reqwest::Client::builder()
+        .timeout(Duration::from_secs(10))
+        .build()
+        .unwrap();
+    let url = server
+        .register_stream(
+            format!("http://{addr}/stream"),
+            params.clone(),
+            "video/mp4".into(),
+        )
+        .await;
+    let mut reply = http
+        .get(&url)
+        .header("Range", "bytes=123-")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(reply.status(), StatusCode::PARTIAL_CONTENT);
+    assert_eq!(reply.content_length(), Some(plain.len() as u64 - 123));
+    let first = reply.chunk().await.unwrap().unwrap();
+    assert_eq!(first.as_ref(), &plain[123..123 + first.len()]);
+    resume.notify_one();
+    assert_eq!(
+        reply.bytes().await.unwrap().as_ref(),
+        &plain[123 + first.len()..]
+    );
+    let stride = chunk + 16;
+    let second = 64 + 16 * stride;
+    let third = 64 + 32 * stride;
+    assert_eq!(
+        *ranges.lock().unwrap(),
+        [
+            (64, second - 1),
+            (second, third - 1),
+            (third, params.ciphertext_size_bytes as usize - 1)
+        ]
+    );
+    for mode in ["ignored", "extra", "denied"] {
+        let url = server
+            .register_stream(
+                format!("http://{addr}/{mode}?signature=private"),
+                params.clone(),
+                "video/mp4".into(),
+            )
+            .await;
+        let reply = http
+            .get(url)
+            .header("Range", "bytes=0-31")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(reply.status(), StatusCode::BAD_GATEWAY, "{mode}");
+        assert!(!reply.text().await.unwrap().contains("private"));
+    }
+    origin.abort();
+    server.shutdown().await;
+}
