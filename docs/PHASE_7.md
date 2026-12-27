@@ -22,6 +22,7 @@ flow, **partial** means work or proof remains, **unbuilt** means the feature is 
 | Native and Part B | Partial: see Phases 3–5 §4. Cycles 40–41 and 43 covered simulated receivers. Cycles 55–59 verified real libmpv decode, tracks, seeks, recovery, replay, sidecars and macOS pixels with timed ASS subtitles. Cycles 122–125 and 127 verified CarPlay's AVPlayer engine on macOS and Android Auto's Media3 engine under Robolectric with HLS, local MP3, encrypted MinIO, renewal and synced files. Cycles 126, 128 and 130 verified first sync, repairs, removal and session loss against MinIO. Cycle 132 tested delayed companion linking with a bridge double. Cycle 135 checked raw MinIO ranges and revoked renewal on both clients. Cycle 142 verified desktop command routing using bridge doubles and real headless mpv. Cycle 183 verified the car engines again with local and MinIO audio. Cycle 214 verified macOS video windows and controls without shell library paths. Cycle 244 checked the Mac's sleep assertions with real libmpv. Cycle 267 added opt-in biometric PIN entry and verified fallback with two workers and a phone bridge double. Cycle 269 connected the phone lock screen to Watch and verified room control permissions with a Capacitor double. | Test physical media keys, native room drift under 300 ms, PIN prompts, background transfers, packaged mpv controls and sound, TVs, Cast, AirPlay and closed-app car playback on hardware. |
 | Usability and performance | Partial: Phase 6 captured setup and player screens. Cycles 65–66 verified mpv menu contrast and separate HTML5 skip and seek targets at 390/820/1280/1920 px. Cycles 86, 161 and 179 measured catalog latency on 21,200 items. Cycle 179 compared four playback paths through 36 rescans with no stalls. Cycle 219 measured HLS buffering separately from seeks. Cycle 180 reduced Watch, Listen and Read home latency and restored episode numbers. | Check touch, focus and reduced motion across screens and longer play under load. |
 | Integrated acceptance | Verified on `85f4e6a`, 228 cycles in: the unskipped Phase 1–7 chain passed all 37 Phase 7 suite invocations and 12 cleanup audits. | On `460550f` Phases 1–6, the desktop window including paused PGS and all 12 cleanup audits passed. Phase 7.5 stopped waiting for Retry after a corrupt direct video response. Cycle 268 reproduced and fixed the test. Repeat the unskipped chain on the integrated changes. |
+| Linux CI | Cycle 270 reproduced two races in test setup and verified both fixes with delayed database jobs. | Check the full Linux run and investigate any repeat of the bootstrap error. |
 
 ## Open work
 
@@ -5866,3 +5867,26 @@ discard late artwork after clearing the player.
   tests, both phone builds and 69 Android JVM tests. This covers the WebView
   player. Physical lock screens, headsets and independent native video clocks
   still need device tests.
+
+## Cycle 270: wait for the attachment scan and local book probes
+
+Linux ran about 28 tests together, many with their own database, worker
+and media tools. With four tests at a time, nextest reported one slow
+test instead of twelve. All four previous failures passed. Three different
+tests failed in that run.
+
+- Delaying the attachment scan reproduced the Pending failure. The scan
+  could repair a simulated older worker's metadata entry before the test
+  inspected it. The test now waits for that source's scan to finish before
+  writing the older entry. It still requires a rescan to repair the entry.
+- Delaying one PDF probe reproduced three ISBN searches instead of two.
+  The test now adds the books after disabling online matching and finishing
+  the attachment scan. It waits for all three probes before enabling
+  matching. With the same delays both tests passed and the provider saw
+  exactly two searches.
+- A separate ISBN test received HTTP 500 during account setup. The cause
+  is unknown. The harness now reports the API error on failure and keeps
+  successful responses containing tokens out of the log.
+
+All 13 online matching and Pending tests passed locally, as did strict
+Clippy for both targets. Identification and provider behavior are unchanged.

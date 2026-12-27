@@ -152,7 +152,7 @@ impl Harness {
         .unwrap();
         let base = format!("http://{}", worker.local_addr);
         let http = reqwest::Client::new();
-        let admin: AuthResponse = http
+        let bootstrap = http
             .post(format!("{base}/api/v1/auth/bootstrap"))
             .json(&BootstrapRequest {
                 setup_token: None,
@@ -163,12 +163,13 @@ impl Harness {
             })
             .send()
             .await
-            .unwrap()
-            .error_for_status()
-            .unwrap()
-            .json()
-            .await
             .unwrap();
+        let status = bootstrap.status();
+        if !status.is_success() {
+            let error = bootstrap.json::<prism_protocol::ApiErrorResponse>().await;
+            panic!("POST /api/v1/auth/bootstrap: {status} {error:?}");
+        }
+        let admin: AuthResponse = bootstrap.json().await.unwrap();
         let token = admin.access_token;
         let source: SourceDto = http
             .post(format!("{base}/api/v1/admin/sources"))
@@ -259,6 +260,25 @@ impl Harness {
         let text = resp.text().await.unwrap();
         assert!(status.is_success(), "PUT {path}: {status} {text}");
         serde_json::from_str(&text).unwrap_or(serde_json::Value::Null)
+    }
+
+    /// Attaching the source queues a scan. A manual scan can finish before that job even starts.
+    pub async fn wait_for_initial_scan(&self) {
+        tokio::time::timeout(Duration::from_secs(60), async {
+            while !sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS (SELECT 1 FROM jobs WHERE job_type = 'scan_source'
+                 AND payload->>'source_id' = $1 AND state = 'succeeded')",
+            )
+            .bind(self.source.id.to_string())
+            .fetch_one(self.worker.state.db.pool())
+            .await
+            .unwrap()
+            {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .expect("source attachment scan did not finish");
     }
 
     pub async fn scan(&self) {

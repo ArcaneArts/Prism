@@ -78,7 +78,7 @@ async fn metadata_json_is_a_sidecar_not_pending() {
     std::fs::write(clips.join("Launch.info.json"), b"{}").unwrap();
 
     let h = Harness::start(media.path(), None).await;
-    h.scan().await;
+    h.wait_for_initial_scan().await;
     let pool = h.worker.state.db.pool().clone();
     let kind = |name: &'static str| {
         let pool = pool.clone();

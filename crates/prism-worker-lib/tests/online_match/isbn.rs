@@ -93,9 +93,6 @@ async fn only_verified_isbn_names_leave_pending_after_online_matching_is_enabled
         "9780140328721.pdf",
         "978-0-306-40615-8.pdf",
     ];
-    for filename in filenames {
-        write_pdf(&media.path().join(filename), &[(10, "42")], &[]);
-    }
     let (mock, seen) = start_mock().await;
     let worker = Harness::start(media.path(), Some(&mock)).await;
     worker
@@ -104,7 +101,13 @@ async fn only_verified_isbn_names_leave_pending_after_online_matching_is_enabled
             json!({"online_metadata_enabled": false}),
         )
         .await;
+    worker.wait_for_initial_scan().await;
+    for filename in filenames {
+        write_pdf(&media.path().join(filename), &[(10, "42")], &[]);
+    }
     worker.scan().await;
+    // Read lists each book before its probe decides whether to queue an online lookup.
+    common::wait_for_probes(&worker, 3).await;
     let books = wait_until("untitled books in Read", || async {
         let read: ReadHomeResponse = worker.get("/api/v1/read/home").await;
         (read.all_books.len() == 3).then_some(read.all_books)
