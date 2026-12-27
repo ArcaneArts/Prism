@@ -11,6 +11,7 @@ import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
 import android.support.v4.media.MediaMetadataCompat
 import android.support.v4.media.session.MediaSessionCompat
@@ -37,7 +38,7 @@ class BackgroundAudioService : Service() {
         val positionMs: Long?,
         val playbackRate: Float,
         val playing: Boolean,
-        val spokenWord: Boolean,
+        val skipByTime: Boolean,
     )
 
     /** `(action, intervalSeconds, positionMs)` */
@@ -77,6 +78,8 @@ class BackgroundAudioService : Service() {
             current = null
             nowPlayingListener?.invoke(null)
             context.stopService(Intent(context, BackgroundAudioService::class.java))
+            // Pausing detached this notification from the foreground service.
+            context.getSystemService(NotificationManager::class.java).cancel(NOTIFICATION_ID)
         }
     }
 
@@ -91,7 +94,7 @@ class BackgroundAudioService : Service() {
         val nm = getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(
             NotificationChannel(CHANNEL_ID, "Playback", NotificationManager.IMPORTANCE_LOW).apply {
-                description = "Prism music, audiobook and podcast playback controls"
+                description = "Prism audio and video playback controls"
                 setShowBadge(false)
             },
         )
@@ -115,7 +118,7 @@ class BackgroundAudioService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_COMMAND) {
+        if (current != null && intent?.action == ACTION_COMMAND) {
             when (val cmd = intent.getStringExtra(EXTRA_COMMAND)) {
                 "skipForward" -> dispatch(cmd, 30)
                 "skipBackward" -> dispatch(cmd, 15)
@@ -144,7 +147,7 @@ class BackgroundAudioService : Service() {
 
         val base = PlaybackStateCompat.ACTION_PLAY or PlaybackStateCompat.ACTION_PAUSE or
             PlaybackStateCompat.ACTION_PLAY_PAUSE or PlaybackStateCompat.ACTION_SEEK_TO or PlaybackStateCompat.ACTION_STOP
-        val actions = if (info.spokenWord) {
+        val actions = if (info.skipByTime) {
             base or PlaybackStateCompat.ACTION_FAST_FORWARD or PlaybackStateCompat.ACTION_REWIND
         } else {
             base or PlaybackStateCompat.ACTION_SKIP_TO_NEXT or PlaybackStateCompat.ACTION_SKIP_TO_PREVIOUS
@@ -186,7 +189,7 @@ class BackgroundAudioService : Service() {
         } else {
             NotificationCompat.Action(android.R.drawable.ic_media_play, "Play", commandIntent("play", 2))
         }
-        val (left, right) = if (info.spokenWord) {
+        val (left, right) = if (info.skipByTime) {
             NotificationCompat.Action(android.R.drawable.ic_media_rew, "Back 15 seconds", commandIntent("skipBackward", 1)) to
                 NotificationCompat.Action(android.R.drawable.ic_media_ff, "Forward 30 seconds", commandIntent("skipForward", 3))
         } else {
@@ -213,12 +216,14 @@ class BackgroundAudioService : Service() {
 
     private fun loadArtwork(info: NowPlaying) {
         val url = info.artworkUrl
-        if (url == null || url == artworkUrl) return
+        if (url == artworkUrl) return
         artworkUrl = url
         artwork = null
+        if (url == null) return
         artworkLoader.execute {
-            val bmp = runCatching { URL(url).openStream().use { BitmapFactory.decodeStream(it) } }.getOrNull()
-            if (bmp != null && artworkUrl == url) {
+            val bmp = runCatching { URL(url).openStream().use { BitmapFactory.decodeStream(it) } }.getOrNull() ?: return@execute
+            Handler(mainLooper).post {
+                if (artworkUrl != url) return@post
                 artwork = bmp
                 current?.let { publish(it) }
             }
@@ -229,6 +234,7 @@ class BackgroundAudioService : Service() {
 
     override fun onDestroy() {
         running = false
+        artworkUrl = null
         session.isActive = false
         session.release()
         artworkLoader.shutdownNow()

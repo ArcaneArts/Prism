@@ -7,7 +7,7 @@ sys.dont_write_bytecode = True
 
 from playwright.sync_api import expect
 
-from player_ui import MEDIA_KEYS, desktop_key
+from player_ui import MEDIA_KEYS, MOBILE_COMMANDS, desktop_key
 from run_phase6_web_e2e import FILM, LONG_ALBUM, audio, go, listen_item, play_until, sign_in, wait_until, webm
 from run_phase7_audio_e2e import attach_meter, hear, run_media_test, started_near, take_request
 from run_phase7_listen_e2e import SESSION, attach_listen_meter
@@ -412,6 +412,99 @@ def desktop_controls(ctx, _items):
     print("[ok] Desktop keys and Now Playing followed the song, video, paused queue, Next, Previous and Stop")
 
 
+def phone_controls(ctx, _items):
+    api = ctx["api"]
+    password = "phone-room-password"
+    user = api("POST", "/api/v1/admin/users", {
+        "username": "viewer", "display_name": "Viewer", "password": password, "is_admin": False,
+    })
+    api("PUT", f"/api/v1/admin/users/{user['id']}/permissions", {"permissions": [
+        {"library_id": ctx["library_id"], "access_level": "read", "can_delete": False, "can_download": False},
+    ]})
+    first, host, _ = sign_in(ctx, "phone-host")
+    second, guest, _ = sign_in(ctx, "phone-guest", "viewer", password)
+    phones = (host, guest)
+
+    def metadata(page, title, playing):
+        page.wait_for_function("""([title, playing, video]) =>
+            remoteCommands.size === 1 && window.nowPlaying?.title === title &&
+            nowPlaying.playing === playing && nowPlaying.video === video""", arg=[title, playing, title == FILM])
+
+    def press(page, action, **args):
+        page.evaluate("""event => {
+            if (remoteCommands.size !== 1) throw Error('Wrong number of phone listeners');
+            remoteCommands.values().next().value(event);
+        }""", {"action": action, **args})
+
+    def paused_at(page, seconds):
+        page.wait_for_function("""seconds => {
+            const video = document.querySelector('[data-testid=prism-video-element]');
+            return video?.paused && !video.seeking && Math.abs(video.currentTime - seconds) < .12 &&
+                Math.abs(window.nowPlaying?.positionMs - seconds * 1000) < 120;
+        }""", arg=seconds)
+
+    try:
+        for page in phones:
+            page.add_init_script(MOBILE_COMMANDS)
+            page.reload(wait_until="networkidle")
+        start_album(host)
+        metadata(host, SONG, True)
+        start_movie(host)
+        metadata(host, FILM, True)
+        song = host.get_by_test_id("prism-audio-element")
+        position = song.evaluate("audio => audio.currentTime")
+        press(host, "pause")
+        metadata(host, FILM, False)
+        press(host, "seek", positionMs=7100)
+        paused_at(host, 7.1)
+        host.evaluate("window.soloKey = remoteCommands.values().next().value; void 0")
+        host.get_by_test_id("watch-party-btn").click()
+        code = host.get_by_test_id("watch-party-invite-code").inner_text().strip()
+        go(guest, "watch", "home")
+        guest.get_by_test_id("join-watch-party-open").click()
+        guest.get_by_test_id("join-watch-party-input").fill(code)
+        guest.get_by_test_id("join-watch-party-btn").click()
+        guest.get_by_test_id("wp-host-only-note").wait_for()
+        for page in phones:
+            metadata(page, FILM, False)
+        press(host, "seek", positionMs=12500)
+        for page in phones:
+            paused_at(page, 12.5)
+        host.evaluate("soloKey({action:'play'})")
+        press(guest, "seek", positionMs=23000)
+        press(guest, "play")
+        host.get_by_test_id("watch-party-open-controls").click()
+        expect(guest.get_by_test_id("wp-play-btn")).to_be_enabled()
+        for page in phones:
+            paused_at(page, 12.5)
+        press(guest, "skipForward", intervalSeconds=3)
+        for page in phones:
+            paused_at(page, 15.5)
+        press(guest, "play")
+        for page in phones:
+            play_until(page, "prism-video-element", 15.8)
+            metadata(page, FILM, True)
+        press(host, "stop")
+        for page in phones:
+            metadata(page, FILM, False)
+        host.evaluate("window.roomKey = remoteCommands.values().next().value; void 0")
+        host.get_by_test_id("wp-end-btn").click()
+        guest.wait_for_function("remoteCommands.size === 0 && window.nowPlaying === null")
+        host.get_by_test_id("watch-party-panel").wait_for(state="detached")
+        host.get_by_test_id("close-player-btn").click()
+        metadata(host, SONG, False)
+        host.evaluate("roomKey({action:'play'})")
+        assert song.evaluate("audio => audio.paused && audio.currentTime") == position
+        press(host, "play")
+        play_until(host, "prism-audio-element", position + .25)
+        press(host, "stop")
+        host.wait_for_function("window.nowPlaying === null")
+        print("[ok] Phone bridge commands followed Watch Together permissions, cleared on closure and returned to Listen")
+    finally:
+        first.close()
+        second.close()
+
+
 def discovery(ctx, _items):
     api = ctx["api"]
     first, source, _ = sign_in(ctx, "source")
@@ -507,6 +600,7 @@ def discovery(ctx, _items):
     move_queue(ctx)
     playback_focus(ctx, _items)
     desktop_controls(ctx, _items)
+    phone_controls(ctx, _items)
     room_profile_switch(ctx, _items)
 
 

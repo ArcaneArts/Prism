@@ -118,7 +118,7 @@ export function initMobileBridge(): boolean {
   return true;
 }
 
-export function listenForMobileCommands(profile: AbortSignal) {
+export function listenForMobileCommands(profile: AbortSignal, target = audioRemoteCommandTarget) {
   if (window.__PRISM_PLATFORM__?.runtime !== "mobile") return;
-  return wireRemoteCommands(PrismNative, audioRemoteCommandTarget, profile);
+  return wireRemoteCommands(PrismNative, target, profile);
 }

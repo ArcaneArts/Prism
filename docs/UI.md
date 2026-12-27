@@ -397,6 +397,10 @@ Listen's audio bookmarks reuse Read's `AnnotationsPanel`, the one cross-feature 
   place. Next and Previous leave the paused music queue alone until you close Watch.
   In Listen, Stop clears Now Playing. While watching, the audio bar doesn't accept
   keyboard focus or appear as a second player in the device picker.
+- The phone lock screen follows the foreground player too. Video gets timed skips
+  instead of track changes. Watch Together sends these controls to the room, so
+  only the host can change playback until they open the controls to guests.
+  Disconnecting clears the room's controls. Closing Watch returns to Listen paused.
 - The next song, audiobook part or episode goes to the TV as well (`onEnded` in `useCasting`), and
   the session closes after the last one. Meanwhile the mini player's controls work the TV and show
   its position.

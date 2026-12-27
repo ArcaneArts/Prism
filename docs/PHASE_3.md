@@ -421,7 +421,9 @@ Rules compile to parameterized SQL in `prism-db` and are evaluated server-side.
 ---
 
 ## 4. Deferred to Part B (after real-device testing)
-- Native lock-screen / Now Playing integration for Watch Party sessions (AVPlayer / ExoPlayer).
+- Phase 7 Cycle 269 connected the phone lock screen to Watch Together for the
+  WebView player. Check real lock screens, interruptions and headset buttons
+  on both phones. Standalone native video playback remains separate.
 - Native (non-WebView) player sync on iOS/Android when playing through the loopback decryptor with AVPlayer/ExoPlayer.
 - Real-device validation of Watch Party drift on mobile networks, background audio with normalization gain, and offline annotations sync.
 - Phase 7 Cycle 267 added opt-in PIN storage in iOS Keychain and Android Keystore.

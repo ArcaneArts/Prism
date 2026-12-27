@@ -268,7 +268,8 @@ public class PrismNativePlugin: CAPPlugin, CAPBridgedPlugin {
             positionMs: call.getDouble("positionMs"),
             playbackRate: call.getDouble("playbackRate"),
             playing: call.getBool("playing") ?? false,
-            spokenWord: call.getBool("spokenWord") ?? false)
+            spokenWord: call.getBool("spokenWord") ?? false,
+            video: call.getBool("video") ?? false)
         DispatchQueue.main.async {
             do {
                 #if canImport(CarPlay)

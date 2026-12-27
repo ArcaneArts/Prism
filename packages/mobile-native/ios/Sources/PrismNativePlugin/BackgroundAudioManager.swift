@@ -16,6 +16,7 @@ final class BackgroundAudioManager {
         var playbackRate: Double?
         var playing: Bool
         var spokenWord: Bool
+        var video: Bool
     }
 
     /// `(action, intervalSeconds, positionMs)`
@@ -41,16 +42,20 @@ final class BackgroundAudioManager {
 
     func update(_ info: NowPlaying) throws {
         let session = AVAudioSession.sharedInstance()
-        try session.setCategory(.playback, mode: info.spokenWord ? .spokenAudio : .default, policy: .longFormAudio)
+        if info.video {
+            try session.setCategory(.playback, mode: .moviePlayback)
+        } else {
+            try session.setCategory(.playback, mode: info.spokenWord ? .spokenAudio : .default, policy: .longFormAudio)
+        }
         if info.playing { try session.setActive(true) }
         installCommandsIfNeeded()
-        configureCommands(spokenWord: info.spokenWord)
+        configureCommands(skipByTime: info.spokenWord || info.video)
 
         var np: [String: Any] = [
             MPMediaItemPropertyTitle: info.title,
             MPNowPlayingInfoPropertyPlaybackRate: info.playing ? (info.playbackRate ?? 1.0) : 0.0,
             MPNowPlayingInfoPropertyDefaultPlaybackRate: info.playbackRate ?? 1.0,
-            MPNowPlayingInfoPropertyMediaType: MPNowPlayingInfoMediaType.audio.rawValue,
+            MPNowPlayingInfoPropertyMediaType: (info.video ? MPNowPlayingInfoMediaType.video : .audio).rawValue,
         ]
         if let artist = info.artist { np[MPMediaItemPropertyArtist] = artist }
         if let album = info.album { np[MPMediaItemPropertyAlbumTitle] = album }
@@ -65,6 +70,7 @@ final class BackgroundAudioManager {
     }
 
     func clear() {
+        loadArtwork(nil)
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
         MPNowPlayingInfoCenter.default().playbackState = .stopped
         let center = MPRemoteCommandCenter.shared()
@@ -107,13 +113,13 @@ final class BackgroundAudioManager {
         }
     }
 
-    /// Audiobooks & podcasts get 15s/30s skip buttons; music gets next/previous track.
-    private func configureCommands(spokenWord: Bool) {
+    /// Video, audiobooks and podcasts get timed skips. Music gets next/previous track.
+    private func configureCommands(skipByTime: Bool) {
         let c = MPRemoteCommandCenter.shared()
-        c.skipForwardCommand.isEnabled = spokenWord
-        c.skipBackwardCommand.isEnabled = spokenWord
-        c.nextTrackCommand.isEnabled = !spokenWord
-        c.previousTrackCommand.isEnabled = !spokenWord
+        c.skipForwardCommand.isEnabled = skipByTime
+        c.skipBackwardCommand.isEnabled = skipByTime
+        c.nextTrackCommand.isEnabled = !skipByTime
+        c.previousTrackCommand.isEnabled = !skipByTime
         c.changePlaybackPositionCommand.isEnabled = true
         c.playCommand.isEnabled = true
         c.pauseCommand.isEnabled = true
@@ -121,10 +127,11 @@ final class BackgroundAudioManager {
     }
 
     private func loadArtwork(_ url: URL?) {
-        guard let url, url != currentArtworkUrl else { return }
+        guard url != currentArtworkUrl else { return }
         currentArtworkUrl = url
         currentArtwork = nil
         artworkTask?.cancel()
+        guard let url else { return }
         artworkTask = URLSession.shared.dataTask(with: url) { [weak self] data, _, _ in
             guard let self, let data, let image = UIImage(data: data) else { return }
             let artwork = MPMediaItemArtwork(boundsSize: image.size) { _ in image }

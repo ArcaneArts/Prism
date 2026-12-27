@@ -10,6 +10,7 @@ sys.dont_write_bytecode = True
 
 from playwright.sync_api import expect, sync_playwright
 
+from player_ui import MOBILE_COMMANDS
 from run_phase3_web_e2e import make_pdf
 from run_phase4_web_e2e import Api, go, wait_until
 from run_phase6_web_e2e import ADMIN_PASSWORD, audio, listen_item, play_until, reopened_at, sign_in, start_worker, stop_worker
@@ -335,36 +336,7 @@ def delayed_car_link(ctx):
             "name": "Kids", "avatar": None, "is_kids": True, "max_content_rating": "PG", "allow_unrated": True,
             "max_bitrate_bps": None, "pin": None,
         }, token=token)
-        page.add_init_script("""{
-            window.CapacitorCustomPlatform = { name: 'android' };
-            const methods = ['removeListener', 'getCarLink', 'setCarSession', 'setCarCredentials',
-                'clearCarSession', 'clearNowPlaying', 'wipeOfflineVault', 'clearProfilePins', 'secureClear'];
-            window.carLinks = [];
-            window.nativeCalls = [];
-            window.remoteCommands = new Map();
-            let callbackId = 0;
-            window.Capacitor = {
-                PluginHeaders: [{ name: 'PrismNative', methods: [
-                    { name: 'addListener', rtype: 'callback' }, ...methods.map(name => ({ name, rtype: 'promise' })),
-                ] }],
-                nativeCallback(plugin, method, args, callback) {
-                    const id = String(++callbackId);
-                    if (args.eventName === 'remoteCommand') remoteCommands.set(id, callback);
-                    return id;
-                },
-                async nativePromise(plugin, method, args) {
-                    window.nativeCalls.push(method);
-                    if (method === 'removeListener') remoteCommands.delete(args.callbackId);
-                    if (method === 'getCarLink') return { linkKey: window.car?.linkKey ?? null };
-                    if (method === 'setCarCredentials') {
-                        window.carLinks.push(args.linkKey);
-                        window.car = args;
-                    }
-                    if (method === 'clearCarSession') window.car = null;
-                    if (method === 'clearNowPlaying') throw new Error('No audio service');
-                },
-            };
-        }""")
+        page.add_init_script(MOBILE_COMMANDS + "\nwindow.failClear = true;")
         pending = []
         endpoint = "**/api/v1/auth/companion"
 

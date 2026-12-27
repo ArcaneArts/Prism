@@ -9,6 +9,43 @@ MEDIA_KEYS = """(() => {
 })()"""
 
 
+# Only the Capacitor transport is simulated. Prism registers and removes its own listeners.
+MOBILE_COMMANDS = """{
+    window.CapacitorCustomPlatform = { name: 'android' };
+    const methods = ['removeListener', 'getCarLink', 'setCarSession', 'setCarCredentials',
+        'clearCarSession', 'updateNowPlaying', 'clearNowPlaying', 'wipeOfflineVault', 'clearProfilePins', 'secureClear'];
+    window.carLinks = [];
+    window.nativeCalls = [];
+    window.remoteCommands = new Map();
+    let callbackId = 0;
+    window.Capacitor = {
+        PluginHeaders: [{ name: 'PrismNative', methods: [
+            { name: 'addListener', rtype: 'callback' }, ...methods.map(name => ({ name, rtype: 'promise' })),
+        ] }],
+        nativeCallback(plugin, method, args, callback) {
+            const id = String(++callbackId);
+            if (args.eventName === 'remoteCommand') remoteCommands.set(id, callback);
+            return id;
+        },
+        async nativePromise(plugin, method, args) {
+            window.nativeCalls.push(method);
+            if (method === 'removeListener') remoteCommands.delete(args.callbackId);
+            if (method === 'getCarLink') return { linkKey: window.car?.linkKey ?? null };
+            if (method === 'setCarCredentials') {
+                window.carLinks.push(args.linkKey);
+                window.car = args;
+            }
+            if (method === 'clearCarSession') window.car = null;
+            if (method === 'updateNowPlaying') window.nowPlaying = args;
+            if (method === 'clearNowPlaying') {
+                window.nowPlaying = null;
+                if (window.failClear) throw new Error('No audio service');
+            }
+        },
+    };
+}"""
+
+
 def desktop_key(page, action, **args):
     page.evaluate("detail => window.dispatchEvent(new CustomEvent('prism:media-key', {detail}))",
                   {"action": action, **args})

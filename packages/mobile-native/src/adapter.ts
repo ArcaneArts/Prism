@@ -100,6 +100,7 @@ export function createMobilePlatformAdapter(
         positionMs: extras?.positionMs ?? null,
         playbackRate: extras?.playbackRate ?? null,
         spokenWord: extras?.spokenWord ?? false,
+        video: extras?.video ?? false,
       });
     },
   };

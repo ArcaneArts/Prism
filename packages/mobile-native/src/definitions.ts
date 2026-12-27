@@ -68,6 +68,7 @@ export interface NowPlayingInfo {
   playing: boolean;
   /** Spoken-word content (audiobooks/podcasts) gets 15s/30s skip controls instead of next/previous. */
   spokenWord?: boolean;
+  video?: boolean;
 }
 
 /** Where audio is playing (iOS `AVAudioSession.currentRoute`). */

@@ -260,7 +260,7 @@ class PrismNativePlugin : Plugin() {
             positionMs = call.getDouble("positionMs")?.toLong(),
             playbackRate = call.getDouble("playbackRate")?.toFloat() ?: 1f,
             playing = call.getBoolean("playing", false) == true,
-            spokenWord = call.getBoolean("spokenWord", false) == true,
+            skipByTime = call.getBoolean("spokenWord", false) == true || call.getBoolean("video", false) == true,
         )
         try {
             BackgroundAudioService.update(context, info)

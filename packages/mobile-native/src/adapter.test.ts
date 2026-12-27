@@ -233,8 +233,11 @@ describe("createMobilePlatformAdapter", () => {
         positionMs: 120_000,
         playbackRate: 1.5,
         spokenWord: true,
+        video: false,
       },
     });
+    await adapter.updateNowPlaying!("The film", null, false, { video: true, positionMs: 7300 });
+    expect(calls.at(-1)?.args).toMatchObject({ video: true, spokenWord: false, playing: false, positionMs: 7300 });
     await adapter.clearNowPlaying?.();
     expect(calls.at(-1)?.method).toBe("clearNowPlaying");
   });

@@ -26,6 +26,8 @@ export interface NowPlayingExtras {
   album?: string | null;
   /** Audiobooks & podcasts: expose 15s/30s skip instead of next/previous track. */
   spokenWord?: boolean;
+  /** Video uses skip controls too, with the system's video audio session. */
+  video?: boolean;
 }
 
 /** Where audio is playing, on platforms that can tell (iOS). */
