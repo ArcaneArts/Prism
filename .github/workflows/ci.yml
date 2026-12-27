@@ -79,7 +79,9 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: nextest
-      - run: cargo nextest run --locked --workspace --no-fail-fast
+      # Each integration test can start its own PostgreSQL, worker and FFmpeg
+      # processes. Leave CPU and disk time for them on the shared runner.
+      - run: cargo nextest run --locked --workspace --no-fail-fast --test-threads 4
       - name: Stop the external PostgreSQL
         if: always()
         run: '"$PRISM_PG_BIN_DIR/pg_ctl" -D "$RUNNER_TEMP/postgres" -m immediate stop || true'
