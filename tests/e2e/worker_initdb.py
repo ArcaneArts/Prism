@@ -32,7 +32,8 @@ def interrupt(binary, args):
 
 
 def claim_port(binary, args):
-    data = Path(args[args.index("-D") + 1]).parent
+    # Prism starts PostgreSQL inside the cluster. Its -D can survive a rename.
+    data = Path.cwd().parent
     attempts = data / "ports"
     port = int(args[args.index("-p") + 1])
     with attempts.open("a") as log:

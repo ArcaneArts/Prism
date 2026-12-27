@@ -73,10 +73,13 @@ impl EmbeddedPostgres {
         // The cluster is created with `--locale=C`. Started with an empty or unusable locale
         // (a launchd agent, a bare shell with `LANG=""`), macOS postgres stops at startup with
         // "postmaster became multithreaded during startup", so hand it a valid one.
-        let child = Command::new(bin_dir.join("postgres"))
+        let postgres = std::path::absolute(bin_dir.join("postgres"))
+            .map_err(|e| PrismError::Database(format!("failed to resolve postgres: {e}")))?;
+        let child = Command::new(postgres)
             .env("LC_ALL", "C")
+            .current_dir(pgdata_dir)
             .arg("-D")
-            .arg(pgdata_dir)
+            .arg(cluster_path(pgdata_dir))
             .arg("-h")
             .arg("127.0.0.1")
             .arg("-p")
@@ -221,6 +224,28 @@ impl EmbeddedPostgres {
         let _ = child.kill();
         let _ = child.wait();
     }
+}
+
+// PostgreSQL reopens global/pg_control by absolute path at every checkpoint.
+// Use a name that still points at the same directory after a rename, even if
+// a different cluster has taken its old place. Otherwise let postgres resolve
+// its initial working directory as usual.
+fn cluster_path(_pgdata: &Path) -> PathBuf {
+    #[cfg(target_os = "linux")]
+    if fs::read_link("/proc/self/cwd").is_ok() {
+        return PathBuf::from("/proc/self/cwd");
+    }
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if let Ok(dir) = fs::metadata(_pgdata) {
+            let path = PathBuf::from(format!("/.vol/{}/{}", dir.dev(), dir.ino()));
+            if fs::metadata(&path).is_ok_and(|m| m.dev() == dir.dev() && m.ino() == dir.ino()) {
+                return path;
+            }
+        }
+    }
+    PathBuf::from(".")
 }
 
 fn initialize_cluster(initdb: &Path, data_dir: &Path, pgdata: &Path) -> Result<()> {

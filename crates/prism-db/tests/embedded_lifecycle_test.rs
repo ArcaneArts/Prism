@@ -46,13 +46,54 @@ async fn a_slow_host_can_still_connect() {
 #[tokio::test]
 async fn drop_stops_the_child_even_if_the_cluster_moves() {
     let root = tempfile::tempdir().unwrap();
-    let (instance, _) = EmbeddedPostgres::start(root.path()).await.unwrap();
-    let moved = root.path().join("moved");
+    let (instance, url) = EmbeddedPostgres::start(root.path()).await.unwrap();
+    let mut connection = PgConnection::connect(&url).await.unwrap();
+    connection
+        .execute("CREATE TABLE marker AS SELECT 42 AS value")
+        .await
+        .unwrap();
+    connection.close().await.unwrap();
+    let renamed = root.path().join("renamed");
+    std::fs::create_dir(&renamed).unwrap();
+    let moved = renamed.join("pgdata");
     std::fs::rename(root.path().join("pgdata"), &moved).unwrap();
     drop(instance);
-    assert!(!moved.join("postmaster.pid").exists());
     let log = std::fs::read_to_string(root.path().join("postgres.log")).unwrap();
+    assert!(!moved.join("postmaster.pid").exists(), "{log}");
     assert!(log.contains("received fast shutdown request"), "{log}");
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        assert!(!log.contains("PANIC"), "{log}");
+        let (_restarted, url) = EmbeddedPostgres::start(&renamed).await.unwrap();
+        let mut connection = PgConnection::connect(&url).await.unwrap();
+        let saved: i32 = sqlx::query_scalar("SELECT value FROM marker")
+            .fetch_one(&mut connection)
+            .await
+            .unwrap();
+        assert_eq!(saved, 42);
+        let restart = std::fs::read_to_string(renamed.join("postgres.log")).unwrap();
+        assert!(
+            restart.contains("database system was shut down at"),
+            "{restart}"
+        );
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[tokio::test]
+async fn a_checkpoint_cannot_overwrite_the_replacement_directory() {
+    let root = tempfile::tempdir().unwrap();
+    let (instance, url) = EmbeddedPostgres::start(root.path()).await.unwrap();
+    let mut connection = PgConnection::connect(&url).await.unwrap();
+    let pgdata = root.path().join("pgdata");
+    std::fs::rename(&pgdata, root.path().join("moved")).unwrap();
+    let replacement = pgdata.join("global/pg_control");
+    std::fs::create_dir_all(replacement.parent().unwrap()).unwrap();
+    std::fs::write(&replacement, b"unrelated").unwrap();
+    connection.execute("CHECKPOINT").await.unwrap();
+    connection.close().await.unwrap();
+    drop(instance);
+    assert_eq!(std::fs::read(&replacement).unwrap(), b"unrelated");
 }
 
 #[cfg(target_os = "macos")]

@@ -22,7 +22,7 @@ flow, **partial** means work or proof remains, **unbuilt** means the feature is 
 | Native and Part B | Partial: see Phases 3–5 §4. Cycles 40–41 and 43 covered simulated receivers. Cycles 55–59 verified real libmpv decode, tracks, seeks, recovery, replay, sidecars and macOS pixels with timed ASS subtitles. Cycles 122–125 and 127 verified CarPlay's AVPlayer engine on macOS and Android Auto's Media3 engine under Robolectric with HLS, local MP3, encrypted MinIO, renewal and synced files. Cycles 126, 128 and 130 verified first sync, repairs, removal and session loss against MinIO. Cycle 132 tested delayed companion linking with a bridge double. Cycle 135 checked raw MinIO ranges and revoked renewal on both clients. Cycle 142 verified desktop command routing using bridge doubles and real headless mpv. Cycle 183 verified the car engines again with local and MinIO audio. Cycle 214 verified macOS video windows and controls without shell library paths. Cycle 244 checked the Mac's sleep assertions with real libmpv. Cycle 267 added opt-in biometric PIN entry and verified fallback with two workers and a phone bridge double. Cycle 269 connected the phone lock screen to Watch and verified room control permissions with a Capacitor double. | Test physical media keys, native room drift under 300 ms, PIN prompts, background transfers, packaged mpv controls and sound, TVs, Cast, AirPlay and closed-app car playback on hardware. |
 | Usability and performance | Partial: Phase 6 captured setup and player screens. Cycles 65–66 verified mpv menu contrast and separate HTML5 skip and seek targets at 390/820/1280/1920 px. Cycles 86, 161 and 179 measured catalog latency on 21,200 items. Cycle 179 compared four playback paths through 36 rescans with no stalls. Cycle 219 measured HLS buffering separately from seeks. Cycle 180 reduced Watch, Listen and Read home latency and restored episode numbers. | Check touch, focus and reduced motion across screens and longer play under load. |
 | Integrated acceptance | Verified on `85f4e6a`, 228 cycles in: the unskipped Phase 1–7 chain passed all 37 Phase 7 suite invocations and 12 cleanup audits. | On `409c8cc` Phases 1–6, 18 Phase 7 browser suites and all 12 cleanup audits passed. WebKit rejected a FLAC in suite 19. Cycle 273 reproduced and fixed the gap. Repeat the unskipped chain on the integrated changes. |
-| Linux CI | Cycle 270 reproduced two races in test setup and verified both fixes with delayed database jobs. | Check the full Linux run and investigate any repeat of the bootstrap error. |
+| Linux CI | On `45d249e`, the two test races from Cycle 270 and the bootstrap case passed. 484 of 485 tests passed. Cycle 275 fixed a PostgreSQL crash after a directory rename. | Verify the next full Linux run. |
 
 ## Open work
 
@@ -5970,3 +5970,30 @@ Deleting one URL leaves other readers alone.
   After an offline restart the episode resumed at 20.5 seconds, the book
   at its chapter and the comic on page two. All three positions synced
   when the worker returned.
+
+## Cycle 275: keep database checkpoints in the original cluster
+
+Linux CI found a leftover PID file after a rename. The run did not
+capture the database log. Repeating the rename on PostgreSQL 17 and 18
+on Linux and macOS exposed a crash even when the PID file disappeared.
+The checkpointer reopened `global/pg_control` at the old path. If that
+path existed again it could overwrite a different file. On Linux a
+nine-byte marker there grew to 8,192 bytes.
+
+Prism now starts PostgreSQL inside its cluster and uses the process's
+working directory on Linux with procfs or the directory's file ID on
+supported Mac volumes. Other systems use the ordinary directory path.
+The worker still signals only its own child and leaves PostgreSQL in
+charge of the PID file. The cleanup audit also checks the working
+directory of managed PostgreSQL processes.
+
+- In a Linux container, PostgreSQL 17 completed 25 shutdowns after
+  renames. Both versions preserved the marker through a forced checkpoint
+  and shutdown.
+- On macOS all six lifecycle tests passed with each version. Restart
+  reported a clean shutdown and read the committed row. The managed
+  database integration test and strict Clippy for `prism-db` passed.
+- The rebuilt worker recovered from interrupted initialization and
+  port collisions without writing to a competing cluster. The process
+  audit found exactly the worker and its database while running and
+  neither after shutdown.

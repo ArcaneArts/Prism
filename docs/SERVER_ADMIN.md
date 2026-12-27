@@ -40,6 +40,12 @@ server answered before creating a database. For other startup errors,
 check `postgres.log` in the worker data directory. Keep that log private.
 It can include SQL statements and local paths.
 
+Stop the worker before moving the data directory. On Linux with procfs
+and on Mac volumes that support file IDs, managed PostgreSQL can finish
+a checkpoint after an unexpected rename. Its reported data directory
+may be `/proc/self/cwd` or a `/.vol` path. Use the worker's `pgdata`
+directory when inspecting the stopped cluster.
+
 Migrations: `0007_collections_shared.sql`, `0008_movie_series.sql`, `0009_traffic.sql`,
 `0010_phase4_ecosystem.sql` (device codes, offline rules, cast links, metrics settings, comic
 fields), `0011_cast_receiver.sql` (custom Cast receiver app ID, direct cast links),
