@@ -625,6 +625,9 @@ Receivers use only that token: no bearer header.
   are independent. Only the same account and profile can call `DELETE /api/v1/cast/links/{id}`.
 - A link lasts four hours. When it runs out, or the worker cleared a paused conversion, the app
   that started the cast makes a new one and the TV goes on where it was. That needs the app open.
+- When you cast a show, the next episode plays on the TV. The browser stays paused even if
+  its copy finishes loading first. Stop returns to the TV's last position. Press Play to
+  continue on this device.
 - If the current rating limit hides the title, every receiver route returns `401`. The
   worker cannot recall media already buffered or a presigned URL already on the receiver.
 

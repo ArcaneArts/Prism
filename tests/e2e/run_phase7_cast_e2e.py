@@ -101,6 +101,7 @@ TV = """(() => {
                                            duration: request.media.duration});
                     emit(listeners, 'durationChanged');
                     run(request.media, own);
+                    if (tv.delayReply) await new Promise(resolve => { tv.reply = resolve; });
                 },
                 endSession() {
                     session = null;
@@ -229,6 +230,23 @@ def progress(ctx, item):
     return ctx["api"]("GET", f"/api/v1/items/{item['id']}")["summary"].get("progress") or {}
 
 
+def delay_local_playlist(page):
+    """Let the TV get ahead of the browser, then deliver the browser's first playable frames."""
+    held = []
+    page.route("**/transcode/**/index.m3u8*", lambda route: held.append(route), times=1)
+
+    def release():
+        video = page.get_by_test_id("prism-video-element")
+        silent_here(page, "prism-video-element")
+        wait_until(lambda: page.wait_for_timeout(50) or held, 10, "the local playlist", interval_s=0)
+        held[0].continue_()
+        wait_until(lambda: video.evaluate("v => v.readyState >= v.HAVE_FUTURE_DATA"), 30, "local video to be playable")
+        assert video.evaluate("v => v.paused") and tv(page, "playedHere") == 0
+        return video
+
+    return release
+
+
 def show(ctx, episodes):
     api = ctx["api"]
     settings = "/api/v1/admin/settings/transcode"
@@ -238,9 +256,16 @@ def show(ctx, episodes):
     try:
         go(page, "watch", "shows")
         page.get_by_test_id(f"media-card-{SHOW}").first.click(position={"x": 20, "y": 20})
+        # The receiver can already be playing while the sender still awaits LOAD.
+        release = delay_local_playlist(page)
+        page.evaluate("tv.delayReply = true")
         page.get_by_test_id("play-episode-S01E01").click()
         page.get_by_test_id("chromecast-btn").click()
         until(page, "tv.loads.length === 1 && tv.player.currentTime > 2", 40, "the first episode on the TV")
+        video = release()
+        page.evaluate("() => { tv.delayReply = false; tv.reply(); }")
+        page.get_by_test_id("cast-active-bar").wait_for()
+        assert video.evaluate("v => v.paused") and tv(page, "playedHere") == 0
 
         # The link runs out, and the worker is away when the app asks for another.
         refused = []
@@ -270,18 +295,27 @@ def show(ctx, episodes):
         until(page, f"tv.player.currentTime > {resumed['at'] + 1}", 40, "the new conversion on the TV")
         print(f"[ok] A film paused on the TV for over a minute went on at {resumed['at']:.1f} s in a new conversion")
 
+        # The TV can start the next episode before the local player has its playlist.
+        release = delay_local_playlist(page)
         page.evaluate(f"() => {{ tv.player.currentTime = {EPISODE_SECONDS - 3}; }}")
         until(page, "tv.loads.length === 4 && tv.player.currentTime > 1", 60, "the next episode on the TV")
         page.get_by_test_id("cast-active-bar").wait_for()
         wait_until(lambda: progress(ctx, episodes[0]).get("completed"), 10, "the first episode to be finished")
         following = tv(page, "tv.loads[3]")
         assert following["at"] == 0 and following["title"] == episodes[1]["title"], following
-        assert page.get_by_test_id("prism-video-element").evaluate("video => video.paused")
+        video = release()
         page.get_by_test_id("cast-disconnect-btn").click()
         page.get_by_test_id("cast-active-bar").wait_for(state="detached")
         assert tv(page, "tv.closed") == 1
+        stopped = tv(page, "tv.stops.at(-1).at")
+        wait_until(lambda: video.evaluate("v => !v.seeking && v.readyState >= v.HAVE_FUTURE_DATA"), 10,
+                   "the local player to finish seeking")
+        assert abs(video.evaluate("v => v.currentTime") - stopped) < 0.4
+        assert video.evaluate("v => v.paused") and tv(page, "playedHere") == 0
+        video.evaluate("v => v.play()")
+        wait_until(lambda: video.evaluate("v => v.currentTime") > stopped + 0.5, 10, "Play after casting")
         page.get_by_test_id("close-player-btn").click()
-        print("[ok] The next episode followed on the TV, and Stop ended the session there")
+        print(f"[ok] The next episode played only on the TV. Stop left the browser paused at {stopped:.2f} s until Play")
     finally:
         browser.close()
 

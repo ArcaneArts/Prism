@@ -170,7 +170,12 @@ export function VideoPlayerModal({
     getLocalPositionMs: () => currentMs(),
     onHandbackPositionMs: (posMs) => {
       setWorkerRetry((retry) => retry && { ...retry, positionMs: posMs });
-      if (videoRef.current) seekMediaMs(videoRef.current, posMs);
+      const video = videoRef.current;
+      if (video) {
+        // Cancel pending autoplay before the seek makes the local player ready.
+        video.pause();
+        seekMediaMs(video, posMs);
+      }
     },
     onEnded: () => {
       if (nextEpisode && onPlayNext) {
@@ -895,7 +900,7 @@ export function VideoPlayerModal({
           <video
             ref={setVideoNode}
             controls={!partyRoom && !casting.castState.active}
-            autoPlay={!partyRoom && !selection.paused}
+            autoPlay={!partyRoom && !selection.paused && !casting.castState.busy && !casting.castState.active}
             onPlay={() => setPaused(false)}
             onPause={() => setPaused(true)}
             playsInline

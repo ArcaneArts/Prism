@@ -21,8 +21,8 @@ flow, **partial** means work or proof remains, **unbuilt** means the feature is 
 | Device picker and transfer | Verified: Cycle 112 lists live players for the current account and profile. Cycle 115 verified remote transport, redelivery and expiry. Cycle 116 verified fresh destination authorization, paused queue and track continuity, readiness gating, exact position preservation, denied-destination recovery and source withdrawal with two live clients. Cycle 216 verified retry during a stalled refresh and timeout before readiness. | Test native clients and physical-device handoff separately; keep the web flow in integrated acceptance. |
 | Native and Part B | Partial: see Phases 3–5 §4. Cycles 40–41 and 43 covered simulated receivers. Cycles 55–59 verified real libmpv decode, tracks, seeks, recovery, replay, sidecars and macOS pixels with timed ASS subtitles. Cycles 122–125 and 127 verified CarPlay's AVPlayer engine on macOS and Android Auto's Media3 engine under Robolectric with HLS, local MP3, encrypted MinIO, renewal and synced files. Cycles 126, 128 and 130 verified first sync, repairs, removal and session loss against MinIO. Cycle 132 tested delayed companion linking with a bridge double. Cycle 135 checked raw MinIO ranges and revoked renewal on both clients. Cycle 142 verified desktop command routing using bridge doubles and real headless mpv. Cycle 183 verified the car engines again with local and MinIO audio. Cycle 214 verified macOS video windows and controls without shell library paths. Cycle 244 checked the Mac's sleep assertions with real libmpv. Cycle 267 added opt-in biometric PIN entry and verified fallback with two workers and a phone bridge double. Cycle 269 connected the phone lock screen to Watch and verified room control permissions with a Capacitor double. | Test physical media keys, native room drift under 300 ms, PIN prompts, background transfers, packaged mpv controls and sound, TVs, Cast, AirPlay and closed-app car playback on hardware. |
 | Usability and performance | Partial: Phase 6 captured setup and player screens. Cycles 65–66 verified mpv menu contrast and separate HTML5 skip and seek targets at 390/820/1280/1920 px. Cycles 86, 161 and 179 measured catalog latency on 21,200 items. Cycle 179 compared four playback paths through 36 rescans with no stalls. Cycle 219 measured HLS buffering separately from seeks. Cycle 180 reduced Watch, Listen and Read home latency and restored episode numbers. | Check touch, focus and reduced motion across screens and longer play under load. |
-| Integrated acceptance | Verified on `85f4e6a`, 228 cycles in: the unskipped Phase 1–7 chain passed all 37 Phase 7 suite invocations and 12 cleanup audits. | On `af9e3bf` Phases 1–6 passed along with eleven cleanup audits. A worker exited unsuccessfully during the Phase 7 port test. Cycle 278 fixed a startup race. Repeat the unskipped chain. |
-| Linux CI | On `af9e3bf` Linux passed all 486 tests it ran with three skips. This includes the Cycle 270 and 275 regressions. The macOS job passed too. | Check the integrated changes on both runners. |
+| Integrated acceptance | Verified on `85f4e6a`, 228 cycles in: the unskipped Phase 1–7 chain passed all 37 Phase 7 suite invocations and 12 cleanup audits. | On `e19b5df` Phases 1–6, port conflicts in both database modes, nine Phase 7 suite invocations and twelve cleanup audits passed. The Cast test caught the browser playing the next episode alongside the TV. Repeat the unskipped chain after Cycle 279. |
+| Linux CI | On `e19b5df` Linux passed all 486 tests it ran with three skips. This includes the Cycle 270 and 275 regressions. The macOS job passed too. | Check the integrated changes on both runners. |
 
 ## Open work
 
@@ -6058,3 +6058,26 @@ starts the server and keeps the same signal receiver after startup.
 - Strict worker Clippy, both port-conflict cases, interrupted database
   initialization, probe and preview interruption, restart and cleanup
   passed. The original exit's cause remains unconfirmed.
+
+## Cycle 279: keep the local player paused while casting
+
+With its playlist delayed, Chromium started the next episode at zero
+when the TV was already 1.5 seconds in. Delaying the TV's reply to the
+first load also started both players. Disabling local autoplay during
+the cast alone left a third problem. On Stop, the browser started
+playing as soon as it sought to the TV's position.
+
+Watch now disables autoplay while connecting and casting. When Stop
+returns control to the browser, Watch cancels pending autoplay before
+seeking to the TV's last position.
+
+- The Cast suite holds the first local playlist until the receiver is
+  playing and holds the receiver's reply until the browser can play.
+  For the next episode it releases the local playlist after the TV
+  takes over. Neither case produced a local playing event.
+- The simulated receiver read real worker streams. It recovered from
+  expiry at 4.0 seconds and a cleared conversion at 17.2 seconds.
+  Stop left the browser paused at 1.75 seconds in episode two. Play
+  continued locally. A physical Chromecast still needs testing.
+- Web type checking, all 267 web tests, the embedded worker build,
+  the focused Cast run and its cleanup audit passed.
