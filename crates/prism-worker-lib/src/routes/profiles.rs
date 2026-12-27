@@ -4,7 +4,7 @@
 //! of its sub-profiles. Restrictions are enforced server-side on every catalog, search, home,
 //! playback, stream and Watch Party path; this module only manages which profile is active.
 //! Sub-profiles cannot manage profiles or use admin endpoints, and leaving a restricted profile
-//! needs the target profile's PIN or, without one, the account password.
+//! needs the account password or the target profile's PIN if it has one.
 
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
@@ -303,7 +303,7 @@ pub async fn select_profile(
         };
         if !allowed {
             let what = if target_has_pin {
-                "the profile PIN"
+                "the profile PIN or account password"
             } else {
                 "the account password"
             };

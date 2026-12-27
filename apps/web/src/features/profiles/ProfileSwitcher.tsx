@@ -231,6 +231,11 @@ export function ProfileSwitcher({ user, onSwitched, onOpenSettings, onOpenPlayer
         mainName={displayName}
         busy={busy}
         error={error}
+        onChangeMethod={() => {
+          if (!target?.profile?.has_pin) return;
+          setError(null);
+          setTarget({ profile: target.profile, needs: target.needs === "pin" ? "password" : "pin" });
+        }}
         onSubmit={(secret) => {
           if (!target) return;
           void doSwitch(target.profile, target.needs === "pin" ? secret : null, target.needs === "password" ? secret : null);

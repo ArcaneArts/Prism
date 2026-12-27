@@ -38,12 +38,12 @@ def menu(page):
     return page.get_by_test_id("switch-server")
 
 
-def sign_in_here(page, address=None):
+def sign_in_here(page, address=None, username="admin", password=ADMIN_PASSWORD):
     if address:
         page.get_by_test_id("worker-url-input").fill(address)
         page.get_by_test_id("worker-url-input").press("Enter")
-    page.get_by_test_id("auth-username").fill("admin")
-    page.get_by_test_id("auth-password").fill(ADMIN_PASSWORD)
+    page.get_by_test_id("auth-username").fill(username)
+    page.get_by_test_id("auth-password").fill(password)
     page.locator("[data-testid=auth-submit]:enabled").click()
     page.get_by_test_id("desktop-sidebar").wait_for(state="attached", timeout=60_000)
 
@@ -57,6 +57,41 @@ def shot(page, name):
         page.wait_for_timeout(500)
         page.screenshot(path=Path(SHOTS) / f"servers-{name}-{size['width']}-{theme}.png")
     page.emulate_media(color_scheme="dark")
+
+
+def protected_profile(page):
+    pin = page.get_by_test_id("profile-pin-input")
+    password = page.get_by_test_id("profile-password-input")
+    submit = page.get_by_test_id("profile-unlock-submit")
+    error = page.get_by_test_id("profile-switch-error")
+    kids = page.locator("[data-testid=profile-switcher-btn][data-active-profile=Kids]")
+    menu(page)
+    page.get_by_test_id("profile-option-Kids").click()
+    pin.fill("0000")
+    submit.click()
+    error.wait_for()
+    page.get_by_role("button", name="Use account password").click()
+    assert password.input_value() == "" and not error.count()
+    password.fill("unsubmitted")
+    page.get_by_role("button", name="Use profile PIN").click()
+    assert pin.input_value() == ""
+    pin.fill("4831")
+    submit.click()
+    kids.wait_for(timeout=30_000)
+
+    menu(page)
+    page.get_by_test_id("profile-option-main").click()
+    password.fill(ADMIN_PASSWORD)
+    assert not page.get_by_role("button", name="Use profile PIN").count()
+    submit.click()
+    page.locator("[data-testid=profile-switcher-btn][data-active-profile=main]").wait_for(timeout=30_000)
+    menu(page)
+    page.get_by_test_id("profile-option-Kids").click()
+    page.get_by_role("button", name="Use account password").click()
+    password.fill(ADMIN_PASSWORD)
+    submit.click()
+    kids.wait_for(timeout=30_000)
+    print("[ok] The worker accepted the profile PIN and the account password separately. Changing methods cleared the input")
 
 
 def servers(ctx, cabin):
@@ -83,7 +118,11 @@ def servers(ctx, cabin):
     on(second, CABIN)
     print("[ok] A second server was added and both tabs show its library")
 
-    assert menu(page).all_inner_texts() == [f"{HOME}\nAdmin"], menu(page).all_inner_texts()
+    # Browser engines put different whitespace between the server and account labels.
+    saved = menu(page)
+    saved.get_by_text(HOME, exact=True).wait_for()
+    saved.get_by_text("Admin", exact=True).wait_for()
+    assert saved.count() == 1, saved.all_inner_texts()
     shot(page, "menu")
     page.set_viewport_size({"width": 390, "height": 844})
     page.keyboard.press("Escape")
@@ -102,14 +141,15 @@ def servers(ctx, cabin):
     second.close()
 
     # A child can't reach the other login, from the menu or by signing out.
+    ctx["api"]("POST", "/api/v1/admin/users", {
+        "username": "guest", "display_name": "Guest", "password": "guest-fixture-pass", "is_admin": False,
+    })
     ctx["api"]("POST", "/api/v1/me/profiles", {
         "name": "Kids", "avatar": None, "is_kids": True, "max_content_rating": "PG", "allow_unrated": True,
-        "max_bitrate_bps": None, "pin": None,
+        "max_bitrate_bps": None, "pin": "4831",
     })
     page.reload(wait_until="networkidle")
-    menu(page)
-    page.get_by_test_id("profile-option-Kids").click()
-    page.locator("[data-testid=profile-switcher-btn][data-active-profile=Kids]").wait_for(timeout=30_000)
+    protected_profile(page)
     assert not menu(page).count() and not page.get_by_test_id("add-server").count()
     page.get_by_test_id("sign-out-btn").click()
     page.get_by_test_id("auth-screen").wait_for()
@@ -117,7 +157,17 @@ def servers(ctx, cabin):
     assert not page.get_by_test_id("other-server").count()
     print("[ok] A kids profile was offered no other login")
 
-    # It's still there for whoever signs in, and signing out of one leaves the other.
+    sign_in_here(page, username="guest", password="guest-fixture-pass")
+    page.reload(wait_until="networkidle")
+    other_logins = menu(page)
+    page.get_by_test_id("add-server").wait_for()
+    assert not other_logins.count()
+    page.get_by_test_id("sign-out-btn").click()
+    page.get_by_test_id("auth-screen").wait_for()
+    assert not page.get_by_test_id("other-server").count()
+    print("[ok] Signing in as a different member kept the previous account's other login private")
+
+    # The same account can resume its saved logins.
     sign_in_here(page)
     menu(page).click()
     on(page, CABIN)
@@ -126,7 +176,7 @@ def servers(ctx, cabin):
     page.get_by_test_id("other-server").click()
     on(page, HOME)
     assert not menu(page).count()
-    assert len(logins) == 2, logins
+    assert len(logins) == 3, logins
     print("[ok] Signing out of one server left the other signed in")
     context.close()
 
@@ -149,4 +199,5 @@ def exercise(ctx, _items):
 
 
 if __name__ == "__main__":
-    run_media_test(library(HOME), prepare, exercise)
+    for webkit in (False, True):
+        run_media_test(library(HOME), prepare, exercise, webkit=webkit)

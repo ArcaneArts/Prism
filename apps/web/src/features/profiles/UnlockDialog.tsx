@@ -8,6 +8,7 @@ export function UnlockDialog({
   mainName,
   busy,
   error,
+  onChangeMethod,
   onSubmit,
   onClose,
 }: {
@@ -15,6 +16,7 @@ export function UnlockDialog({
   mainName: string;
   busy: boolean;
   error: string | null;
+  onChangeMethod: () => void;
   onSubmit: (secret: string) => void;
   onClose: () => void;
 }) {
@@ -46,11 +48,17 @@ export function UnlockDialog({
       <Input
         type="password"
         inputMode={pin ? "numeric" : undefined}
+        aria-label={pin ? "Profile PIN" : "Account password"}
         placeholder={pin ? "PIN" : "Account password"}
         value={secret}
         onChange={(e) => setSecret(e.target.value)}
         data-testid={pin ? "profile-pin-input" : "profile-password-input"}
       />
+      {target?.profile?.has_pin && (
+        <Button type="button" variant="ghost" size="sm" disabled={busy} onClick={onChangeMethod}>
+          {pin ? "Use account password" : "Use profile PIN"}
+        </Button>
+      )}
     </Dialog>
   );
 }

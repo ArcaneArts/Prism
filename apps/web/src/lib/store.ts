@@ -27,22 +27,47 @@ interface PersistedSession {
   serverName?: string;
   /** Signed out, and whoever is here may go on in one of the other logins without a password. */
   offerOthers?: boolean;
+  /** Signed out of a restricted profile. Keep its shortcuts private across URL edits and reloads. */
+  resumeFor?: string;
 }
 
 export type OtherLogin = PersistedSession & { user: UserDto };
 
-function readOthers(): OtherLogin[] {
+/** After a restricted sign-out, only signing back in to that account restores these shortcuts. */
+type SavedLogin = OtherLogin & { lockedTo?: string };
+
+function accountKey({ serverUrl, workerId, user }: PersistedSession): string {
+  return JSON.stringify([serverUrl, workerId, user?.id]);
+}
+
+function readLogins(): SavedLogin[] {
   try {
     const saved: unknown = JSON.parse(localStorage.getItem(OTHERS_KEY) ?? "[]");
-    return Array.isArray(saved) ? saved.filter((login): login is OtherLogin => Boolean(login?.user && login.refreshToken && login.serverUrl)) : [];
+    return Array.isArray(saved) ? saved.filter((login): login is SavedLogin => Boolean(login?.user && login.refreshToken && login.serverUrl)) : [];
   } catch {
     return [];
   }
 }
 
-function saveOthers(others: OtherLogin[]): void {
-  localStorage.setItem(OTHERS_KEY, JSON.stringify(others));
-  useAuthStore.setState({ others });
+function available(logins: SavedLogin[], session: PersistedSession): OtherLogin[] {
+  if (!session.user && !session.offerOthers) return [];
+  return logins.filter((login) => !login.lockedTo);
+}
+
+function saveLogins(logins: SavedLogin[]): void {
+  localStorage.setItem(OTHERS_KEY, JSON.stringify(logins));
+}
+
+/** Apply the sign-out restriction before a different member takes over. */
+function restoreLogins(session: PersistedSession, resumeFor?: string): void {
+  const owner = accountKey(session);
+  const logins = readLogins();
+  const others = logins.filter((login) => accountKey(login) !== owner).map((login) => {
+    const required = login.lockedTo ?? resumeFor;
+    const lockedTo = required === owner ? undefined : required;
+    return lockedTo === login.lockedTo ? login : { ...login, lockedTo };
+  });
+  if (others.length !== logins.length || others.some((login, i) => login !== logins[i])) saveLogins(others);
 }
 
 function readSaved(): PersistedSession | null {
@@ -81,7 +106,10 @@ function saveSession(session: PersistedSession): void {
 }
 
 function holdSession(session: PersistedSession): void {
-  useAuthStore.setState({ relay: undefined, loginId: undefined, serverName: undefined, offerOthers: undefined, ...session });
+  useAuthStore.setState({
+    relay: undefined, loginId: undefined, serverName: undefined, offerOthers: undefined, resumeFor: undefined,
+    ...session, others: available(readLogins(), session),
+  });
 }
 
 function credentials(auth: AuthResponse, workerId: string | undefined, relay?: SavedRelay): PersistedSession {
@@ -101,7 +129,7 @@ function credentials(auth: AuthResponse, workerId: string | undefined, relay?: S
 function clearPrivateData(): void {
   clearLegacyFileKeys();
   // The other logins still need their relay keys.
-  void window.__PRISM_PLATFORM__?.onLogout?.({ keepSecrets: useAuthStore.getState().others.length > 0 }).catch(() => {});
+  void window.__PRISM_PLATFORM__?.onLogout?.({ keepSecrets: readLogins().length > 0 }).catch(() => {});
 }
 
 /**
@@ -114,13 +142,15 @@ async function goTo(session: (others: OtherLogin[]) => PersistedSession): Promis
     await relayKey?.saved();
     followSavedSession();
     lifetime.throwIfAborted();
-    const { loginId, serverUrl, accessToken, refreshToken, workerId, user, relay, serverName } = useAuthStore.getState();
-    const others = readOthers();
-    const target = session(others);
-    const kept = others.filter((login) => login.refreshToken !== target.refreshToken);
+    const current = useAuthStore.getState();
+    if (!current.user && !current.offerOthers) throw new Error("Sign in to switch servers.");
+    const { loginId, serverUrl, accessToken, refreshToken, workerId, user, relay, serverName } = current;
+    const logins = readLogins();
+    const target = session(available(logins, current));
+    const kept = logins.filter((login) => !sameLogin(login, target));
     if (user && refreshToken) kept.push({ loginId, serverUrl, accessToken, refreshToken, workerId, user, relay, serverName });
     // First, because ending the session drops the relay key of a login that isn't kept.
-    saveOthers(kept);
+    saveLogins(kept);
     prismClient.setBaseUrl(target.serverUrl);
     prismClient.resetSession();
     if (user) clearPrivateData();
@@ -165,7 +195,7 @@ function connectRelay(owner: PersistedSession, raw?: string) {
   const relay = owner.relay;
   if (typeof relay?.url !== "string" || typeof relay.keyId !== "string") return;
   const lifetime = prismClient.sessionSignal;
-  const credential = relayCredential(owner, lifetime, () => useAuthStore.getState().others.some((login) => sameLogin(login, owner)), raw);
+  const credential = relayCredential(owner, lifetime, () => readLogins().some((login) => sameLogin(login, owner)), raw);
   if (!credential) return;
   relayKey = credential;
   prismClient.setRelayConfig(relay.url, relay.keyId, credential.signingKey);
@@ -179,13 +209,14 @@ function connectRelay(owner: PersistedSession, raw?: string) {
 
 export const useAuthStore = create<AuthState>((_set, get) => ({
   ...initial,
-  others: readOthers(),
+  others: available(readLogins(), initial),
   setServerUrl: (serverUrl) => {
     const clean = serverUrl.replace(/\/+$/, "");
     if (clean === get().serverUrl) return;
     prismClient.setBaseUrl(clean);
     if (get().user) clearPrivateData();
-    saveSession({ ...signedOut(clean, null), offerOthers: get().offerOthers });
+    const { offerOthers, resumeFor } = get();
+    saveSession({ ...signedOut(clean, null), offerOthers, resumeFor });
   },
   addServer: () => goTo(() => ({ ...signedOut("", null), offerOthers: true })),
   switchServer: (login) => goTo((others) => {
@@ -199,8 +230,7 @@ export const useAuthStore = create<AuthState>((_set, get) => ({
     const session = credentials(auth, workerId ?? link?.worker_id);
     session.loginId = crypto.getRandomValues(new Uint32Array(4)).join("-");
     session.serverName = serverName;
-    const others = get().others.filter((login) => login.serverUrl !== session.serverUrl || login.user.id !== auth.user.id);
-    if (others.length < get().others.length) saveOthers(others);
+    restoreLogins(session, get().resumeFor);
     if (link && (!workerId || link.worker_id === workerId)) {
       session.relay = { url: link.relay_url, keyId: link.key_id };
       connectRelay(session, link.linkage_key);
@@ -214,9 +244,11 @@ export const useAuthStore = create<AuthState>((_set, get) => ({
     saveSession({ loginId, serverUrl, accessToken, refreshToken, workerId, user, relay, serverName });
   },
   clearAuth: (offerOthers) => {
+    const current = get();
+    const resumeFor = current.user && !offerOthers && current.others.length ? accountKey(current) : current.resumeFor;
     prismClient.resetSession();
     clearPrivateData();
-    saveSession({ ...signedOut(get().serverUrl, get().workerId), offerOthers });
+    saveSession({ ...signedOut(current.serverUrl, current.workerId), offerOthers, resumeFor });
   },
   signOut: async ({ offerOthers } = {}) => {
     const session = prismClient.sessionSignal;
@@ -274,8 +306,6 @@ export function loginKey({ loginId, user }: Pick<PersistedSession, "loginId" | "
  * becomes what a reload would make it.
  */
 export function followSavedSession(): void {
-  // Before the session ends, for the same reason as in `goTo`.
-  useAuthStore.setState({ others: readOthers() });
   const saved = unsaved ? null : readSaved();
   const current = useAuthStore.getState();
   if (!saved || (saved.refreshToken === current.refreshToken && saved.serverUrl === current.serverUrl)) return;

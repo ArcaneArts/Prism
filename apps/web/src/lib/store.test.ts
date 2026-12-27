@@ -577,6 +577,49 @@ describe("session ownership", () => {
       expect(onLogout).toHaveBeenLastCalledWith({ keepSecrets: false });
     });
 
+    it("keeps other logins private after a restricted sign-out until the same account returns", async () => {
+      const { state } = await twoServers();
+      const home = state().others[0]!;
+      state().clearAuth(false);
+      expect(state().others).toEqual([]);
+      await expect(state().switchServer(home)).rejects.toThrow();
+      await expect(state().addServer()).rejects.toThrow();
+      state().setServerUrl("http://elsewhere");
+      state().clearAuth();
+      state().setServerUrl("http://cabin");
+      const tab = await openTab();
+      tab.state().setAuth(auth("guest"), "cabin");
+      expect(tab.state().others).toEqual([]);
+      await expect(tab.state().switchServer(home)).rejects.toThrow();
+      tab.state().clearAuth(true);
+      expect(tab.state().others).toEqual([]);
+      // A matching user on another worker cannot restore these logins.
+      tab.state().setAuth(auth("bo"), "other-worker");
+      expect(tab.state().others).toEqual([]);
+      tab.state().clearAuth(false);
+      tab.state().setAuth(auth("bo", "returned"), "cabin");
+      expect(tab.state().others).toEqual([home]);
+      await tab.state().switchServer(home);
+      expect(tab.state().user?.id).toBe("ana");
+    });
+
+    it("restores the saved server on a direct return, even when the shortcuts cannot grow", async () => {
+      const { state } = await twoServers();
+      const home = state().others[0]!;
+      vi.stubGlobal("localStorage", {
+        getItem: saved.get.bind(saved),
+        setItem: (key: string, value: string) => {
+          if (key === "prism_servers_v1") throw new DOMException("full", "QuotaExceededError");
+          saved.set(key, value);
+        },
+      });
+      state().clearAuth(false);
+      const tab = await openTab();
+      expect(tab.state().others).toEqual([]);
+      tab.state().setAuth(auth("bo", "returned"), "cabin");
+      expect(tab.state().others).toEqual([home]);
+    });
+
     it("keeps one login per account", async () => {
       const { state } = await twoServers();
       await state().addServer();
