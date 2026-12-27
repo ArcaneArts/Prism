@@ -482,14 +482,21 @@ export function usePlayerEngine({ videoActive }: { videoActive: boolean }) {
         setSessionFileId(sess.media_file_id);
         const normalizer = AudioNormalizer.for(audio);
         audio.defaultPlaybackRate = useAudioStore.getState().playbackRate;
-        const hasVideo = detail.files.some((file) => file.id === sess.media_file_id && file.video_codec);
+        const file = detail.files.find((file) => file.id === sess.media_file_id);
         /** Asks for a conversion if this browser has no decoder for what it got. */
-        const retryFormat = () => {
-          if (retryCaps || owner !== progressOwner() || typeof window.MediaSource?.isTypeSupported !== "function") return false;
-          const caps = hasVideo ? { ...LISTEN_CAPABILITIES, video_codecs: ["h264", "vp9"] } : LISTEN_CAPABILITIES;
-          retryCaps = compatibleHlsRetry((type) => MediaSource.isTypeSupported(type), caps);
-          if (!retryCaps) return false;
-          reopen(offsetMs);
+        const retryFormat = (rejectedCodec?: string) => {
+          if (retryCaps || signal.aborted || owner !== progressOwner()) return false;
+          const caps = file?.video_codec ? { ...LISTEN_CAPABILITIES, video_codecs: ["h264", "vp9"] } : LISTEN_CAPABILITIES;
+          const alternative = typeof window.MediaSource?.isTypeSupported === "function"
+            ? compatibleHlsRetry((type) => MediaSource.isTypeSupported(type), caps) : null;
+          // A decoder can accept the format and still reject this file, e.g. short FLAC blocks.
+          if (rejectedCodec && caps.audio_codecs.includes(rejectedCodec)) {
+            const base = alternative ?? caps;
+            retryCaps = { ...base, audio_codecs: base.audio_codecs.filter((codec) => codec !== rejectedCodec) };
+          } else if (alternative) {
+            retryCaps = alternative;
+          } else return false;
+          reopen(Math.max(0, useAudioStore.getState().positionMs - baseMs));
           return true;
         };
         if (sess.delivery === "worker_hls") {
@@ -510,7 +517,9 @@ export function usePlayerEngine({ videoActive }: { videoActive: boolean }) {
           if (signal.aborted) return;
           if (!opened) normalizer.prepareSource(resolvedUrl);
           audio.addEventListener("error", () => {
-            if (audio.error?.message.includes("NO_SUPPORTED_STREAMS")) retryFormat();
+            if (audio.error?.code === MediaError.MEDIA_ERR_DECODE && !file?.video_codec && file?.audio_codec) {
+              retryFormat(file.audio_codec.toLowerCase());
+            } else if (audio.error?.message.includes("NO_SUPPORTED_STREAMS")) retryFormat();
           }, { signal });
           if (source.kind === "session") {
             watchWorkerFile({

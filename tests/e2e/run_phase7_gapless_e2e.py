@@ -3,7 +3,7 @@
 import subprocess
 from functools import partial
 
-from run_phase6_web_e2e import go, listen_item, sign_in, wait_until
+from run_phase6_web_e2e import audio, go, listen_item, sign_in, wait_until
 from run_phase7_audio_e2e import run_media_test
 
 ALBUM = "Unbroken"
@@ -41,9 +41,11 @@ def library(media):
     folder = media / "Music" / "Tidal Works" / ALBUM
     folder.mkdir(parents=True)
     for index, title in enumerate(SIDE):
+        # FFmpeg 9 otherwise takes the first partial block after -ss as
+        # the FLAC block size. WebKit rejects the 72-sample second track.
         subprocess.run([
             "ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i", f"sine=frequency={HZ}:sample_rate=44100:duration=60",
-            "-ss", str(index * SECONDS), "-t", str(SECONDS), "-c:a", "flac",
+            "-ss", str(index * SECONDS), "-t", str(SECONDS), "-c:a", "flac", "-frame_size", "4608",
             "-metadata", f"title={title}", "-metadata", "artist=Tidal Works", "-metadata", f"album={ALBUM}",
             "-metadata", f"track={index + 1}", str(folder / f"{index + 1:02} {title}.flac"),
         ], check=True)
@@ -156,6 +158,54 @@ def songs(ctx, _items, *, webkit):
     browser.close()
 
 
+def short_blocks(media):
+    """A valid FLAC whose 72-sample blocks give WebKit a decode error."""
+    audio(media / "Music" / "Tidal Works" / ALBUM / "02 Crosscurrent.flac", SECONDS, HZ,
+          codec=("-c:a", "flac", "-frame_size", "72"),
+          tags={"title": SIDE[1], "artist": "Tidal Works", "album": ALBUM, "track": "2"})
+
+
+def one_song(api):
+    return wait_until(lambda: listen_item(api, "track", SIDE[1]), 120, SIDE[1])["id"]
+
+
+def rejected_flac(ctx, item_id):
+    from run_phase7_native_hls_e2e import decode
+
+    browser, page, _ = sign_in(ctx, "short-blocks")
+    page.evaluate("""() => {
+        window.decodeErrors = [];
+        document.addEventListener("error", event => {
+            if (event.target instanceof HTMLAudioElement) window.decodeErrors.push(event.target.error?.code);
+        }, true);
+    }""")
+    opened = []
+    page.on("response", lambda response: opened.append(response) if response.url.endswith("/playback/session") else None)
+    go(page, "listen", "music")
+    page.get_by_test_id("browse-tile-songs").click()
+    page.get_by_test_id(f"track-row-{SIDE[1]}").get_by_role("button", name="Add to queue").click()
+    page.wait_for_function(f"window.decodeErrors.length || {PLAYER}.currentTime > 0.5")
+    if page.evaluate("window.decodeErrors.length"):
+        until(page, f"!{PLAYER}.paused && {PLAYER}.currentTime > 0.5", 30,
+              "a conversion after WebKit rejected the FLAC")
+        assert page.evaluate("window.decodeErrors") == [3]
+        assert len(opened) == 2, len(opened)
+        first, second = [response.json() for response in opened]
+        assert first["delivery"] == "worker_stream" and second["delivery"] == "worker_hls"
+        assert opened[1].request.post_data_json["item_id"] == item_id
+        assert first["media_file_id"] == second["media_file_id"]
+        tone = decode(ctx["base"] + second["native_hls_url"], HZ)
+        with page.expect_response(lambda r: r.request.method == "DELETE" and r.url.endswith(second["session_id"])) as stopped:
+            page.get_by_test_id("mini-player").get_by_role("button", name="Stop", exact=True).click()
+        assert stopped.value.status == 204 and len(opened) == 2
+        print(f"[ok] WebKit rejected short FLAC blocks, played {tone} Hz through one conversion and released it")
+    else:
+        assert len(opened) == 1 and opened[0].json()["delivery"] == "worker_stream"
+        print("[ok] This decoder played short FLAC blocks directly")
+    browser.close()
+
+
 if __name__ == "__main__":
     for webkit in (False, True):
         run_media_test(library, prepare, partial(songs, webkit=webkit), webkit=webkit)
+    run_media_test(short_blocks, one_song, rejected_flac, webkit=True)
