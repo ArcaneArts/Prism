@@ -40,7 +40,8 @@ fixture_processes() {
       else
         cwd="$(lsof -anP -p "$pid" -d cwd -Fn | sed -n 's/^n//p')" || continue
       fi
-      if [[ "$cwd" == "$TEST_DATA_DIR/"* ]]; then echo "$pid"; fi
+      # The helper may run in the fixture root itself. Keep the slash boundary for descendants.
+      if [[ "$cwd" == "$TEST_DATA_DIR" || "$cwd" == "$TEST_DATA_DIR/"* ]]; then echo "$pid"; fi
     done
 }
 

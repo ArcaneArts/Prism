@@ -5676,3 +5676,15 @@ and the actual ZIP bytes. CBZ files keep their usual download path.
   right-to-left CBR and turned a page. Both reopened on page two after an
   offline restart and sent that position back when the worker returned.
   Physical phone storage and background sync still need a device.
+
+## Cycle 260: count helpers in the test directory
+
+The unskipped run on `b70c72f` passed Phases 1–6 and their cleanup audits.
+Phase 7.1 missed the HLS helper. The process detector matched a working
+directory below the fixture root but missed the root itself. The same check
+missed FFmpeg there. It now matches either the exact root or a path under it.
+
+The focused run detected both processes. All 820 requests for the embedded
+app returned the same page during a concurrent build. Success, deliberate
+failure and interruption each cleaned up their own resources and left the
+sibling worker, database, files, MinIO, volume and network intact.
