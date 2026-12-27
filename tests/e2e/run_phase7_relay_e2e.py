@@ -2,6 +2,7 @@
 
 import hashlib
 import hmac
+import json
 import os
 import secrets
 import signal
@@ -10,7 +11,7 @@ import sys
 import time
 import uuid
 import zipfile
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from http.client import IncompleteRead
 from urllib.parse import urljoin, urlsplit
 from urllib.request import Request, urlopen
@@ -42,9 +43,10 @@ def relay(api):
                                env={**os.environ, "PRISM_RELAY_WORKER_SECRET": secret},
                                stdout=subprocess.DEVNULL)
     try:
-        api("PUT", "/api/v1/admin/settings/relay", {
+        status, _, body = api("PUT", "/api/v1/admin/settings/relay", {
             "enabled": True, "relay_url": receiver.base, "worker_secret": secret, "connected": False,
-        })
+        }, raw=True)
+        assert status == 200 and secret.encode() not in body, status
         yield receiver
     finally:
         process.send_signal(signal.SIGINT)
@@ -79,6 +81,58 @@ def relay_token(receiver, linkage):
         "key_id": linkage["key_id"], "nonce_hex": nonce, "proof_hex": proof,
     })
     return result["relay_session_token"]
+
+
+def relay_settings(*, enabled):
+    settings = "/api/v1/admin/settings/relay"
+
+    def configure(ctx, _item):
+        api = ctx["api"]
+        receiver = stack.enter_context(relay(api))
+        client, login = linked_client(ctx, receiver)
+        client.close()
+        config = api("GET", settings)
+        assert config["enabled"] and config["connected"] and not config.get("worker_secret")
+        disable = {**config, "enabled": False}
+        if enabled:
+            api("POST", "/api/v1/admin/users", {
+                "username": "member", "display_name": "Member", "password": ADMIN_PASSWORD, "is_admin": False,
+            })
+            member = api("POST", "/api/v1/auth/login", {
+                "username": "member", "password": ADMIN_PASSWORD, "device_id": "member",
+                "device_name": "Member", "platform": "web",
+            })
+            kids = api("POST", "/api/v1/me/profiles", {
+                "name": "Kids", "is_kids": True, "max_content_rating": "PG", "allow_unrated": True,
+            })
+            api("POST", "/api/v1/me/profiles/select", {"profile_id": kids["id"]}, token=login["access_token"])
+            for role, token in (("member", member["access_token"]), ("kids", login["access_token"])):
+                assert api("GET", settings, token=token, raw=True)[0] == 403, role
+                assert api("PUT", settings, disable, token=token, raw=True)[0] == 403, role
+            assert api("GET", settings) == config
+        else:
+            api("PUT", settings, disable)
+            wait_until(lambda: not receiver("GET", "/_relay/health")["worker_connected"], 8, "disconnect")
+        return receiver, login
+
+    def after_restart(ctx, saved):
+        receiver, login = saved
+        if enabled:
+            headers = {
+                "Authorization": "Bearer " + login["access_token"],
+                "X-Prism-Relay-Token": relay_token(receiver, login["relay_linkage"]),
+            }
+            with urlopen(Request(receiver.base + "/api/v1/auth/me", headers=headers), timeout=60) as response:
+                assert response.status == 200 and json.load(response)["id"] == login["user"]["id"]
+        else:
+            assert receiver("GET", "/api/v1/auth/me", raw=True)[0] == 503
+        config = ctx["api"]("GET", settings)
+        assert config["enabled"] is enabled and config["connected"] is enabled
+        assert config["relay_url"] == receiver.base and not config.get("worker_secret")
+        print(f"[ok] Worker restart preserved relay settings (enabled={enabled})")
+
+    with ExitStack() as stack:
+        run_media_test(fixture, prepare, configure, after_restart=after_restart)
 
 
 def large_movie(media):
@@ -1065,6 +1119,8 @@ def fixture(media):
 
 
 if __name__ == "__main__":
+    relay_settings(enabled=True)
+    relay_settings(enabled=False)
     run_media_test(large_movie, prepare, raw_ranges)
     run_media_test(players.library, players.prepare, raw_players)
     run_media_test(fixture, prepare, cold_start)

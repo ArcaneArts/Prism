@@ -18,8 +18,11 @@ use prism_protocol::{
 };
 use prism_worker_lib::PrismWorkerHandle;
 use reqwest::Method;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
+use tokio::sync::{mpsc, oneshot};
 
+const INITIAL_KEY: &str = "test-key";
+const REPLACEMENT_KEY: &str = "replacement-test-key";
 const RECORDING_ID: &str = "b9ad642e-b012-41c7-b72a-42cf4911f9ff";
 
 struct Api {
@@ -54,9 +57,21 @@ impl Api {
         let res = self.call(method, token, path, body).await;
         let status = res.status();
         let text = res.text().await.unwrap();
-        assert!(status.is_success(), "{path}: {status} {text}");
-        serde_json::from_str(&text).unwrap_or_else(|e| panic!("{path}: {e}: {text}"))
+        assert!(status.is_success(), "{path}: {status}");
+        serde_json::from_str(&text).unwrap_or_else(|e| panic!("{path}: {e}"))
     }
+    async fn set_acoustid_key(&self, token: &str, key: &str, base: &str) {
+        let settings: Value = self
+            .ok(
+                Method::PUT,
+                token,
+                "/api/v1/admin/settings/features",
+                Some(json!({"acoustid_api_key": key})),
+            )
+            .await;
+        check_acoustid(&settings, base, !key.is_empty());
+    }
+
     async fn status(&self, method: Method, token: &str, path: &str, body: Option<Value>) -> u16 {
         self.call(method, token, path, body).await.status().as_u16()
     }
@@ -256,24 +271,44 @@ struct LookupForm {
     fingerprint: String,
 }
 
-/// AcoustID mock: answers with the catalog recording only for a fingerprint that decodes and
-/// really matches the reference (and for the right API key).
-async fn start_mock_acoustid(
-    reference: Vec<u32>,
-    hits: std::sync::Arc<std::sync::atomic::AtomicUsize>,
-) -> String {
+struct Lookup {
+    client: String,
+    release: oneshot::Sender<()>,
+}
+
+fn check_acoustid(settings: &Value, base: &str, configured: bool) {
+    assert_eq!(settings["acoustid_enabled"], true);
+    assert!(settings["acoustid_api_key"].is_null(), "key echoed");
+    assert_eq!(settings["acoustid_key_configured"], configured);
+    assert_eq!(settings["acoustid_base_url"], base);
+}
+
+async fn expect_lookup(
+    lookups: &mut mpsc::UnboundedReceiver<Lookup>,
+    key: &str,
+) -> oneshot::Sender<()> {
+    let lookup = tokio::time::timeout(Duration::from_secs(60), lookups.recv())
+        .await
+        .expect("no AcoustID request")
+        .expect("AcoustID mock stopped");
+    assert!(lookup.client == key, "unexpected AcoustID client");
+    lookup.release
+}
+
+/// Hold each POST until the test has checked the client. Only matching audio gets a recording.
+async fn start_mock_acoustid(reference: Vec<u32>) -> (String, mpsc::UnboundedReceiver<Lookup>) {
+    let (tx, rx) = mpsc::unbounded_channel();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     let app = Router::new().route(
         "/v2/lookup",
         post(move |Form(f): Form<LookupForm>| {
             let reference = reference.clone();
-            let hits = hits.clone();
+            let tx = tx.clone();
             async move {
-                hits.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                if f.client != "test-key" {
-                    return Json(json!({"status": "error", "error": {"code": 4, "message": "invalid API key"}}));
-                }
+                let (release, held) = oneshot::channel();
+                tx.send(Lookup { client: f.client, release }).unwrap();
+                held.await.unwrap();
                 let Ok((_, raw)) = decode_fingerprint(&f.fingerprint) else {
                     return Json(json!({"status": "error", "error": {"code": 3, "message": "invalid fingerprint"}}));
                 };
@@ -294,7 +329,20 @@ async fn start_mock_acoustid(
     tokio::spawn(async move {
         let _ = axum::serve(listener, app).await;
     });
-    base
+    (base, rx)
+}
+
+async fn wait_for_audio_jobs(api: &Api, token: &str, count: usize) {
+    wait_for("fingerprint_audio jobs done", 60, || async {
+        let jobs: Vec<Value> = api.ok(Method::GET, token, "/api/v1/admin/jobs", None).await;
+        let audio: Vec<&Value> = jobs
+            .iter()
+            .filter(|j| j["job_type"] == "fingerprint_audio")
+            .collect();
+        assert!(audio.iter().all(|j| j["state"] != "failed"));
+        (audio.len() == count && audio.iter().all(|j| j["state"] == "succeeded")).then_some(())
+    })
+    .await;
 }
 
 fn pending_named<'a>(p: &'a [PendingObjectDto], name: &str) -> Option<&'a PendingObjectDto> {
@@ -335,12 +383,11 @@ async fn acoustid_and_keyframe_suggestions_identify_stubborn_files() {
     titled_song(&media.join("Music/titled.mp3"), "Titled Song");
 
     let reference = chromaprint_file(&wav).unwrap().raw;
-    let acoustid_hits = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let acoustid = start_mock_acoustid(reference, acoustid_hits.clone()).await;
+    let (acoustid, mut lookups) = start_mock_acoustid(reference).await;
     let tmdb = start_mock_tmdb().await;
 
     let data_dir = tempfile::tempdir().unwrap();
-    let handle = PrismWorkerHandle::start(
+    let mut handle = PrismWorkerHandle::start(
         WorkerRuntimeConfig {
             bind_addr: "127.0.0.1:0".parse().unwrap(),
             data_dir: data_dir.path().to_path_buf(),
@@ -363,7 +410,7 @@ async fn acoustid_and_keyframe_suggestions_identify_stubborn_files() {
     )
     .await
     .unwrap();
-    let api = Api {
+    let mut api = Api {
         http: reqwest::Client::new(),
         base: format!("http://{}", handle.local_addr),
     };
@@ -519,7 +566,7 @@ async fn acoustid_and_keyframe_suggestions_identify_stubborn_files() {
         )
         .await;
     assert!(s.suggestions.is_empty() && !s.analysis_pending);
-    assert_eq!(acoustid_hits.load(std::sync::atomic::Ordering::SeqCst), 0);
+    assert!(lookups.is_empty(), "unexpected AcoustID request");
 
     // Admin-only settings.
     assert_eq!(
@@ -553,19 +600,22 @@ async fn acoustid_and_keyframe_suggestions_identify_stubborn_files() {
     // ---- Enable both: the existing library is backfilled ---------------------------------------
     let settings: Value = api
         .ok(Method::PUT, &a, "/api/v1/admin/settings/features", Some(json!({
-            "acoustid_enabled": true, "acoustid_api_key": "test-key", "acoustid_base_url": acoustid,
+            "acoustid_enabled": true, "acoustid_api_key": INITIAL_KEY, "acoustid_base_url": acoustid,
             "keyframe_hashing_enabled": true
         })))
         .await;
-    assert_eq!(settings["acoustid_enabled"], true);
+    check_acoustid(&settings, &acoustid, true);
     assert_eq!(settings["keyframe_hashing_enabled"], true);
-    assert_eq!(
-        settings["acoustid_api_key"],
-        Value::Null,
-        "the key is never echoed"
-    );
-    assert_eq!(settings["acoustid_key_configured"], true);
-    assert_eq!(settings["acoustid_base_url"], acoustid.as_str());
+
+    // Finish the settings write while the first real lookup is still waiting for its reply.
+    let release = expect_lookup(&mut lookups, INITIAL_KEY).await;
+    tokio::time::timeout(
+        Duration::from_secs(10),
+        api.set_acoustid_key(&a, REPLACEMENT_KEY, &acoustid),
+    )
+    .await
+    .expect("rotation blocked on the in-flight lookup");
+    release.send(()).unwrap();
 
     // Wait for every keyframe job (candidate and references) to settle, then read the result.
     let vid_suggestions: IdentifySuggestionsResponse = wait_for(
@@ -630,16 +680,8 @@ async fn acoustid_and_keyframe_suggestions_identify_stubborn_files() {
         },
     )
     .await;
-    wait_for("fingerprint_audio jobs done", 60, || async {
-        let jobs: Vec<Value> = api.ok(Method::GET, &a, "/api/v1/admin/jobs", None).await;
-        let audio: Vec<&Value> = jobs
-            .iter()
-            .filter(|j| j["job_type"] == "fingerprint_audio")
-            .collect();
-        assert!(audio.iter().all(|j| j["state"] != "failed"), "{audio:?}");
-        (audio.len() == 2 && audio.iter().all(|j| j["state"] == "succeeded")).then_some(())
-    })
-    .await;
+    let mut audio_jobs = 2;
+    wait_for_audio_jobs(&api, &a, audio_jobs).await;
     let p: Vec<PendingObjectDto> = api.ok(Method::GET, &a, "/api/v1/pending", None).await;
     assert!(
         pending_named(&p, "titled.mp3").is_none(),
@@ -671,7 +713,41 @@ async fn acoustid_and_keyframe_suggestions_identify_stubborn_files() {
         rec.evidence
     );
     assert_eq!(track.item_id, Some(original_id));
-    assert_eq!(acoustid_hits.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert!(lookups.is_empty(), "unexpected AcoustID request");
+
+    // Explicit analysis reuses the fingerprint but makes a fresh provider request.
+    // Check both rotation and clearing immediately and again from the same data directory.
+    for key in [REPLACEMENT_KEY, ""] {
+        if key.is_empty() {
+            api.set_acoustid_key(&a, key, &acoustid).await;
+        }
+        for restart in [false, true] {
+            if restart {
+                let config = (*handle.state.config).clone();
+                handle.shutdown().await;
+                handle = PrismWorkerHandle::start(config, None).await.unwrap();
+                api.base = format!("http://{}", handle.local_addr);
+                let saved: Value = api
+                    .ok(Method::GET, &a, "/api/v1/admin/settings/features", None)
+                    .await;
+                check_acoustid(&saved, &acoustid, !key.is_empty());
+            }
+            let request: Value = api
+                .ok(
+                    Method::POST,
+                    &a,
+                    "/api/v1/admin/fingerprints/analyze",
+                    Some(json!({"source_object_id": track.source_object_id})),
+                )
+                .await;
+            assert_eq!(request["queued"], 1);
+            expect_lookup(&mut lookups, key).await.send(()).unwrap();
+            audio_jobs += 1;
+            wait_for_audio_jobs(&api, &a, audio_jobs).await;
+            assert!(lookups.is_empty(), "duplicate AcoustID request");
+        }
+    }
+
     // Read-only users see suggestions but cannot apply them; restricted callers get 404.
     let bob_view: IdentifySuggestionsResponse = api
         .ok(
@@ -858,7 +934,7 @@ async fn acoustid_and_keyframe_suggestions_identify_stubborn_files() {
         jobs.iter()
             .filter(|job| job["job_type"] == "fingerprint_audio")
             .count(),
-        2
+        audio_jobs
     );
     let request: Value = api
         .ok(
@@ -869,17 +945,8 @@ async fn acoustid_and_keyframe_suggestions_identify_stubborn_files() {
         )
         .await;
     assert_eq!(request["queued"], 1);
-    wait_for("individual tag check", 60, || async {
-        let jobs: Vec<Value> = api.ok(Method::GET, &a, "/api/v1/admin/jobs", None).await;
-        (jobs
-            .iter()
-            .filter(|job| job["job_type"] == "fingerprint_audio" && job["state"] == "succeeded")
-            .count()
-            == 3)
-            .then_some(())
-    })
-    .await;
-    assert_eq!(acoustid_hits.load(std::sync::atomic::Ordering::SeqCst), 1);
+    wait_for_audio_jobs(&api, &a, audio_jobs + 1).await;
+    assert!(lookups.is_empty(), "unexpected AcoustID request");
 
     // Disabling a helper stops new analysis.
     api.ok::<Value>(
