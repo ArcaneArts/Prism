@@ -17,6 +17,8 @@ runs:
         workspaces: ". -> ${{ steps.cargo-target.outputs.relative }}"
     - uses: mamba-org/setup-micromamba@v3
       with:
+        micromamba-binary-path: ${{ runner.temp }}/micromamba-bin/micromamba
+        micromamba-root-path: ${{ runner.temp }}/micromamba
         environment-name: prism-tools
         create-args: -c conda-forge postgresql=17 minio-server
         init-shell: none
