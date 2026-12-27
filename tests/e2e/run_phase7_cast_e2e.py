@@ -6,6 +6,7 @@ import subprocess
 
 from run_phase6_web_e2e import audio, episodes_of, go, listen_item, sign_in, wait_until
 from run_phase7_audio_e2e import run_media_test
+from run_phase7_mpv_e2e import marker
 
 SHOW = "Lantern Point"
 EPISODE_SECONDS = 40
@@ -24,6 +25,8 @@ TV = """(() => {
 
     class Media {
         playerState = 'PLAYING'; idleReason = null; updates = new Set();
+        constructor(info) { this.media = info; }
+        getEstimatedTime() { return player.currentTime; }
         addUpdateListener(fn) { this.updates.add(fn); }
         removeUpdateListener(fn) { this.updates.delete(fn); }
         editTracksInfo(request, done) { done(); }
@@ -96,7 +99,7 @@ TV = """(() => {
                 async loadMedia(request) {
                     tv.loads.push({url: request.media.contentId, title: request.media.metadata.title, at: request.currentTime});
                     idle('INTERRUPTED');
-                    const own = media = new Media();
+                    const own = media = new Media(request.media);
                     Object.assign(player, {isMediaLoaded: true, isPaused: false, currentTime: request.currentTime,
                                            duration: request.media.duration});
                     emit(listeners, 'durationChanged');
@@ -249,6 +252,7 @@ def delay_local_playlist(page):
 
 def show(ctx, episodes):
     api = ctx["api"]
+    marker(api, episodes[1]["id"], "credits", 12_000, 39_000)
     settings = "/api/v1/admin/settings/transcode"
     api("PUT", settings, {**api("GET", settings), "max_concurrent_transcodes": 4, "idle_timeout_minutes": 1})
     scratch = ctx["worker_log"].parent / "worker" / "transcode"
@@ -263,6 +267,8 @@ def show(ctx, episodes):
         page.get_by_test_id("chromecast-btn").click()
         until(page, "tv.loads.length === 1 && tv.player.currentTime > 2", 40, "the first episode on the TV")
         video = release()
+        assert not video.evaluate("v => v.controls")
+        video.press("Space")
         page.evaluate("() => { tv.delayReply = false; tv.reply(); }")
         page.get_by_test_id("cast-active-bar").wait_for()
         assert video.evaluate("v => v.paused") and tv(page, "playedHere") == 0
@@ -293,6 +299,7 @@ def show(ctx, episodes):
         resumed = tv(page, "tv.loads[2]")
         assert abs(resumed["at"] - paused - 12) < 1.5, (paused, resumed)
         until(page, f"tv.player.currentTime > {resumed['at'] + 1}", 40, "the new conversion on the TV")
+        assert tv(page, "playedHere") == 0
         print(f"[ok] A film paused on the TV for over a minute went on at {resumed['at']:.1f} s in a new conversion")
 
         # The TV can start the next episode before the local player has its playlist.
@@ -314,8 +321,37 @@ def show(ctx, episodes):
         assert video.evaluate("v => v.paused") and tv(page, "playedHere") == 0
         video.evaluate("v => v.play()")
         wait_until(lambda: video.evaluate("v => v.currentTime") > stopped + 0.5, 10, "Play after casting")
-        page.get_by_test_id("close-player-btn").click()
         print(f"[ok] The next episode played only on the TV. Stop left the browser paused at {stopped:.2f} s until Play")
+
+        # An old credits countdown must not change the episode after rewinding on the TV.
+        video.evaluate("v => { v.pause(); v.currentTime = 14; }")
+        page.get_by_test_id("up-next-overlay").wait_for()
+        page.get_by_test_id("chromecast-btn").click()
+        until(page, "tv.loads.length === 5 && tv.player.currentTime > 14", 40, "the credits on the TV")
+        page.get_by_test_id("cast-active-bar").wait_for()
+        page.evaluate("tv.player.currentTime = 4")
+        until(page, "tv.player.currentTime > 4 && tv.player.currentTime < 10", 10, "rewind on the TV")
+        page.get_by_test_id("cast-disconnect-btn").click()
+        page.get_by_test_id("cast-active-bar").wait_for(state="detached")
+        wait_until(lambda: video.evaluate("v => v.paused && !v.seeking && v.currentTime < 10"), 10, "rewound position")
+        assert page.get_by_test_id("up-next-overlay").count() == 0
+
+        # Stop while the TV is playing episode three but its LOAD reply is still in flight.
+        page.get_by_test_id("chromecast-btn").click()
+        page.get_by_test_id("cast-active-bar").wait_for()
+        page.evaluate(f"() => {{ tv.delayReply = true; tv.player.currentTime = {EPISODE_SECONDS - 3}; }}")
+        until(page, "tv.loads.length === 7 && tv.player.currentTime > 2", 60, "episode three on the TV")
+        wait_until(lambda: video.evaluate("v => v.readyState >= v.HAVE_FUTURE_DATA"), 30, "episode three locally")
+        page.get_by_test_id("cast-disconnect-btn").click()
+        stopped = tv(page, "tv.stops.at(-1).at")
+        page.evaluate("tv.reply()")
+        page.get_by_test_id("cast-active-bar").wait_for(state="detached")
+        wait_until(lambda: video.evaluate("v => v.paused && !v.seeking"), 10, "paused handback")
+        assert abs(video.evaluate("v => v.currentTime") - stopped) < 0.4
+        wait_until(lambda: abs(progress(ctx, episodes[2]).get("position_ms", 0) - stopped * 1000) < 400,
+                   10, "the TV position saved during LOAD")
+        page.get_by_test_id("close-player-btn").click()
+        print(f"[ok] Rewind cleared Up Next. Stop before the TV replied saved episode three at {stopped:.2f} s")
     finally:
         browser.close()
 

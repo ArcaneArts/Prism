@@ -55,6 +55,8 @@ export interface CastEditTracksInfoRequest {
 }
 
 export interface CastRemoteMedia {
+  media: CastMediaInfo;
+  getEstimatedTime(): number;
   playerState?: string;
   /** Why an IDLE receiver stopped: FINISHED, ERROR, CANCELLED on the TV, or INTERRUPTED by other media. */
   idleReason?: string | null;

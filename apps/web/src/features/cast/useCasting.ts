@@ -6,6 +6,7 @@ import type { AirPlayController } from "./useAirPlay";
 import {
   ensureCastFramework,
   type CastContext,
+  type CastMediaInfo,
   type CastMessageListener,
   type CastSession,
   type ChromeCastNamespace,
@@ -105,6 +106,7 @@ export function useCasting(opts: {
     receiverName: string;
   } | null>(null);
   const sessionRef = useRef<CastSession | null>(null);
+  const loading = useRef<CastMediaInfo | null>(null);
   const lastCastPosMsRef = useRef<number>(0);
   /** The file's length in seconds, from the TV once it knows. */
   const castLengthRef = useRef(0);
@@ -129,6 +131,7 @@ export function useCasting(opts: {
     const lifetime = castLifetime.current;
     if (!lifetime) return;
     castLifetime.current = null;
+    loading.current = null;
     lifetime.abort();
     const active = remoteRef.current;
     remoteRef.current = null;
@@ -229,7 +232,12 @@ export function useCasting(opts: {
           };
           mediaEl.pause();
         }
-        await castSession.loadMedia(request);
+        loading.current = mediaInfo;
+        try {
+          await castSession.loadMedia(request);
+        } finally {
+          if (loading.current === mediaInfo) loading.current = null;
+        }
         if (opened.signal.aborted) return;
         const media = castSession.getMediaSession();
         const onUpdate = () => {
@@ -374,7 +382,20 @@ export function useCasting(opts: {
   useEffect(() => () => teardownCast(false), [teardownCast]);
 
   const stopChromecast = useCallback(() => {
-    if (remoteRef.current) pushProgress(lastCastPosMsRef.current / 1000, castLengthRef.current);
+    if (remoteRef.current) {
+      pushProgress(lastCastPosMsRef.current / 1000, castLengthRef.current);
+    } else if (loading.current) {
+      // The TV can already be playing the next episode before LOAD resolves.
+      // A previous title may still be visible to the SDK while it changes over.
+      const media = sessionRef.current?.getMediaSession();
+      if (media?.media.contentId === loading.current.contentId) {
+        const seconds = media.getEstimatedTime();
+        if (Number.isFinite(seconds) && seconds >= 0) {
+          pushProgress(seconds, loading.current.duration ?? 0);
+          latest.current.onHandbackPositionMs?.((latest.current.part?.startMs ?? 0) + Math.round(seconds * 1000));
+        }
+      }
+    }
     following.current = null;
     teardownCast(true);
     setCastState(IDLE_CAST);

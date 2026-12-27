@@ -169,6 +169,7 @@ export function VideoPlayerModal({
     airplay,
     getLocalPositionMs: () => currentMs(),
     onHandbackPositionMs: (posMs) => {
+      setUpNextActive(false);
       setWorkerRetry((retry) => retry && { ...retry, positionMs: posMs });
       const video = videoRef.current;
       if (video) {
@@ -190,17 +191,18 @@ export function VideoPlayerModal({
     failed: error !== null,
   });
   const { releaseAirPlaySource } = casting;
+  const castingVideo = casting.castState.busy || casting.castState.active;
   const posterId = detailQuery.data?.summary.poster_artifact_id ?? null;
   const transport = !partyRoom ? "solo" : watchParty.kind === "live" ? watchParty.controller : "blocked";
   const sessionPlayer = wantMpv ? mpvEngine : videoEl;
-  useVideoMediaSession(casting.castState.active || (workerRetry && !casting.airplayActive) ? null : sessionPlayer, {
+  useVideoMediaSession(castingVideo || (workerRetry && !casting.airplayActive) ? null : sessionPlayer, {
     title,
     subtitle: detailQuery.data?.summary.subtitle ?? null,
     artworkUrl: posterId ? prismClient.absoluteUrl(`/api/v1/artifacts/${posterId}`) : null,
   }, transport);
   const castingActiveRef = useRef(false);
   castingActiveRef.current = casting.castState.active;
-  const reportPlayer = usePlayerPresence(!partyRoom && !workerRetry && !casting.castState.active && !casting.airplayActive);
+  const reportPlayer = usePlayerPresence(!partyRoom && !workerRetry && !castingVideo && !casting.airplayActive);
   const versions = (detailQuery.data?.files ?? []).filter((f) => f.role === "primary" || f.role === "version");
   const trackProfile = prismClient.profileSignal;
   const trackWrites = useRef(Promise.resolve());
@@ -748,7 +750,7 @@ export function VideoPlayerModal({
     [session?.markers],
   );
   useEffect(() => {
-    if (!nextEpisode || !onPlayNext || partyRoom || casting.castState.active) return;
+    if (!nextEpisode || !onPlayNext || partyRoom || castingVideo) return;
     if (mpvEngine) {
       return mpvEngine.subscribe((evt) => {
         if (evt.kind === "eof") setUpNextActive(true);
@@ -760,9 +762,7 @@ export function VideoPlayerModal({
     if (!videoEl) return;
     const onEnded = () => setUpNextActive(true);
     const onTime = () => {
-      if (creditsStartMs !== null && mediaPositionMs(videoEl) >= creditsStartMs) {
-        setUpNextActive(true);
-      }
+      setUpNextActive(videoEl.ended || (creditsStartMs !== null && mediaPositionMs(videoEl) >= creditsStartMs));
     };
     videoEl.addEventListener("ended", onEnded);
     videoEl.addEventListener("timeupdate", onTime);
@@ -770,10 +770,10 @@ export function VideoPlayerModal({
       videoEl.removeEventListener("ended", onEnded);
       videoEl.removeEventListener("timeupdate", onTime);
     };
-  }, [nextEpisode, onPlayNext, partyRoom, casting.castState.active, mpvEngine, videoEl, creditsStartMs]);
+  }, [nextEpisode, onPlayNext, partyRoom, castingVideo, mpvEngine, videoEl, creditsStartMs]);
 
   const showUpNext = Boolean(
-    nextEpisode && onPlayNext && upNextActive && !upNextDismissed && !partyRoom && !casting.castState.active,
+    nextEpisode && onPlayNext && upNextActive && !upNextDismissed && !partyRoom && !castingVideo,
   );
   const handlePlayNext = useCallback(() => {
     if (!nextEpisode || !onPlayNext) return;
@@ -899,8 +899,8 @@ export function VideoPlayerModal({
         ) : !mpvEngine && (
           <video
             ref={setVideoNode}
-            controls={!partyRoom && !casting.castState.active}
-            autoPlay={!partyRoom && !selection.paused && !casting.castState.busy && !casting.castState.active}
+            controls={!partyRoom && !castingVideo}
+            autoPlay={!partyRoom && !selection.paused && !castingVideo}
             onPlay={() => setPaused(false)}
             onPause={() => setPaused(true)}
             playsInline
@@ -943,12 +943,12 @@ export function VideoPlayerModal({
                 />
               )}
               <SkipMarkerOverlay
-                player={partyRoom || casting.castState.active || workerRetry ? null : wantMpv ? mpvEngine : videoEl}
+                player={partyRoom || castingVideo || workerRetry ? null : wantMpv ? mpvEngine : videoEl}
                 markers={session?.markers ?? []}
                 autoSkipIntro={prefs?.auto_skip_intro ?? false}
                 autoSkipCredits={prefs?.auto_skip_credits ?? false}
               />
-              {!workerRetry && !casting.castState.active && !mpvEngine && !partyRoom && (
+              {!workerRetry && !castingVideo && !mpvEngine && !partyRoom && (
                 <TrickplayScrubBar video={videoEl} cues={trickplayCues} marks={scrubMarks}
                   converted={session?.delivery === "worker_hls"}
                   startPositionMs={selection.positionMs}
