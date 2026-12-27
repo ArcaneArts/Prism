@@ -39,6 +39,41 @@ def conflict(env, data):
         return port
 
 
+def stop_during_listening_log(env, data, worker_id):
+    """A supervisor can stop the server as soon as HTTP responds, even if stdout is blocked."""
+    address = f"127.0.0.1:{server.pick_free_port()}"
+    api = server.Api(f"http://{address}")
+    # Only the standalone worker's listening message should block on this pipe.
+    env = {**env, "RUST_LOG": "off,prism_worker=info,prism_worker_lib=off"}
+    read, write = os.pipe()
+    with os.fdopen(read, "rb") as output, os.fdopen(write, "wb") as log:
+        os.set_blocking(write, False)
+        filled = 0
+        for size in (4096, 1):
+            try:
+                while True:
+                    filled += os.write(write, b"x" * size)
+            except BlockingIOError:
+                pass
+        os.set_blocking(write, True)
+        proc = subprocess.Popen([server.WORKER_BIN, "--data-dir", data, "--bind", address],
+                                env=env, stdout=log, stderr=subprocess.STDOUT)
+        log.close()
+        try:
+            info = server.wait_until(lambda: api("GET", "/api/v1/info"), 60, "worker on a slow log")
+            assert info["worker_id"] == worker_id
+            proc.terminate()
+            output.read(filled)
+            assert proc.wait(timeout=60) == 0, f"worker exited with {proc.returncode} during startup"
+            messages = output.read()
+            assert b"prism-worker listening" in messages and b"received shutdown signal" in messages
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+    print("[ok] Worker handled SIGTERM before the listening log could be written")
+
+
 def exercise(root, database_url=None):
     env = {k: v for k, v in os.environ.items() if not k.startswith("PRISM_") and k != "DATABASE_URL"}
     env["PRISM_TMDB_API_BASE_URL"] = "http://127.0.0.1:9"
@@ -73,8 +108,10 @@ def exercise(root, database_url=None):
             assert settings["tmdb_configured"] == (trial == "configured"), trial
         finally:
             server.stop_worker(proc, log)
-        assert proc.returncode == 0
+        assert proc.returncode == 0, f"{trial}: worker exited with {proc.returncode}"
         assert not (data / "pgdata" / "postmaster.pid").exists()
+    if database_url:
+        stop_during_listening_log(env, data, worker_id)
     print("[ok] Port conflict left the owner, fresh directory and saved settings intact")
     print("[ok] Retried on the released port with the same worker and session. A successful start applied the key")
 

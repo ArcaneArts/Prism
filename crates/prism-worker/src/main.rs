@@ -76,7 +76,15 @@ async fn run() -> anyhow::Result<()> {
             .filter(|s| !s.trim().is_empty()),
     };
 
-    let handle = PrismWorkerHandle::start(cfg, args.setup_token).await?;
+    // The HTTP task can serve requests before start returns or the listening
+    // log is written. Poll the signal future first and keep the same receiver.
+    let shutdown = wait_for_shutdown_signal();
+    tokio::pin!(shutdown);
+    let handle = tokio::select! {
+        biased;
+        _ = &mut shutdown => return Ok(()),
+        result = PrismWorkerHandle::start(cfg, args.setup_token) => result?,
+    };
     info!(
         addr = %handle.local_addr,
         worker_id = %handle.state.identity.worker_id(),
@@ -84,7 +92,7 @@ async fn run() -> anyhow::Result<()> {
         "prism-worker listening"
     );
 
-    wait_for_shutdown_signal().await;
+    shutdown.await;
     info!("received shutdown signal; stopping prism-worker cleanly");
     handle.shutdown().await;
     Ok(())
