@@ -12,6 +12,15 @@ use serde_json::{Value, json};
 use sqlx::PgPool;
 use uuid::Uuid;
 
+async fn empty_library() -> (tempfile::TempDir, Harness) {
+    let media = tempfile::tempdir().unwrap();
+    let worker = Harness::start(media.path(), None).await;
+    // The fixtures write both the file and its catalog row. Let the attachment scan
+    // finish on the empty directory so it cannot insert the same path first.
+    worker.wait_for_initial_scan().await;
+    (media, worker)
+}
+
 async fn seed_movie(
     pool: &PgPool,
     library: Uuid,
@@ -83,8 +92,7 @@ async fn login(h: &Harness, device: &str) -> AuthResponse {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn switching_profiles_ends_only_the_sending_devices_casts() {
-    let media = tempfile::tempdir().unwrap();
-    let worker = Harness::start(media.path(), None).await;
+    let (media, worker) = empty_library().await;
     let pool = worker.worker.state.db.pool();
     let (movie, _) = seed_movie(
         pool,
@@ -183,8 +191,7 @@ async fn switching_profiles_ends_only_the_sending_devices_casts() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn cast_links_enforce_scope_expiry_revocation_and_kids_limits() {
-    let media = tempfile::tempdir().unwrap();
-    let h = Harness::start(media.path(), None).await;
+    let (media, h) = empty_library().await;
     let pool = h.worker.state.db.pool().clone();
 
     let bytes_a: Vec<u8> = (0..4096).map(|i| (i % 251) as u8).collect();
@@ -473,8 +480,7 @@ async fn seed_subtitle(
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn cast_links_carry_token_scoped_webvtt_subtitles() {
-    let media = tempfile::tempdir().unwrap();
-    let h = Harness::start(media.path(), None).await;
+    let (media, h) = empty_library().await;
     let pool = h.worker.state.db.pool().clone();
     let payload: Vec<u8> = (0..2048).map(|i| (i % 251) as u8).collect();
     let (movie, movie_file) = seed_movie(
