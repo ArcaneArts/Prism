@@ -32,9 +32,12 @@ def items(api):
 
 
 def decode(url, frequency):
+    # FFmpeg 9 can skip the opening audio packets of a remux when it discards
+    # the interleaved video. Decode both through the end of the sample window.
     result = subprocess.run([
-        "ffmpeg", "-nostdin", "-v", "error", "-xerror", "-i", url, "-ss", "0.2", "-t", "1",
-        "-map", "0:a:0", "-ac", "1", "-ar", "48000", "-f", "s16le", "-",
+        "ffmpeg", "-nostdin", "-v", "error", "-xerror", "-i", url,
+        "-map", "0:v?", "-map", "0:a:0", "-t", "1.2", "-f", "null", "-",
+        "-map", "0:a:0", "-ss", "0.2", "-t", "1", "-ac", "1", "-ar", "48000", "-f", "s16le", "-",
     ], capture_output=True, timeout=120)
     assert result.returncode == 0, "FFmpeg failed to decode native HLS"
     samples = array("h", result.stdout)

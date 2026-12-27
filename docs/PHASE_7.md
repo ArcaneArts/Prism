@@ -5751,3 +5751,18 @@ could discard the keyframe and signal the end of the film.
 - Desktop Clippy and both headless tests passed. Closing the tray window
   preserved 3,776,907 bytes and the 440 Hz tone. Restart, login at startup
   and quit passed in a temporary home.
+
+## Cycle 264: measure the opening soundtrack on FFmpeg 9
+
+On the mpv remux starting at 20.834 seconds, FFmpeg 9.1 returned success
+with no audio in the 0.2–1.2 second measurement window. Its first decoded
+audio timestamp was 10.375 seconds when the test discarded the video.
+FFmpeg 8.1.2 read the opening audio on the same stream.
+
+The native HLS check now decodes the interleaved video as well as the audio
+through 1.2 seconds. It still requires error-free decoding, exactly 48,000
+samples and the selected tone within 3 Hz. Both FFmpeg versions measured
+440 Hz. The player saved 29.042 seconds at 1.25× and stopped all five jobs.
+WebKit played adaptive video at 880 Hz and audio alone at 440 Hz. The
+VideoToolbox suites on disk and MinIO, native failure recovery and the
+cleanup audit passed.
