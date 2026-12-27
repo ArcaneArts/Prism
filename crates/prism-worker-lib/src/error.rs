@@ -13,10 +13,15 @@ impl From<PrismError> for AppError {
     }
 }
 
+impl AppError {
+    pub(crate) fn status(&self) -> StatusCode {
+        StatusCode::from_u16(self.0.http_status_code()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR)
+    }
+}
+
 impl IntoResponse for AppError {
     fn into_response(self) -> Response {
-        let status = StatusCode::from_u16(self.0.http_status_code())
-            .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+        let status = self.status();
         let body = ApiErrorResponse {
             code: self.0.error_code().to_string(),
             message: self.0.to_string(),

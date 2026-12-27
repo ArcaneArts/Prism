@@ -711,6 +711,20 @@ pub(crate) async fn serve_native_file(
     State(state): State<WorkerState>,
     Path((session_id, token)): Path<(Uuid, String)>,
     request: axum::extract::Request,
+) -> Response {
+    // WebKit can treat even a 401 body as more file bytes, then keep asking
+    // for the next range. A native player needs just the failure status.
+    let response = native_file(&state, session_id, &token, request)
+        .await
+        .unwrap_or_else(|error| error.status().into_response());
+    ([(header::CACHE_CONTROL, "private, no-store")], response).into_response()
+}
+
+async fn native_file(
+    state: &WorkerState,
+    session_id: Uuid,
+    token: &str,
+    request: axum::extract::Request,
 ) -> AppResult<Response> {
     let via_relay = request
         .extensions()
@@ -719,7 +733,7 @@ pub(crate) async fn serve_native_file(
     let link = if via_relay {
         state
             .live
-            .native_session(session_id, &token)
+            .native_session(session_id, token)
             .filter(|playback| playback.via_relay && playback.delivery == "direct")
             .map(|playback| FileLink {
                 auth_session_id: playback.auth_session_id,
@@ -730,7 +744,7 @@ pub(crate) async fn serve_native_file(
                 media_file_id: playback.media_file_id,
             })
     } else {
-        let hash = prism_crypto::hash_token(&token);
+        let hash = prism_crypto::hash_token(token);
         find_file_link(state.db.pool(), session_id, &hash).await?
     }
     .ok_or_else(|| PrismError::Unauthorized("invalid or expired playback link".into()))?;
@@ -748,14 +762,7 @@ pub(crate) async fn serve_native_file(
     )
     .await?;
     drop(check_delivery(grant, &file, None)?);
-    let mut response =
-        super::catalog::file_response(&state, &file, link.user_id, link.library_id, request)
-            .await?;
-    response.headers_mut().insert(
-        header::CACHE_CONTROL,
-        header::HeaderValue::from_static("private, no-store"),
-    );
-    Ok(response)
+    super::catalog::file_response(state, &file, link.user_id, link.library_id, request).await
 }
 
 /// The web player accepts this when hls.js plays a conversion. Its playlists then let it ask for the

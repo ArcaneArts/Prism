@@ -321,7 +321,8 @@ def outage(ctx):
                 page.get_by_test_id("mini-player-toggle").click()
             goes_on(name, page, media, start, target + (1.5 if name == "film" else -10), 45)
             assert len(session.opened) == 2 or webkit and len(session.opened) == 1, (name, len(session.opened))
-            print(f"[ok] The {name} went on near {target} s after its link had expired, {len(session.opened) - 1} reopened")
+            print(f"[ok] The {name} went on near {target} s after its link had expired, "
+                  f"{len(session.opened) - 1} reopened, {len(session.refused)} refused media reads")
             if name == "film":
                 media.evaluate("m => m.pause()")
         for _, page, session, media, _ in opened:

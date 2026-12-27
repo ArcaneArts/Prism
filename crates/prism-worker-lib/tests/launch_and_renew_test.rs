@@ -1392,6 +1392,13 @@ async fn direct_file_links_outlive_a_token_but_not_the_sign_in() {
                 "private, no-store"
             );
             assert_eq!(response.bytes().await.unwrap().as_ref(), &original[16..48]);
+        } else if path.contains("/native/") {
+            // WebKit can append an error body to the file and ask for the next range.
+            assert_eq!(
+                response.headers()[reqwest::header::CACHE_CONTROL],
+                "private, no-store"
+            );
+            assert!(response.bytes().await.unwrap().is_empty());
         }
         status
     };

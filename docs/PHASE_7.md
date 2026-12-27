@@ -21,8 +21,8 @@ flow, **partial** means work or proof remains, **unbuilt** means the feature is 
 | Device picker and transfer | Verified: Cycle 112 lists live players for the current account and profile. Cycle 115 verified remote transport, redelivery and expiry. Cycle 116 verified fresh destination authorization, paused queue and track continuity, readiness gating, exact position preservation, denied-destination recovery and source withdrawal with two live clients. Cycle 216 verified retry during a stalled refresh and timeout before readiness. | Test native clients and physical-device handoff separately; keep the web flow in integrated acceptance. |
 | Native and Part B | Partial: see Phases 3–5 §4. Cycles 40–41 and 43 covered simulated receivers. Cycles 55–59 verified real libmpv decode, tracks, seeks, recovery, replay, sidecars and macOS pixels with timed ASS subtitles. Cycles 122–125 and 127 verified CarPlay's AVPlayer engine on macOS and Android Auto's Media3 engine under Robolectric with HLS, local MP3, encrypted MinIO, renewal and synced files. Cycles 126, 128 and 130 verified first sync, repairs, removal and session loss against MinIO. Cycle 132 tested delayed companion linking with a bridge double. Cycle 135 checked raw MinIO ranges and revoked renewal on both clients. Cycle 142 verified desktop command routing using bridge doubles and real headless mpv. Cycle 183 verified the car engines again with local and MinIO audio. Cycle 214 verified macOS video windows and controls without shell library paths. Cycle 244 checked the Mac's sleep assertions with real libmpv. Cycle 267 added opt-in biometric PIN entry and verified fallback with two workers and a phone bridge double. Cycle 269 connected the phone lock screen to Watch and verified room control permissions with a Capacitor double. | Test physical media keys, native room drift under 300 ms, PIN prompts, background transfers, packaged mpv controls and sound, TVs, Cast, AirPlay and closed-app car playback on hardware. |
 | Usability and performance | Partial: Phase 6 captured setup and player screens. Cycles 65–66 verified mpv menu contrast and separate HTML5 skip and seek targets at 390/820/1280/1920 px. Cycles 86, 161 and 179 measured catalog latency on 21,200 items. Cycle 179 compared four playback paths through 36 rescans with no stalls. Cycle 219 measured HLS buffering separately from seeks. Cycle 180 reduced Watch, Listen and Read home latency and restored episode numbers. | Check touch, focus and reduced motion across screens and longer play under load. |
-| Integrated acceptance | Verified on `85f4e6a`, 228 cycles in: the unskipped Phase 1–7 chain passed all 37 Phase 7 suite invocations and 12 cleanup audits. | On `409c8cc` Phases 1–6, 18 Phase 7 browser suites and all 12 cleanup audits passed. WebKit rejected a FLAC in suite 19. Cycle 273 reproduced and fixed the gap. Repeat the unskipped chain on the integrated changes. |
-| Linux CI | On `45d249e`, the two test races from Cycle 270 and the bootstrap case passed. 484 of 485 tests passed. Cycle 275 fixed a PostgreSQL crash after a directory rename. | Verify the next full Linux run. |
+| Integrated acceptance | Verified on `85f4e6a`, 228 cycles in: the unskipped Phase 1–7 chain passed all 37 Phase 7 suite invocations and 12 cleanup audits. | On `45d249e` Phases 1–6, 23 Phase 7 suites including gapless audio, and all 12 cleanup audits passed. WebKit stopped in long playback after a link expired. Cycle 277 fixed the seek. Run the unskipped chain again. |
+| Linux CI | On `63c4aad` Linux passed all 486 tests it ran with three skips. This includes the Cycle 270 and 275 regressions. The macOS job passed too. | Check the integrated changes on both runners. |
 
 ## Open work
 
@@ -6015,3 +6015,28 @@ reader behind.
 - The failed registration released the reader. 72 Swift tests passed.
   Five more need the Phase 5 and 7 live fixtures. The headless iOS build
   passed. A physical phone has yet to be tested.
+
+## Cycle 277: recover a seek on an expired worker file
+
+WebKit stopped at 40.442 seconds after a seek to 40. It advanced its
+range requests by the length of each 82-byte error response and reported
+progress even though the film stood still. The focused run counted
+27,770 denied media requests and no new playback session.
+
+Native file links now return the original failure status with no body
+and prohibit caching. With just that change WebKit recovered, but still
+made 4,942 denied reads before the stall timer fired. Watch and Listen
+now ask for the same URL's headers alongside an unbuffered seek after
+playback has started. The seek does not wait. Buffered seeks make no
+extra request. An expired link reopens at the requested position.
+A denial still stops playback.
+
+- The first WebKit trace reopened at 40,000 ms after one denied HEAD.
+  It and two more WebKit runs recorded zero denied film reads.
+  Chromium reopened after one denied read. All three repeat trials
+  recovered after the worker went away for 45 seconds, including the
+  song, the conversion and WebKit's native HLS player where applicable.
+- TypeScript checks, all 267 web tests, strict worker Clippy, 18 launch
+  and renewal tests with MinIO and the focused cleanup audits passed.
+  The regressions cover empty error bodies, buffered and rapid seeks,
+  revoked access and a response arriving after the player closes.

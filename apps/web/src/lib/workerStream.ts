@@ -42,12 +42,12 @@ export interface WorkerAnswer {
 }
 
 /** Requests the start of a stream to learn whether it still exists. */
-export function askWorker(url: string, signal: AbortSignal): Promise<WorkerAnswer> {
+export function askWorker(url: string, signal: AbortSignal, method: "GET" | "HEAD" = "GET"): Promise<WorkerAnswer> {
   return new Promise((resolve) => {
     const request = new XMLHttpRequest();
-    request.open("GET", url);
+    request.open(method, url);
     // A playlist is short anyway. A film isn't.
-    request.setRequestHeader("Range", "bytes=0-0");
+    if (method === "GET") request.setRequestHeader("Range", "bytes=0-0");
     const cancel = () => request.abort();
     const timeout = window.setTimeout(cancel, 3000);
     signal.addEventListener("abort", cancel, { once: true });
@@ -184,17 +184,21 @@ export function watchWorkerFile({ media, url, durationMs, signal, resume, onOuta
     }).catch(() => undefined);
   }, { once: true, signal });
   let asking = false;
-  watchQuietPlayer({
-    media, durationMs, signal, pausedSeeks: true,
-    check: (starved) => {
-      if (asking || media.error) return;
-      asking = true;
-      void askWorker(url, signal).then(({ status }) => {
-        asking = false;
-        if (signal.aborted || media.error) return;
-        if (!unreachable(status)) settle(status, starved >= STARVED_CHECKS);
-        else if (starved && lost()) fail(CONNECTION_LOST);
-      });
-    },
-  });
+  const check = (starved: number, method: "GET" | "HEAD" = "GET") => {
+    if (asking || media.error) return;
+    asking = true;
+    void askWorker(url, signal, method).then(({ status }) => {
+      asking = false;
+      if (signal.aborted || media.error) return;
+      if (!unreachable(status)) settle(status, starved >= STARVED_CHECKS);
+      else if (starved && lost()) fail(CONNECTION_LOST);
+    });
+  };
+  // WebKit can retry a denied range thousands of times without an error
+  // event. Check the same link alongside a seek outside the buffer. HEAD
+  // reads no media and the seek never waits for it.
+  media.addEventListener("seeking", () => {
+    if (media.played.length && !secondsAhead(media)) check(0, "HEAD");
+  }, { signal });
+  watchQuietPlayer({ media, durationMs, signal, pausedSeeks: true, check });
 }
