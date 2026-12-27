@@ -338,7 +338,7 @@ def delayed_car_link(ctx):
         page.add_init_script("""{
             window.CapacitorCustomPlatform = { name: 'android' };
             const methods = ['removeListener', 'getCarLink', 'setCarSession', 'setCarCredentials',
-                'clearCarSession', 'clearNowPlaying', 'wipeOfflineVault', 'secureClear'];
+                'clearCarSession', 'clearNowPlaying', 'wipeOfflineVault', 'clearProfilePins', 'secureClear'];
             window.carLinks = [];
             window.nativeCalls = [];
             window.remoteCommands = new Map();
@@ -410,7 +410,7 @@ def delayed_car_link(ctx):
         page.wait_for_function("window.nativeCalls.includes('secureClear')")
         page.wait_for_function("remoteCommands.size === 0")
         calls = page.evaluate("window.nativeCalls")
-        assert calls.count("clearCarSession") == 1 and "wipeOfflineVault" in calls
+        assert calls.count("clearCarSession") == 1 and "wipeOfflineVault" in calls and "clearProfilePins" in calls
         assert page.evaluate("window.car === null")
         print("[ok] Capacitor bridge double: retained Kids, revoked delayed main companion, cleaned up after audio failure")
     finally:

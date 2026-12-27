@@ -424,7 +424,8 @@ Rules compile to parameterized SQL in `prism-db` and are evaluated server-side.
 - Native lock-screen / Now Playing integration for Watch Party sessions (AVPlayer / ExoPlayer).
 - Native (non-WebView) player sync on iOS/Android when playing through the loopback decryptor with AVPlayer/ExoPlayer.
 - Real-device validation of Watch Party drift on mobile networks, background audio with normalization gain, and offline annotations sync.
-- Kids-profile PIN entry via native biometrics/keychain.
+- Phase 7 Cycle 267 added opt-in PIN storage in iOS Keychain and Android Keystore.
+  Test the prompt, changed enrollment, lockout, forgetting and password fallback on both phones.
 
 ---
 

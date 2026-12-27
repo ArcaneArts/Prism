@@ -60,13 +60,18 @@ export function ProfileSwitcher({ user, onSwitched, onOpenSettings, onOpenPlayer
   // The main profile wears the account's picture and color.
   const look = active ? { kids: active.is_kids } : mainLook;
 
-  const doSwitch = async (profile: ProfileDto | null, pin: string | null, password: string | null) => {
+  const doSwitch = async (
+    profile: ProfileDto | null, pin: string | null, password: string | null, onPinAccepted?: () => void,
+  ) => {
     setBusy(true);
     setError(null);
     // Where this profile was is saved before the switch; clearing the app for the next isn't.
     const releaseLaunch = holdLaunchState();
     try {
       const res = await prismClient.selectProfile({ profile_id: profile?.id ?? null, pin, password });
+      if (pin && profile && res.active_profile_id === profile.id && res.profiles.some((p) => p.id === profile.id && p.has_pin)) {
+        onPinAccepted?.();
+      }
       relinkCarAccount(res.active_profile_id ?? null);
       // Progress queued offline from here on belongs to the new profile.
       rememberProgressProfile(res.active_profile_id ?? null);
@@ -99,7 +104,7 @@ export function ProfileSwitcher({ user, onSwitched, onOpenSettings, onOpenPlayer
 
   // Another login needs no password, so a restricted profile isn't offered one.
   const free = profilesQuery.isSuccess && !isRestricted(active);
-  const { others: servers, addServer, switchServer } = useAuthStore();
+  const { loginId, others: servers, addServer, switchServer } = useAuthStore();
   const [leaving, setLeaving] = useState<{ to: OtherLogin | null } | null>(null);
   const downloads = useDownloads();
   const leave = (to: OtherLogin | null) => {
@@ -226,7 +231,8 @@ export function ProfileSwitcher({ user, onSwitched, onOpenSettings, onOpenPlayer
       </Menu>
 
       <UnlockDialog
-        key={target ? `${target.profile?.id ?? "main"}-${target.needs}` : "closed"}
+        key={target ? `${loginId}-${target.profile?.id ?? "main"}-${target.needs}` : "closed"}
+        loginId={loginId}
         target={target}
         mainName={displayName}
         busy={busy}
@@ -236,9 +242,10 @@ export function ProfileSwitcher({ user, onSwitched, onOpenSettings, onOpenPlayer
           setError(null);
           setTarget({ profile: target.profile, needs: target.needs === "pin" ? "password" : "pin" });
         }}
-        onSubmit={(secret) => {
+        onSubmit={(secret, onPinAccepted) => {
           if (!target) return;
-          void doSwitch(target.profile, target.needs === "pin" ? secret : null, target.needs === "password" ? secret : null);
+          if (target.needs === "pin") void doSwitch(target.profile, secret, null, onPinAccepted);
+          else void doSwitch(target.profile, null, secret);
         }}
         onClose={() => {
           setTarget(null);

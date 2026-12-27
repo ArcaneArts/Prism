@@ -49,6 +49,9 @@ function recordingPlugin(): {
       record("secureDelete", key);
       secrets.delete(key);
     },
+    async clearProfilePins() {
+      record("clearProfilePins");
+    },
     async secureClear() {
       record("secureClear");
       secrets.clear();
@@ -159,6 +162,30 @@ describe("createMobilePlatformAdapter", () => {
     expect((await sync.status()).enabled).toBe(false);
   });
 
+  it("uses only the biometric bridge for profile PINs, including after a cancelled prompt", async () => {
+    const { plugin, calls, secrets } = recordingPlugin();
+    const adapter = createMobilePlatformAdapter(plugin);
+    const key = "login/profile";
+    const pins = adapter.profilePins!;
+    plugin.profilePinStatus = vi.fn(async () => ({ available: true, saved: false }));
+    plugin.saveProfilePin = vi.fn(async () => {});
+    plugin.readProfilePin = vi.fn(async () => ({ pin: "4831" })).mockRejectedValueOnce(new Error("cancelled"));
+    plugin.forgetProfilePin = vi.fn(async () => {});
+
+    expect(await pins.status(key)).toEqual({ available: true, saved: false });
+    expect(plugin.profilePinStatus).toHaveBeenCalledWith({ key });
+    await pins.save(key, "4831");
+    expect(plugin.saveProfilePin).toHaveBeenCalledWith({ key, pin: "4831" });
+    await expect(pins.read(key)).rejects.toThrow("cancelled");
+    expect(await pins.read(key)).toBe("4831");
+    expect(plugin.readProfilePin).toHaveBeenCalledTimes(2);
+    expect(plugin.readProfilePin).toHaveBeenCalledWith({ key });
+    await pins.forget(key);
+    expect(plugin.forgetProfilePin).toHaveBeenCalledWith({ key });
+    expect(calls).toEqual([]);
+    expect(secrets.size).toBe(0);
+  });
+
   it("reports the mobile runtime and namespaces secure storage keys", async () => {
     const { plugin, secrets } = recordingPlugin();
     const adapter = createMobilePlatformAdapter(plugin);
@@ -217,10 +244,11 @@ describe("createMobilePlatformAdapter", () => {
     const adapter = createMobilePlatformAdapter(plugin);
     await adapter.setSecret("access_token", "a");
     await adapter.onLogout!();
-    expect(calls.map((c) => c.method).slice(-5)).toEqual([
+    expect(calls.map((c) => c.method).slice(-6)).toEqual([
       "clearNowPlaying",
       "clearCarSession",
       "wipeOfflineVault",
+      "clearProfilePins",
       "secureClear",
       "clearUploads",
     ]);
@@ -232,7 +260,7 @@ describe("createMobilePlatformAdapter", () => {
     const adapter = createMobilePlatformAdapter(plugin);
     await adapter.setSecret("relay", "key");
     await adapter.onLogout!({ keepSecrets: true });
-    expect(calls.map((c) => c.method).slice(-2)).toEqual(["clearCarSession", "wipeOfflineVault"]);
+    expect(calls.map((c) => c.method).slice(-3)).toEqual(["clearCarSession", "wipeOfflineVault", "clearProfilePins"]);
     expect(secrets.size).toBe(1);
   });
 

@@ -68,6 +68,8 @@ def protected_profile(page):
     menu(page)
     page.get_by_test_id("profile-option-Kids").click()
     pin.fill("0000")
+    assert not page.get_by_text("Save PIN with biometrics", exact=False).count()
+    assert not page.get_by_role("button", name="Use biometrics").count()
     submit.click()
     error.wait_for()
     page.get_by_role("button", name="Use account password").click()
@@ -92,6 +94,128 @@ def protected_profile(page):
     submit.click()
     kids.wait_for(timeout=30_000)
     print("[ok] The worker accepted the profile PIN and the account password separately. Changing methods cleared the input")
+
+
+def biometric_pin(page):
+    """Only the phone's PIN store and prompt are doubles. The worker decides every switch."""
+    page.evaluate("""() => {
+      const state = window.phone = { pins: new Map(), mode: 'ok', saves: 0 };
+      window.__PRISM_PLATFORM__ = { profilePins: {
+        async status(key) {
+          state.lastKey = key;
+          return { available: state.mode !== 'unavailable', saved: state.pins.has(key) };
+        },
+        async save(key, pin) {
+          state.saves++;
+          if (state.mode === 'cancel') throw Error('cancelled');
+          state.pins.set(key, pin);
+        },
+        async read(key) {
+          if (state.mode === 'cancel') throw Error('cancelled');
+          if (state.mode === 'stale') return '0000';
+          if (state.mode === 'delay') await new Promise(resolve => { state.release = resolve; });
+          return state.pins.get(key);
+        },
+        async forget(key) { state.pins.delete(key); },
+      }};
+    }""")
+    pin = page.get_by_test_id("profile-pin-input")
+    submit = page.get_by_test_id("profile-unlock-submit")
+    error = page.get_by_test_id("profile-switch-error")
+    remember = page.get_by_role("checkbox", name="Save PIN with biometrics")
+    unlock = page.get_by_role("button", name="Use biometrics")
+    forget = page.get_by_role("button", name="Forget saved PIN")
+    kids = page.locator("[data-testid=profile-switcher-btn][data-active-profile=Kids]")
+    main = page.locator("[data-testid=profile-switcher-btn][data-active-profile=main]")
+
+    def leave_kids():
+        kids.wait_for()
+        menu(page)
+        page.get_by_test_id("profile-option-main").click()
+        page.get_by_test_id("profile-password-input").fill(ADMIN_PASSWORD)
+        submit.click()
+        main.wait_for()
+
+    def open_kids():
+        menu(page)
+        page.get_by_test_id("profile-option-Kids").click()
+        pin.wait_for()
+
+    leave_kids()
+    open_kids()
+    assert not remember.is_checked()
+    remember.check()
+    pin.fill("0000")
+    submit.click()
+    error.wait_for()
+    assert page.evaluate("phone.saves === 0")
+    pin.fill("4831")
+    submit.click()
+    kids.wait_for()
+    assert page.evaluate("phone.saves === 1 && phone.pins.get(phone.lastKey) === '4831'")
+    assert page.evaluate("""!Object.values(localStorage).some(v => v === '4831' || v.includes('"4831"'))""")
+    leave_kids()
+    open_kids()
+    page.evaluate("phone.mode = 'cancel'")
+    unlock.click()
+    error.filter(has_text="Enter your PIN or use your account password.").wait_for()
+    assert pin.is_enabled() and pin.input_value() == ""
+    assert page.get_by_role("button", name="Use account password").is_enabled()
+    page.evaluate("phone.mode = 'stale'")
+    with page.expect_response("**/me/profiles/select") as rejected:
+        unlock.click()
+    assert rejected.value.status == 403
+    error.wait_for()
+    assert main.is_visible()
+
+    # A result released after Cancel must never submit, even if the same dialog is open again.
+    page.evaluate("phone.mode = 'delay'")
+    unlock.click()
+    page.wait_for_function("typeof phone.release === 'function'")
+    page.get_by_test_id("profile-unlock-dialog").get_by_role("button", name="Cancel").click()
+    open_kids()
+    unlock.wait_for()
+    selects = []
+    def count(request):
+        if request.url.endswith("/me/profiles/select"):
+            selects.append(request.method)
+    page.on("request", count)
+    page.evaluate("async () => { phone.release(); await new Promise(requestAnimationFrame); }")
+    assert not selects and main.is_visible()
+    page.evaluate("phone.mode = 'ok'")
+    with page.expect_response("**/me/profiles/select") as accepted:
+        unlock.click()
+    assert accepted.value.ok
+    kids.wait_for()
+    page.remove_listener("request", count)
+    assert selects == ["POST"], selects
+
+    leave_kids()
+    page.evaluate("phone.mode = 'unavailable'")
+    open_kids()
+    forget.wait_for()
+    assert not unlock.count()
+    forget.click()
+    forget.wait_for(state="detached")
+    assert not remember.count() and page.evaluate("phone.pins.size === 0")
+    page.keyboard.press("Escape")
+    page.evaluate("phone.mode = 'cancel'")
+    open_kids()
+    remember.check()
+    pin.fill("4831")
+    submit.click()
+    kids.wait_for()
+    page.get_by_text("Profile switched. Couldn't save the PIN on this device.").wait_for()
+    assert page.evaluate("phone.saves === 2 && phone.pins.size === 0")
+    leave_kids()
+    page.evaluate("phone.mode = 'ok'")
+    open_kids()
+    remember.check()
+    pin.fill("4831")
+    submit.click()
+    kids.wait_for()
+    assert page.evaluate("phone.pins.size === 1")
+    print("[ok] Opt-in, rejected and delayed PINs, password fallback, worker verification, forgetting and cancelled saving")
 
 
 def servers(ctx, cabin):
@@ -150,6 +274,9 @@ def servers(ctx, cabin):
     })
     page.reload(wait_until="networkidle")
     protected_profile(page)
+    biometric_pin(page)
+    old_key = page.evaluate("phone.lastKey")
+    assert old_key
     assert not menu(page).count() and not page.get_by_test_id("add-server").count()
     page.get_by_test_id("sign-out-btn").click()
     page.get_by_test_id("auth-screen").wait_for()
@@ -169,6 +296,18 @@ def servers(ctx, cabin):
 
     # The same account can resume its saved logins.
     sign_in_here(page)
+    # Simulate an old entry that survived a failed native wipe.
+    page.evaluate("""old => {
+      window.__PRISM_PLATFORM__ = { profilePins: {
+        async status(key) { return { available: true, saved: key === old }; }
+      }};
+    }""", old_key)
+    menu(page)
+    page.get_by_test_id("profile-option-Kids").click()
+    page.get_by_role("checkbox", name="Save PIN with biometrics").wait_for()
+    assert not page.get_by_role("button", name="Use biometrics").count()
+    page.keyboard.press("Escape")
+    page.evaluate("delete window.__PRISM_PLATFORM__")
     menu(page).click()
     on(page, CABIN)
     menu(page)

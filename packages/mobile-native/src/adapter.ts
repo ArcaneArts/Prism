@@ -56,6 +56,12 @@ export function createMobilePlatformAdapter(
       },
     },
     uploads: uploads(plugin),
+    profilePins: {
+      status: (key) => plugin.profilePinStatus({ key }),
+      save: (key, pin) => plugin.saveProfilePin({ key, pin }),
+      read: async (key) => (await plugin.readProfilePin({ key })).pin,
+      forget: (key) => plugin.forgetProfilePin({ key }),
+    },
     async getSecret(key) {
       const { value } = await plugin.secureGet({ key: SECRET_PREFIX + key });
       return value;
@@ -254,7 +260,7 @@ function mobileSessions(plugin: PrismNativePlugin) {
       browsing = null;
       return write(async () => {
         const results = await Promise.allSettled([
-          plugin.clearNowPlaying(), plugin.clearCarSession(), plugin.wipeOfflineVault(),
+          plugin.clearNowPlaying(), plugin.clearCarSession(), plugin.wipeOfflineVault(), plugin.clearProfilePins(),
           // Uploads of the other logins wait for them.
           ...(keepSecrets ? [] : [plugin.secureClear(), plugin.clearUploads()]),
         ]);

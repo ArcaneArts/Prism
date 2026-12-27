@@ -19,7 +19,10 @@ class PrismNativePlugin : Plugin() {
     private lateinit var keystore: KeystoreManager
     private val io: ExecutorService = Executors.newCachedThreadPool { r -> Thread(r, "prism-native-io").apply { isDaemon = true } }
 
+    private lateinit var profilePins: ProfilePins
+
     override fun load() {
+        profilePins = ProfilePins(activity, io)
         val dir = File(context.filesDir, "prism-offline-vault")
         vault = OfflineVault(dir)
         loopback = LoopbackDecryptServer(vaultLookup = { vault.existingCopy(it) })
@@ -39,6 +42,7 @@ class PrismNativePlugin : Plugin() {
     }
 
     override fun handleOnDestroy() {
+        profilePins.cancel()
         BackgroundAudioService.commandListener = null
         CarBridge.playListener = null
         UploadJobs.listeners -= uploadListener
@@ -216,6 +220,31 @@ class PrismNativePlugin : Plugin() {
         keystore.clear()
         call.resolve()
     }
+
+    @PluginMethod
+    fun profilePinStatus(call: PluginCall) {
+        profilePins.status(call, call.getString("key") ?: return call.reject("Missing profile."))
+    }
+
+    @PluginMethod
+    fun saveProfilePin(call: PluginCall) {
+        val key = call.getString("key") ?: return call.reject("Missing profile.")
+        val pin = call.getString("pin")?.takeIf { it.isNotEmpty() } ?: return call.reject("Missing PIN.")
+        profilePins.authenticate(call, key, pin)
+    }
+
+    @PluginMethod
+    fun readProfilePin(call: PluginCall) {
+        profilePins.authenticate(call, call.getString("key") ?: return call.reject("Missing profile."), null)
+    }
+
+    @PluginMethod
+    fun forgetProfilePin(call: PluginCall) {
+        profilePins.forget(call, call.getString("key") ?: return call.reject("Missing profile."))
+    }
+
+    @PluginMethod
+    fun clearProfilePins(call: PluginCall) = profilePins.forget(call, null)
 
     // ---- Background audio / MediaSession ------------------------------------------------------
 

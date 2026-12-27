@@ -146,6 +146,12 @@ export interface PrismNativePlugin {
   secureDelete(options: { key: string }): Promise<void>;
   secureClear(): Promise<void>;
 
+  profilePinStatus(options: { key: string }): Promise<{ available: boolean; saved: boolean }>;
+  saveProfilePin(options: { key: string; pin: string }): Promise<void>;
+  readProfilePin(options: { key: string }): Promise<{ pin: string }>;
+  forgetProfilePin(options: { key: string }): Promise<void>;
+  clearProfilePins(): Promise<void>;
+
   /** Activates background audio and publishes lock-screen Now Playing metadata. */
   updateNowPlaying(options: NowPlayingInfo): Promise<void>;
   clearNowPlaying(): Promise<void>;

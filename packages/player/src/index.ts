@@ -122,6 +122,13 @@ export interface PlatformAdapter {
   getSecret(key: string): Promise<string | null>;
   setSecret(key: string, value: string): Promise<void>;
   deleteSecret(key: string): Promise<void>;
+  /** A separate device-only store. Reading a PIN requires a fresh biometric prompt. */
+  profilePins?: {
+    status(key: string): Promise<{ available: boolean; saved: boolean }>;
+    save(key: string, pin: string): Promise<void>;
+    read(key: string): Promise<string>;
+    forget(key: string): Promise<void>;
+  };
   resolveEncryptedStreamUrl?(
     presignedUrl: string,
     params: S3DecryptionParamsDto,

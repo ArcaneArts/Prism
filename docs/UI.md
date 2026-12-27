@@ -16,6 +16,11 @@ they shouldn't style their own dialogs, menus, selects or checkboxes.
   it's just the avatar, top-right. Its menu leads with who's browsing, then "Switch to" (the
   other profiles; hidden when there are none), Profile, Playing on devices, Settings,
   Manage profiles (main profile only) and Sign out.
+- On a phone with biometrics set up, the PIN dialog offers **Save PIN with
+  biometrics on this device**. Anyone enrolled on the device can use that PIN.
+  The worker checks it each time. You can still type the PIN or choose **Use
+  account password**. Use **Forget saved PIN** to remove it, including when
+  biometrics are unavailable. Switching servers or signing out clears saved PINs.
 - Playing on devices shows this profile's live players, with the current sign-in first.
   Each row shows the device, title, state and position. A short suffix distinguishes
   duplicate names. On another device, use Play or Pause, drag or tap the timeline,

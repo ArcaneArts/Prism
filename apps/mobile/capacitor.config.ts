@@ -13,6 +13,8 @@ const config: CapacitorConfig = {
   appId: "art.arcane.prism",
   appName: "Prism",
   webDir: "../web/dist",
+  // The bridge carries login secrets and biometric PINs, even on debug builds.
+  loggingBehavior: "none",
   server: devServerUrl
     ? { url: devServerUrl, cleartext: true, androidScheme: "https" }
     : { androidScheme: "https" },
