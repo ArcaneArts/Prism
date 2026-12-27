@@ -237,10 +237,22 @@ async fn a_slow_book_starts_before_storage_has_read_it() {
             );
         }
         assert!(got.len() < 3 * MIB, "storage has only delivered 3 MiB");
-        object.ready.send_replace(usize::MAX);
-        while let Some(chunk) = reply.chunk().await.unwrap() {
-            got.extend(chunk);
-        }
+        // Stay silent past the SDK's five-second default while the reader keeps
+        // pulling. A seven-second pause is still inside the app's ten-second budget.
+        let resume = async {
+            tokio::time::sleep(Duration::from_secs(7)).await;
+            object.ready.send_replace(usize::MAX);
+        };
+        let finish = async {
+            while let Some(chunk) = tokio::time::timeout(SILENCE, reply.chunk())
+                .await
+                .expect("reader gave up waiting for storage")
+                .expect("worker cut the download short")
+            {
+                got.extend(chunk);
+            }
+        };
+        tokio::join!(resume, finish);
         assert!(got == book, "the book changed on its way");
 
         // Ranges answer as before, across the pieces the worker reads.

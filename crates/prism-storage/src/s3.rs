@@ -4,7 +4,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use aws_credential_types::Credentials;
 use aws_sdk_s3::config::http::HttpResponse;
-use aws_sdk_s3::config::Region;
+use aws_sdk_s3::config::{Region, StalledStreamProtectionConfig};
 use aws_sdk_s3::error::{ProvideErrorMetadata, SdkError};
 use aws_sdk_s3::presigning::PresigningConfig;
 use aws_sdk_s3::primitives::ByteStream;
@@ -360,6 +360,16 @@ impl StorageDriver for S3Driver {
             .bucket(&self.bucket)
             .key(&key)
             .range(range_header)
+            // Keep a slow range alive for the same ten seconds as the reader.
+            // The SDK's default five-second grace can truncate an open response.
+            .customize()
+            .config_override(
+                aws_sdk_s3::config::Builder::new().stalled_stream_protection(
+                    StalledStreamProtectionConfig::enabled()
+                        .grace_period(Duration::from_secs(10))
+                        .build(),
+                ),
+            )
             .send()
             .await
             .map_err(|e| {
