@@ -138,7 +138,13 @@ final class TVLongPlayLiveTests: XCTestCase {
             let deadline = resumed + .seconds(60)
             while playback.session?.sessionId == first.sessionId || !playback.ready || (playback.positionMs ?? 0) < at + 1_500 {
                 if let error = playback.errorMessage { return XCTFail(error) }
-                guard ContinuousClock.now < deadline else { return XCTFail("stuck at \(playback.positionMs ?? -1) ms") }
+                guard ContinuousClock.now < deadline else {
+                    let player = playback.player
+                    let wait = player.reasonForWaitingToPlay?.rawValue ?? "none"
+                    let buffered = player.currentItem?.loadedTimeRanges.map { $0.timeRangeValue.duration.seconds } ?? []
+                    return XCTFail("Stuck at \(playback.positionMs ?? -1) ms, original session \(playback.session?.sessionId == first.sessionId), "
+                        + "ready \(playback.ready), rate \(player.rate), wait \(wait), buffered seconds \(buffered)")
+                }
                 try await Task.sleep(for: .milliseconds(50))
             }
             let next = try XCTUnwrap(playback.session)

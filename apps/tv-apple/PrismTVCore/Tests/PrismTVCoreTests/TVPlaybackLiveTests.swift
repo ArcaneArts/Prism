@@ -15,6 +15,7 @@ final class TVPlaybackLiveTests: XCTestCase {
         defer { loopback.stop() }
         let ids = movies.components(separatedBy: ",")
         XCTAssertEqual(ids.count, 3)
+        try await resumeWhileGrowing(client, loopback, movie: ids[1])
         for (index, movie) in ids.enumerated() {
             let before = Date()
             let playback = TVPlayback(client: client, loopback: loopback, itemId: movie)
@@ -84,6 +85,31 @@ final class TVPlaybackLiveTests: XCTestCase {
                 XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 404)
             }
         }
+    }
+
+    /// The remux starts on a keyframe at four seconds. Even a small seek
+    /// past it can make AVPlayer wait for the entire paced conversion.
+    private func resumeWhileGrowing(_ client: PrismTVClient, _ loopback: LoopbackDecryptServer, movie: String) async throws {
+        let playback = TVPlayback(client: client, loopback: loopback, itemId: movie)
+        playback.player.isMuted = true
+        let began = ContinuousClock.now
+        await playback.start(at: 4_052)
+        let first = try XCTUnwrap(playback.session)
+        XCTAssertEqual(first.streamStartMs, 4_000)
+        try await wait("motion after the keyframe", playback) {
+            playback.ready && (playback.positionMs ?? 0) >= 5_552
+        }
+        let elapsed = ContinuousClock.now - began
+        XCTAssertLessThan(try XCTUnwrap(playback.positionMs), 4_052 + Int64(elapsed / .milliseconds(1)) + 200)
+        XCTAssertEqual(playback.session?.sessionId, first.sessionId)
+        let url = client.baseURL.appendingPathComponent(try XCTUnwrap(first.nativeHlsUrl))
+        let (data, response) = try await URLSession.shared.data(for: URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData))
+        await playback.stop().value
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+        let playlist = String(decoding: data, as: UTF8.self)
+        XCTAssertTrue(playlist.contains("#EXTINF:"))
+        XCTAssertFalse(playlist.contains("#EXT-X-ENDLIST"), "waited for the entire conversion")
+        print("TV played 1.5 s from 4052 ms in \(elapsed)")
     }
 
     private func wait(_ what: String, _ playback: TVPlayback, until ready: () -> Bool) async throws {

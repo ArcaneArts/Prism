@@ -96,6 +96,9 @@ public final class TVPlayback: ObservableObject {
                 // A conversion is an EVENT playlist until FFmpeg finishes. Keep the
                 // initial live position at the start even if AVPlayer buffers first.
                 item.configuredTimeOffsetFromLive = CMTime(value: duration - offsetMs, timescale: 1000)
+                // After a seek into a growing remux, AVPlayer can wait for the entire
+                // film. Ask for six seconds ahead and let it judge when to play.
+                if startMs > 0 { item.preferredForwardBufferDuration = 6 }
             }
             status = item.observe(\.status, options: [.new]) { [weak self] item, _ in
                 Task { @MainActor in
