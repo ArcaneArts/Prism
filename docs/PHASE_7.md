@@ -21,7 +21,7 @@ flow, **partial** means work or proof remains, **unbuilt** means the feature is 
 | Device picker and transfer | Verified: Cycle 112 lists live players for the current account and profile. Cycle 115 verified remote transport, redelivery and expiry. Cycle 116 verified fresh destination authorization, paused queue and track continuity, readiness gating, exact position preservation, denied-destination recovery and source withdrawal with two live clients. Cycle 216 verified retry during a stalled refresh and timeout before readiness. | Test native clients and physical-device handoff separately; keep the web flow in integrated acceptance. |
 | Native and Part B | Partial: see Phases 3–5 §4. Cycles 40–41 and 43 covered simulated receivers. Cycles 55–59 verified real libmpv decode, tracks, seeks, recovery, replay, sidecars and macOS pixels with timed ASS subtitles. Cycles 122–125 and 127 verified CarPlay's AVPlayer engine on macOS and Android Auto's Media3 engine under Robolectric with HLS, local MP3, encrypted MinIO, renewal and synced files. Cycles 126, 128 and 130 verified first sync, repairs, removal and session loss against MinIO. Cycle 132 tested delayed companion linking with a bridge double. Cycle 135 checked raw MinIO ranges and revoked renewal on both clients. Cycle 142 verified desktop command routing using bridge doubles and real headless mpv. Cycle 183 verified the car engines again with local and MinIO audio. Cycle 214 verified macOS video windows and controls without shell library paths. Cycle 244 checked the Mac's sleep assertions with real libmpv. Cycle 267 added opt-in biometric PIN entry and verified fallback with two workers and a phone bridge double. Cycle 269 connected the phone lock screen to Watch and verified room control permissions with a Capacitor double. Cycles 279 and 281 verified Cast handoff, Stop and rewind with a simulated TV. Standalone AVPlayer and Media3 room sync remains unbuilt. | Test physical media keys, native room drift under 300 ms, PIN prompts, background transfers, packaged mpv controls and sound, TVs, Cast, AirPlay and closed-app car playback on hardware. |
 | Usability and performance | Partial: Phase 6 captured setup and player screens. Cycles 65–66 verified mpv menu contrast and separate HTML5 skip and seek targets at 390/820/1280/1920 px. Cycles 86, 161 and 179 measured catalog latency on 21,200 items. Cycle 179 compared four playback paths through 36 rescans with no stalls. Cycle 219 measured HLS buffering separately from seeks. Cycle 180 reduced Watch, Listen and Read home latency and restored episode numbers. | Check touch, focus and reduced motion across screens and longer play under load. |
-| Integrated acceptance | Verified on `f623bc9`. The unskipped Phase 1–7 chain passed all 52 Phase 7.5 invocations and 12 cleanup audits. | On `2f89a55` Phases 1–6, 7.1–7.4 and 23 of 52 invocations in 7.5 passed before a seek outside the conversion. All 12 cleanup audits passed. Repeat after Cycle 290. |
+| Integrated acceptance | Verified on `f623bc9`. The unskipped Phase 1–7 chain passed all 52 Phase 7.5 invocations and 12 cleanup audits. | On `debe14d` Phases 1–6, 7.1–7.4 and 27 of 52 invocations in 7.5 passed before FFmpeg skipped the opening audio in a growing playlist. All 12 cleanup audits passed. Repeat after Cycle 291. |
 | Linux CI | On `9a2a210` Linux passed all 486 tests it ran with three skips. This includes the Cycle 270 and 275 regressions. The macOS job passed too. | Check the integrated changes on both runners. |
 
 ## Open work
@@ -6325,3 +6325,20 @@ seeks reached 22.332 s, paused on track 2 at 1.25×.
 Both full focused suites and cleanup passed, including the 45-second
 worker outage. The music queue advanced after two token refreshes in
 both engines. Playback code is unchanged.
+
+## Cycle 291: check the opening audio of a growing conversion
+
+With six segments ready, FFmpeg 9.1 opened segment 3 of the film on
+both qualities and the master playlist. Its first audio packet was at
+6.037 s. FFmpeg exited successfully with zero samples in the 0.2–1.2 s
+window. The first fragment of each quality decoded correctly on its own.
+
+The test now tells FFmpeg to start at segment 0. All three playlists
+gave 48,000 samples at 880 Hz with video decoding enabled. The delayed
+start test records the first segment request and checks the tone while
+WebKit checks the opening picture and captions. WebKit started at
+0.262 s and released all ten conversions using one slot.
+
+Headerless Watch and Listen played at 880 and 440 Hz. All three video
+recovery cases, audio retry, Stop and cleanup passed. The worker and
+players are unchanged.

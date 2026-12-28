@@ -32,10 +32,12 @@ def items(api):
 
 
 def decode(url, frequency):
+    # A growing conversion is a film or song, even while FFmpeg treats it
+    # as live. Its default start three segments from the end can skip the sample.
     # FFmpeg 9 can skip the opening audio packets of a remux when it discards
     # the interleaved video. Decode both through the end of the sample window.
     result = subprocess.run([
-        "ffmpeg", "-nostdin", "-v", "error", "-xerror", "-i", url,
+        "ffmpeg", "-nostdin", "-v", "error", "-xerror", "-live_start_index", "0", "-i", url,
         "-map", "0:v?", "-map", "0:a:0", "-t", "1.2", "-f", "null", "-",
         "-map", "0:a:0", "-ss", "0.2", "-t", "1", "-ac", "1", "-ar", "48000", "-f", "s16le", "-",
     ], capture_output=True, timeout=120)
@@ -461,7 +463,11 @@ def timing(ctx, prepared):
     assert first[0] < 1.5 and first[6] > 0, first
     choose_captions(video, "fr")
     expect_captions(video, "fr", "Français: Opening", 0, 2)
-    print(f"[ok] six segments available at startup, playing at {first[0]:.3f} s")
+    playlist = urljoin(sessions[0].json()["native_hls_url"], "main.m3u8")
+    with observe_segments(receiver) as (proxy, segments):
+        hz = decode(proxy + playlist, 880)
+        assert segments[:1] == ["seg_main_00000.m4s"], segments
+    print(f"[ok] six segments available at startup, playing at {first[0]:.3f} s, first segment {hz} Hz")
     timeline = page.get_by_test_id("trickplay-scrub")
     assert timeline.get_attribute("aria-valuemax") == "60"
     timeline.press("Home")
