@@ -59,6 +59,24 @@ final class UploadOutboxTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: outbox.file(item.uploadId).path))
     }
 
+    func testRefusalsReachThePageWhileALargeUploadIsStillInFlight() async throws {
+        let server = LoopbackDecryptServer()
+        try await server.start()
+        defer { server.stop() }
+        let file = root.appendingPathComponent("rejected")
+        let body = Data(count: 3_000_000)
+        let url = try server.receive(into: file, size: 1) { XCTFail("unexpected handoff") }
+        var statuses: [Int] = []
+        try await withThrowingTaskGroup(of: Int.self) { requests in
+            for _ in 0..<8 {
+                requests.addTask { try await self.put(body, to: url) }
+            }
+            for try await status in requests { statuses.append(status) }
+        }
+        XCTAssertEqual(statuses.sorted(), [400] + Array(repeating: 404, count: 7))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+    }
+
     func testWaitsForItsOwnLoginAndKeepsARefusalUntilItIsRetried() async throws {
         let outbox = UploadOutbox(directory: root)
         let item = try upload(2500)

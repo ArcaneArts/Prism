@@ -366,10 +366,10 @@ public final class LoopbackDecryptServer: @unchecked Sendable {
         let parts = request.path.split(separator: "?", maxSplits: 1)[0].split(separator: "/")
         guard parts.count == 2, parts[0] == "upload",
               let receiver = lock.sync({ receivers.removeValue(forKey: String(parts[1])) }) else {
-            return try await sendText(connection, status: 404, reason: "Not Found", body: "unknown upload token")
+            return try await refuseUpload(connection, status: 404, reason: "Not Found", body: "unknown upload token")
         }
         guard request.headers["content-length"].flatMap(UInt64.init) == receiver.size else {
-            return try await sendText(connection, status: 400, reason: "Bad Request", body: "unexpected size")
+            return try await refuseUpload(connection, status: 400, reason: "Bad Request", body: "unexpected size")
         }
         do {
             FileManager.default.createFile(atPath: receiver.file.path, contents: nil)
@@ -388,9 +388,18 @@ public final class LoopbackDecryptServer: @unchecked Sendable {
             try receiver.done()
         } catch {
             try? FileManager.default.removeItem(at: receiver.file)
-            return try await sendText(connection, status: 507, reason: "Insufficient Storage", body: "couldn't keep the file: \(error)")
+            return try await refuseUpload(connection, status: 507, reason: "Insufficient Storage", body: "couldn't keep the file: \(error)")
         }
         try await sendHead(connection, status: 204, reason: "No Content", headers: [:])
+    }
+
+    private func refuseUpload(_ connection: NWConnection, status: Int, reason: String, body: String) async throws {
+        try await sendText(connection, status: status, reason: reason, body: body)
+        // Closing with unread PUT bytes can reset TCP before the page sees the refusal.
+        // Finish our side first, then discard in-flight bytes until the sender stops.
+        try await send(connection, nil, context: .finalMessage)
+        queue.asyncAfter(deadline: .now() + 1) { [weak connection] in connection?.cancel() }
+        while !(try await receive(connection)).isEmpty {}
     }
 
     /// Inclusive end of the streaming window that starts at `pos`, aligned to chunk boundaries.
@@ -439,9 +448,9 @@ public final class LoopbackDecryptServer: @unchecked Sendable {
         }
     }
 
-    private func send(_ connection: NWConnection, _ data: Data) async throws {
+    private func send(_ connection: NWConnection, _ data: Data?, context: NWConnection.ContentContext = .defaultMessage) async throws {
         try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
-            connection.send(content: data, completion: .contentProcessed { error in
+            connection.send(content: data, contentContext: context, completion: .contentProcessed { error in
                 if let error { cont.resume(throwing: error) } else { cont.resume() }
             })
         }
