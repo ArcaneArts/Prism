@@ -21,8 +21,8 @@ flow, **partial** means work or proof remains, **unbuilt** means the feature is 
 | Device picker and transfer | Verified: Cycle 112 lists live players for the current account and profile. Cycle 115 verified remote transport, redelivery and expiry. Cycle 116 verified fresh destination authorization, paused queue and track continuity, readiness gating, exact position preservation, denied-destination recovery and source withdrawal with two live clients. Cycle 216 verified retry during a stalled refresh and timeout before readiness. | Test native clients and physical-device handoff separately; keep the web flow in integrated acceptance. |
 | Native and Part B | Partial: see Phases 3–5 §4. Cycles 40–41 and 43 covered simulated receivers. Cycles 55–59 verified real libmpv decode, tracks, seeks, recovery, replay, sidecars and macOS pixels with timed ASS subtitles. Cycles 122–125 and 127 verified CarPlay's AVPlayer engine on macOS and Android Auto's Media3 engine under Robolectric with HLS, local MP3, encrypted MinIO, renewal and synced files. Cycles 126, 128 and 130 verified first sync, repairs, removal and session loss against MinIO. Cycle 132 tested delayed companion linking with a bridge double. Cycle 135 checked raw MinIO ranges and revoked renewal on both clients. Cycle 142 verified desktop command routing using bridge doubles and real headless mpv. Cycle 183 verified the car engines again with local and MinIO audio. Cycle 214 verified macOS video windows and controls without shell library paths. Cycle 244 checked the Mac's sleep assertions with real libmpv. Cycle 267 added opt-in biometric PIN entry and verified fallback with two workers and a phone bridge double. Cycle 269 connected the phone lock screen to Watch and verified room control permissions with a Capacitor double. Cycles 279 and 281 verified Cast handoff, Stop and rewind with a simulated TV. Standalone AVPlayer and Media3 room sync remains unbuilt. | Test physical media keys, native room drift under 300 ms, PIN prompts, background transfers, packaged mpv controls and sound, TVs, Cast, AirPlay and closed-app car playback on hardware. |
 | Usability and performance | Partial: Phase 6 captured setup and player screens. Cycles 65–66 verified mpv menu contrast and separate HTML5 skip and seek targets at 390/820/1280/1920 px. Cycles 86, 161 and 179 measured catalog latency on 21,200 items. Cycle 179 compared four playback paths through 36 rescans with no stalls. Cycle 219 measured HLS buffering separately from seeks. Cycle 180 reduced Watch, Listen and Read home latency and restored episode numbers. | Check touch, focus and reduced motion across screens and longer play under load. |
-| Integrated acceptance | Verified on `85f4e6a`, 228 cycles in: the unskipped Phase 1–7 chain passed all 37 Phase 7 suite invocations and 12 cleanup audits. | On `837fe1d` Phases 1–6, 7.1–7.4 and 26 of 52 invocations in 7.5 passed before WebKit froze on a replacement stream. All 12 cleanup audits passed. Repeat the full chain after Cycle 285. |
-| Linux CI | On `837fe1d` Linux passed all 486 tests it ran with three skips. This includes the Cycle 270 and 275 regressions. The macOS job passed too. | Check the integrated changes on both runners. |
+| Integrated acceptance | Verified on `f623bc9`. The unskipped Phase 1–7 chain passed all 52 Phase 7.5 invocations and 12 cleanup audits. | Repeat with the reader test cleanup in Cycle 286. |
+| Linux CI | On `f623bc9` Linux passed all 486 tests it ran with three skips. This includes the Cycle 270 and 275 regressions. The macOS job passed too. | Check the integrated changes on both runners. |
 
 ## Open work
 
@@ -6233,3 +6233,20 @@ It leaves paused video, active seeks and nonzero playlist targets alone.
 - Web type checking, 269 unit tests, the embedded build, both focused
   browser suites and cleanup passed. The previous integrated run measured
   Watch, Listen and Read home p95 at 42, 80 and 19 ms on 21,200 items.
+
+## Cycle 286: release the simulated download after the reader times out
+
+The full run on `f623bc9` passed in 2 h 20 min. On a growing playlist
+the ordinary WebKit retry and the three-segment case each recovered with
+a single 1 ms seek. The six-segment case needed none. Both 180-second
+adaptive runs finished without stalls or seeks. Rapid keyboard seeks
+reached 22.332 s on track 2, paused at 1.25×.
+
+Six deliberately silent EPUB requests left Playwright waiting for their
+route handlers during browser shutdown. The test now releases each route
+after it sees the reader cancel the request and show Retry. It still
+requires the third attempt to open the book. A focused repeat passed
+all six cases with zero callback exceptions, down from six. Chromium
+and WebKit kept the passage, highlight and seven counted pages across
+token refresh on local, raw MinIO and encrypted MinIO books. The cleanup
+audit passed.

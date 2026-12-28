@@ -390,6 +390,8 @@ def epub_faults(page, title, pattern):
         retry.click()
         expect(page.get_by_test_id("epub-content-viewport")).to_contain_text("Loading")
     expect(alert).to_be_visible(timeout=20_000)
+    # The reader has cancelled the request. Release Playwright's pending route too.
+    held[0].abort()
     retry.press("Enter")
     expect(page.get_by_test_id("epub-chapter-indicator")).to_contain_text("of 3")
     expect(alert).to_have_count(0)
