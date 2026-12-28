@@ -61,6 +61,7 @@ import sys
 import tempfile
 import time
 import urllib.request
+from contextlib import contextmanager
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -405,6 +406,18 @@ def set_app_id(page, value):
     dialog.wait_for(state="detached")
 
 
+@contextmanager
+def expect_cast_revocation(page):
+    # Blocking on an unauthenticated GET here can leave Playwright's
+    # intercepted DELETE queued until after the test times out.
+    def revocation(response):
+        return response.request.method == "DELETE" and urlsplit(response.url).path.startswith("/api/v1/cast/links/")
+
+    with page.expect_response(revocation, timeout=20_000) as revoked:
+        yield
+    assert revoked.value.status == 204, revoked.value.status
+
+
 def exercise_cast_startup(page, base):
     cast = page.get_by_test_id("chromecast-btn")
     video = page.get_by_test_id("prism-video-element")
@@ -438,10 +451,10 @@ def exercise_cast_startup(page, base):
 
     attempts = page.evaluate("() => window.__CAST_MOCK__.loaded.length")
     page.route("**/api/v1/cast/links", close_before_reply, times=1)
-    with page.expect_response("**/api/v1/cast/links") as late:
+    with expect_cast_revocation(page), page.expect_response("**/api/v1/cast/links") as late:
         cast.click()
     late_url = direct_url(late.value)
-    wait_until(lambda: unauthed_get(late_url)[0] == 401, 5, "close before Cast link reply revoked direct link")
+    assert unauthed_get(late_url)[0] == 401
     assert page.evaluate("() => window.__CAST_MOCK__.loaded.length") == attempts
     assert listener_count() == 0
     print("[ok] Closed sender: late direct link went from 200 to 401 without LOAD")
@@ -454,22 +467,25 @@ def exercise_cast_startup(page, base):
     page.wait_for_function(advancing, arg=0, timeout=10_000)
     failed_url = hold_load()
     stopped_at = video.evaluate("video => video.currentTime")
-    page.evaluate("() => window.__FINISH_LOAD__(false)")
-    wait_until(lambda: unauthed_get(failed_url)[0] == 401, 5, "rejected LOAD revoked direct link")
+    with expect_cast_revocation(page):
+        page.evaluate("() => window.__FINISH_LOAD__(false)")
+    assert unauthed_get(failed_url)[0] == 401
     assert listener_count() == 0
     assert video.evaluate("video => !video.paused"), "rejected LOAD left the local movie paused"
     page.wait_for_function(advancing, arg=stopped_at, timeout=5000)
     video.evaluate("video => video.pause()")
     paused_url = hold_load()
-    page.evaluate("() => window.__FINISH_LOAD__(false)")
-    wait_until(lambda: unauthed_get(paused_url)[0] == 401, 5, "paused LOAD revoked direct link")
+    with expect_cast_revocation(page):
+        page.evaluate("() => window.__FINISH_LOAD__(false)")
+    assert unauthed_get(paused_url)[0] == 401
     assert video.evaluate("video => video.paused") and listener_count() == 0
     print("[ok] Rejected LOAD: kept playing or stayed paused, both links revoked, no sender listeners")
 
     video.evaluate("video => video.play()")
     pending_url = hold_load()
-    page.evaluate("() => window.__CAST_MOCK__.session.endSession(true)")
-    wait_until(lambda: unauthed_get(pending_url)[0] == 401, 5, "disconnect during LOAD revoked direct link")
+    with expect_cast_revocation(page):
+        page.evaluate("() => window.__CAST_MOCK__.session.endSession(true)")
+    assert unauthed_get(pending_url)[0] == 401
     assert listener_count() == 0 and cast.is_enabled() and video.evaluate("video => !video.paused")
     page.evaluate("() => window.__FINISH_LOAD__(true)")
     assert listener_count() == 0 and page.get_by_test_id("cast-active-bar").count() == 0
@@ -680,9 +696,10 @@ def section_cast_receiver(ctx):
     print("[ok] Fallback: CAF error switched the TV to the worker stream; the sender says why; the counter moved")
 
     # Stopping the cast revokes the link: the direct endpoint stops answering.
-    spage.get_by_test_id("cast-disconnect-btn").click()
+    with expect_cast_revocation(spage):
+        spage.get_by_test_id("cast-disconnect-btn").click()
     spage.get_by_test_id("cast-active-bar").wait_for(state="detached", timeout=5000)
-    wait_until(lambda: unauthed_get(f"{base}/api/v1/cast/direct/{token}")[0] == 401, 10, "direct endpoint revoked")
+    assert unauthed_get(f"{base}/api/v1/cast/direct/{token}")[0] == 401
     print("[ok] Stop revoked the link (direct endpoint 401)")
 
     # Clearing the app ID goes back to the Default Media Receiver and plain worker links.
@@ -789,10 +806,10 @@ def section_airplay(ctx):
 
     original = src()
     page.route("**/api/v1/cast/links", disconnect_before_reply, times=1)
-    with page.expect_response("**/api/v1/cast/links") as late:
+    with expect_cast_revocation(page), page.expect_response("**/api/v1/cast/links") as late:
         page.evaluate("() => window.__SET_AIRPLAY_WIRELESS__(true)")
     late_url = late.value.json()["url"]
-    wait_until(lambda: unauthed_get(late_url, "bytes=0-15")[0] == 401, 5, "late AirPlay link revoked after disconnect")
+    assert unauthed_get(late_url, "bytes=0-15")[0] == 401
     assert src() == original and pos() >= 12, "late response replaced or rewound local audio"
     assert page.get_by_test_id("airplay-btn").get_attribute("data-active") == "false"
     print("[ok] AirPlay disconnect during link creation: late URL went from 206 to 401 without changing the local track")
@@ -805,7 +822,7 @@ def section_airplay(ctx):
         route.abort()
 
     page.route("**/api/v1/cast/stream/**", disconnect_before_metadata, times=1)
-    with page.expect_request("**/api/v1/cast/stream/**") as interrupted:
+    with expect_cast_revocation(page), page.expect_request("**/api/v1/cast/stream/**") as interrupted:
         page.evaluate("() => window.__SET_AIRPLAY_WIRELESS__(true)")
     page.wait_for_function("""original => {
         const audio = document.querySelector('[data-testid="prism-audio-element"]');
@@ -813,7 +830,7 @@ def section_airplay(ctx):
     }""", arg=original, timeout=10_000)
     restored = page.get_by_test_id("prism-audio-element").evaluate("audio => [audio.currentTime, audio.paused, audio.playbackRate]")
     assert restored[0] >= 12 and restored[1:] == [False, 1.25], restored
-    wait_until(lambda: unauthed_get(interrupted.value.url, "bytes=0-15")[0] == 401, 5, "interrupted AirPlay link revoked")
+    assert unauthed_get(interrupted.value.url, "bytes=0-15")[0] == 401
     print(f"[ok] AirPlay disconnect before metadata: original track playing at {restored[0]:.1f}s and 1.25x")
 
     page.evaluate("() => window.__SET_AIRPLAY_WIRELESS__(true)")
@@ -846,24 +863,26 @@ def section_airplay(ctx):
     print("[ok] Watch held the media keys without interrupting the wireless song or replacing its link")
 
     # The next track (pressed through the Media Session) gets its own link; the old one ends.
-    page.evaluate("() => window.__MS_HANDLERS__.nexttrack()")
+    with expect_cast_revocation(page):
+        page.evaluate("() => window.__MS_HANDLERS__.nexttrack()")
     page.wait_for_function(
         f"(old) => {{ const s = document.querySelector('{audio}').src; return s.includes('/api/v1/cast/stream/') && s !== old; }}",
         arg=link1, timeout=20_000,
     )
     link2 = src()
     assert page.get_by_test_id("mini-player-title").inner_text() == titles[1]
-    wait_until(lambda: unauthed_get(link1)[0] == 401, 10, "first AirPlay link revoked")
+    assert unauthed_get(link1)[0] == 401
     print("[ok] Next track under AirPlay: new signed link, previous one revoked")
 
     # AirPlay off: back to a local blob: at the same spot, and the link is revoked.
     page.wait_for_function(f"() => document.querySelector('{audio}').currentTime > 2", timeout=20_000)
     page.get_by_test_id("prism-audio-element").evaluate("audio => { audio.currentTime = 9; audio.playbackRate = 1.25; }")
-    page.evaluate("() => window.__SET_AIRPLAY_WIRELESS__(false)")
+    with expect_cast_revocation(page):
+        page.evaluate("() => window.__SET_AIRPLAY_WIRELESS__(false)")
     page.wait_for_function(f"() => document.querySelector('{audio}').src.startsWith('blob:')", timeout=10_000)
     page.wait_for_function(f"() => document.querySelector('{audio}').currentTime > 9.1", timeout=10_000)
     assert page.get_by_test_id("prism-audio-element").evaluate("audio => audio.playbackRate") == 1.25
-    wait_until(lambda: unauthed_get(link2)[0] == 401, 10, "second AirPlay link revoked")
+    assert unauthed_get(link2)[0] == 401
     meta = page.evaluate("() => navigator.mediaSession.metadata?.title")
     assert meta == titles[1], meta
     print(f"[ok] AirPlay off: back on a local blob: at {pos():.1f}s, link revoked")

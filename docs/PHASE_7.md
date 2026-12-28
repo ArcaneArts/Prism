@@ -21,8 +21,8 @@ flow, **partial** means work or proof remains, **unbuilt** means the feature is 
 | Device picker and transfer | Verified: Cycle 112 lists live players for the current account and profile. Cycle 115 verified remote transport, redelivery and expiry. Cycle 116 verified fresh destination authorization, paused queue and track continuity, readiness gating, exact position preservation, denied-destination recovery and source withdrawal with two live clients. Cycle 216 verified retry during a stalled refresh and timeout before readiness. | Test native clients and physical-device handoff separately; keep the web flow in integrated acceptance. |
 | Native and Part B | Partial: see Phases 3–5 §4. Cycles 40–41 and 43 covered simulated receivers. Cycles 55–59 verified real libmpv decode, tracks, seeks, recovery, replay, sidecars and macOS pixels with timed ASS subtitles. Cycles 122–125 and 127 verified CarPlay's AVPlayer engine on macOS and Android Auto's Media3 engine under Robolectric with HLS, local MP3, encrypted MinIO, renewal and synced files. Cycles 126, 128 and 130 verified first sync, repairs, removal and session loss against MinIO. Cycle 132 tested delayed companion linking with a bridge double. Cycle 135 checked raw MinIO ranges and revoked renewal on both clients. Cycle 142 verified desktop command routing using bridge doubles and real headless mpv. Cycle 183 verified the car engines again with local and MinIO audio. Cycle 214 verified macOS video windows and controls without shell library paths. Cycle 244 checked the Mac's sleep assertions with real libmpv. Cycle 267 added opt-in biometric PIN entry and verified fallback with two workers and a phone bridge double. Cycle 269 connected the phone lock screen to Watch and verified room control permissions with a Capacitor double. Cycles 279 and 281 verified Cast handoff, Stop and rewind with a simulated TV. Standalone AVPlayer and Media3 room sync remains unbuilt. | Test physical media keys, native room drift under 300 ms, PIN prompts, background transfers, packaged mpv controls and sound, TVs, Cast, AirPlay and closed-app car playback on hardware. |
 | Usability and performance | Partial: Phase 6 captured setup and player screens. Cycles 65–66 verified mpv menu contrast and separate HTML5 skip and seek targets at 390/820/1280/1920 px. Cycles 86, 161 and 179 measured catalog latency on 21,200 items. Cycle 179 compared four playback paths through 36 rescans with no stalls. Cycle 219 measured HLS buffering separately from seeks. Cycle 180 reduced Watch, Listen and Read home latency and restored episode numbers. | Check touch, focus and reduced motion across screens and longer play under load. |
-| Integrated acceptance | Verified on `f623bc9`. The unskipped Phase 1–7 chain passed all 52 Phase 7.5 invocations and 12 cleanup audits. | On `9994380`, Phases 1–6 and 7.1–7.4 passed before the TV resume timeout in 7.5. All 12 cleanup audits passed. Repeat after Cycle 288. |
-| Linux CI | On `9994380` Linux passed all 486 tests it ran with three skips. This includes the Cycle 270 and 275 regressions. The macOS job passed too. | Check the integrated changes on both runners. |
+| Integrated acceptance | Verified on `f623bc9`. The unskipped Phase 1–7 chain passed all 52 Phase 7.5 invocations and 12 cleanup audits. | On `9a2a210`, Phases 1–4 passed before the test blocked a Cast revocation in Phase 5. All five cleanup audits passed. Repeat after Cycle 289. |
+| Linux CI | On `9a2a210` Linux passed all 486 tests it ran with three skips. This includes the Cycle 270 and 275 regressions. The macOS job passed too. | Check the integrated changes on both runners. |
 
 ## Open work
 
@@ -6292,3 +6292,17 @@ now reports session replacement, readiness, rate, wait reason and buffer.
   Direct and converted films each crossed two token refreshes. A second
   client read the 11-second skip on all three files. All nine recovery
   tests and the cleanup audit passed. A physical Apple TV remains untested.
+
+## Cycle 289: observe the receiver link revocation before checking access
+
+Phase 5 could block its own Cast revocation. The Python test polled the
+worker for 20 seconds while Playwright still had to forward the browser's
+DELETE. In a trace with the request delayed by 150 ms, Playwright forwarded
+it as soon as polling ended. The worker replied 204 in 5 ms and the old
+link returned 401.
+
+Five Cast and four AirPlay checks now wait for the browser's DELETE
+response, require 204 and immediately try the original link without
+credentials. All nine returned 401 both with the delayed Cast requests
+and at normal speed. Both cleanup audits passed. These are browser
+tests with simulated receiver controls.
