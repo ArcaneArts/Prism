@@ -21,8 +21,11 @@ pub(super) fn holds_reload(playlist: &[u8], awaited: u64, waited: Duration) -> b
         .split(|&byte| byte == b'\n')
         .filter(|line| line.starts_with(b"#EXTINF:"))
         .count() as u64;
+    // hls.js needs up to three segments before it can start. Release each
+    // opening segment as soon as it appears, then batch subsequent reloads.
+    let batching = awaited >= 3 && waited < RELOAD_FLOOR;
     // A master playlist lists no segments and never changes.
-    listed > 0 && waited < RELOAD_LIMIT && (listed <= awaited || waited < RELOAD_FLOOR)
+    listed > 0 && waited < RELOAD_LIMIT && (listed <= awaited || batching)
 }
 
 #[derive(Clone, Copy)]
@@ -325,6 +328,20 @@ impl TranscodePlan {
 mod tests {
     use super::*;
     use crate::{AudioCodec, VideoCodec};
+
+    #[test]
+    fn opening_reloads_wait_for_the_requested_segment_but_not_a_batch() {
+        let mut playlist = b"#EXTM3U\n".to_vec();
+        for segment in 0..3 {
+            playlist.extend_from_slice(format!("#EXTINF:2,\nseg_{segment}.m4s\n").as_bytes());
+            assert!(!holds_reload(&playlist, segment, Duration::ZERO));
+            assert!(holds_reload(&playlist, segment + 1, RELOAD_FLOOR));
+        }
+        playlist.extend_from_slice(b"#EXTINF:2,\nseg_3.m4s\n");
+        assert!(holds_reload(&playlist, 3, Duration::ZERO));
+        assert!(!holds_reload(&playlist, 3, RELOAD_FLOOR));
+        assert!(!holds_reload(&playlist, 4, RELOAD_LIMIT));
+    }
 
     #[test]
     fn short_master_requires_both_complete_fragments_and_counts_final_bytes() {
