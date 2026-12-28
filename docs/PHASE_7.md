@@ -21,29 +21,37 @@ flow, **partial** means work or proof remains, **unbuilt** means the feature is 
 | Device picker and transfer | Verified: Cycle 112 lists live players for the current account and profile. Cycle 115 verified remote transport, redelivery and expiry. Cycle 116 verified fresh destination authorization, paused queue and track continuity, readiness gating, exact position preservation, denied-destination recovery and source withdrawal with two live clients. Cycle 216 verified retry during a stalled refresh and timeout before readiness. | Test native clients and physical-device handoff separately; keep the web flow in integrated acceptance. |
 | Native and Part B | Partial: see Phases 3–5 §4. Cycles 40–41 and 43 covered simulated receivers. Cycles 55–59 verified real libmpv decode, tracks, seeks, recovery, replay, sidecars and macOS pixels with timed ASS subtitles. Cycles 122–125 and 127 verified CarPlay's AVPlayer engine on macOS and Android Auto's Media3 engine under Robolectric with HLS, local MP3, encrypted MinIO, renewal and synced files. Cycles 126, 128 and 130 verified first sync, repairs, removal and session loss against MinIO. Cycle 132 tested delayed companion linking with a bridge double. Cycle 135 checked raw MinIO ranges and revoked renewal on both clients. Cycle 142 verified desktop command routing using bridge doubles and real headless mpv. Cycle 183 verified the car engines again with local and MinIO audio. Cycle 214 verified macOS video windows and controls without shell library paths. Cycle 244 checked the Mac's sleep assertions with real libmpv. Cycle 267 added opt-in biometric PIN entry and verified fallback with two workers and a phone bridge double. Cycle 269 connected the phone lock screen to Watch and verified room control permissions with a Capacitor double. Cycles 279 and 281 verified Cast handoff, Stop and rewind with a simulated TV. Standalone AVPlayer and Media3 room sync remains unbuilt. | Test physical media keys, native room drift under 300 ms, PIN prompts, background transfers, packaged mpv controls and sound, TVs, Cast, AirPlay and closed-app car playback on hardware. |
 | Usability and performance | Partial: Phase 6 captured setup and player screens. Cycles 65–66 verified mpv menu contrast and separate HTML5 skip and seek targets at 390/820/1280/1920 px. Cycles 86, 161 and 179 measured catalog latency on 21,200 items. Cycle 179 compared four playback paths through 36 rescans with no stalls. Cycle 219 measured HLS buffering separately from seeks. Cycle 180 reduced Watch, Listen and Read home latency and restored episode numbers. Cycle 292 covered longer playback under scans. | Check touch, focus and reduced motion on physical devices. |
-| Integrated acceptance | Verified on `c58cf82`. All 52 Phase 7.5 invocations and 12 cleanup audits passed in 2 h 20 min. A Playwright callback outlived its page. | Repeat after Cycle 293. |
-| Linux CI | On `c58cf82` self-hosted Linux passed 487 tests including the opening HLS regression. It skipped three opt-in cases. The macOS job passed too. | Check the integrated changes on both runners. |
+| Integrated acceptance | Verified on `9fe5fec` in 2 h 19 min. All 52 Phase 7.5 invocations and 12 cleanup audits passed with no tracebacks. [Results](#cycle-294-integrated-verification) | If upload creation returns 500 again, capture the worker error code and the storage service response code. |
+| CI | [Both jobs passed on `9fe5fec`](https://github.com/ArcaneArts/Prism/actions/runs/52311347832). Self-hosted Linux passed 487 tests. The three opt-in cases skipped there passed in the local chain. | Linux CI does not exercise desktop playback or the other hardware encoders. |
 
-## Open work
+## Repeating the checks
 
-Run the **full acceptance chain** on the newest commit with
-`bash tests/e2e/run_phase7_acceptance.sh`
-in a clean checkout. Set `PRISM_TEST_LIBMPV_PATH` to exercise a real decoder.
+Run `bash tests/e2e/run_phase7_acceptance.sh` without flags in a clean checkout.
+Set `PRISM_TEST_HARDWARE=videotoolbox` on a compatible Mac and point
+`PRISM_TEST_LIBMPV_PATH` at libmpv to exercise a real decoder.
 Without it the mpv test only checks the loader error. On Xcode 27.3 `strip` damages
 Rust macro libraries. Set `CARGO_PROFILE_DEV_STRIP=none` and
 `CARGO_PROFILE_DEV_BUILD_OVERRIDE_STRIP=none` there. For a separate parallel run with
 `run_suites.py`, build `mpv_bridge` in the desktop crate first.
 
-Needs a real device or system:
+## Open work
 
-- iPhone and Android: uploads that go on in the background (Cycle 253), the question before
-  downloads are removed (Cycle 252), downloads without the worker (Cycles 248 and 259), and gaps
-  between songs. The head start of 0.46 s was measured in WebKit on a Mac (Cycle 250).
-- Chromecast: queues, reconnecting and captions (Cycles 242 and 245). Apple TV, AirPlay,
-  CarPlay and Android Auto: see Phases 4 and 5, §4.
-- NVENC, QSV, VAAPI and AMF, and the desktop app on Windows and Linux.
+- Standalone AVPlayer and Media3 room sync through the loopback decryptor is unbuilt.
+  [Phase 3 §4](./PHASE_3.md#4-deferred-to-part-b-after-real-device-testing) defers it
+  until device testing. Check drift under 300 ms through stalls, seeks and reconnects.
+- On an iPhone and Android phone, verify biometrics and PIN fallback, lock controls,
+  handoff, normalization and gaps between songs. Test OS-woken uploads and offline sync
+  on Wi-Fi and cellular, including charging limits, cancellation and sign-out. Check
+  playback without the worker (Cycles 248 and 259) and the confirmation before
+  removing downloads (Cycle 252).
+- Test sign-in and playback on Apple TV and Android TV, then AirPlay and both Cast
+  receivers. The custom receiver needs a registered app ID. Closed-app playback needs
+  CarPlay authorization and a head unit or simulator, and Android Auto needs a vehicle
+  or Desktop Head Unit. See [Phase 4 §4](./PHASE_4.md#4-deferred-to-part-b-after-hardware-testing).
+- Check packaged desktop playback on Windows and Linux. Verify real NVENC, QSV, VAAPI
+  and AMF output on compatible hosts, including bitrate limits and software fallback.
 
-Known limits, not planned yet:
+### Known limits
 
 - A song that is converted, also because of a lower streaming quality, starts after a short
   pause. The streaming quality doesn't apply to casts or the Apple TV app.
@@ -6392,3 +6400,49 @@ without stalls or seeks. The Apple TV player resumed at 4,025 ms after
 its conversion was cleared. Neither the earlier Chromium music pause
 nor the full minute at 4,000 ms in AVPlayer recurred. Their causes
 remain uncertain.
+
+## Cycle 294: integrated verification
+
+The unskipped Phase 1–7 run on `9fe5fec` exited successfully in
+2 h 19 min 18 s. All 49 Phase 7.5 scripts ran, with additional S3 runs
+for car playback, channels and encoder selection. All 12 cleanup audits
+passed. There were no Playwright callback exceptions or Python tracebacks.
+
+- Both local Rust workspace runs passed 488 tests each. Identification,
+  catalog timing and the external database upgrade ran separately and
+  passed. Each of five TypeScript passes ran 602 tests. Clippy, generated
+  API checks, builds, both PostgreSQL modes, restore, relay, real libmpv
+  and VideoToolbox on local files and MinIO passed.
+- The 364-file identification benchmark had no wrong, missing or
+  unexpected Pending results in any category. Local TMDB fixtures gave
+  364 correct. Keyless mode gave 360 correct and four incomplete movie years.
+- On 21,200 items the Watch, Listen and Read home endpoints had p95 times
+  of 45.9, 78.1 and 20.7 ms. Browser room clocks differed by at most 61 ms
+  after reconnect and 8 ms after a 1.212 s encrypted input stall.
+- Direct encrypted listening renewed at 280.5 s and read 5,571,920 bytes
+  from MinIO. The worker and relay carried zero media bytes. Four pairs
+  of competing remuxes and rescans peaked at 4.6 MiB of combined scratch
+  and 280.9 MiB of sampled worker memory. Scratch emptied after each pair.
+- Both 180-second WebKit runs switched 960 → 480 → 960 px without stalls
+  or seeks. Rapid keyboard seeks landed at 22.332 s on track 2, paused
+  at 1.25×. On macOS the Apple TV player resumed at 4,023 ms after its
+  paused conversion expired. The relay subtitle checks passed on worker
+  streams, HLS and direct S3 without a late event reply.
+
+Each path played the same 36-second file during rescans, presented
+397 frames and used one session with no drops or stalls. HLS seek times
+exclude the 7–11 ms needed to confirm the target was buffered.
+
+| Path | First frame (ms) | Seek (ms) | Sampled CPU (s) | Peak RSS (MiB) | Scratch (MiB) | Media bytes |
+|---|---:|---:|---:|---:|---:|---:|
+| Direct | 530 | 29 | 0.43 | 79.5 | 0 | 10,799,408 |
+| Remux | 508 | 13 | 0.22 | 81.2 | 7.82 | 8,196,052 |
+| Convert audio | 529 | 7 | 0.40 | 110.3 | 8.35 | 8,759,897 |
+| Adaptive VP9 at 20.41× | 679 | 14 | 7.75 | 455.0 | 7.61 | 5,620,199 |
+
+An earlier run on the same commit stopped in Phase 6. Five tests received
+HTTP 500 when starting encrypted uploads. The reported status alone did
+not identify the cause. All 18 launch and renewal tests passed unchanged
+on four fresh MinIO instances and in the subsequent full run. No retries
+were added. The earlier Chromium music pause and AVPlayer freeze also
+remain unexplained.
