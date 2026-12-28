@@ -146,7 +146,14 @@ def open_film(page):
     return video
 
 
-def watch(ctx, *, convert):
+def start_over(ctx, item):
+    # Each scenario needs a full film. In particular a conversion resumed
+    # past eight seconds would need a second session to seek back there.
+    ctx["api"]("PUT", f"/api/v1/progress/{item}", {"position_ms": 0, "percent_complete": 0})
+
+
+def watch(ctx, item, *, convert):
+    start_over(ctx, item)
     browser, page, _ = sign_in(ctx, "convert" if convert else "direct")
     if convert:
         def remux(route):
@@ -160,7 +167,6 @@ def watch(ctx, *, convert):
         video = open_film(page)
         job = session.opened[-1].json()
         assert job["delivery"] == ("worker_hls" if convert else "worker_stream"), job["decision_reason"]
-        opened = len(session.opened)
         if convert:
             # The paced encoder is only 1.5 times real time, so the first seconds can outrun it.
             # Look for interruptions once playback has a lead, still before the first refresh.
@@ -177,6 +183,10 @@ def watch(ctx, *, convert):
             assert len(session.media) > session.fresh, "no segment was requested after the first token expired"
         before = len(session.media)
         target = 8 if convert else DURATION - 6
+        if convert:
+            buffered = video.evaluate("""v => Array.from({length: v.buffered.length},
+                (_, i) => [v.buffered.start(i), v.buffered.end(i)])""")
+            assert any(start <= target < end for start, end in buffered), (target, buffered, session.opened_at)
         video.evaluate("(v, target) => { v.currentTime = target; }", target)
         page.wait_for_function("([v, target]) => v.error || (!v.seeking && v.currentTime > target + 1)",
                                arg=[video.element_handle(), target], timeout=10_000)
@@ -184,7 +194,7 @@ def watch(ctx, *, convert):
         # WebKit's media engine does not report its range requests.
         if ctx["browser"].browser_type.name == "chromium" and not convert:
             assert len(session.media) > before, "the seek needed no new request"
-        session.clean(opened)
+        session.clean(1)
         saved = ctx["api"]("GET", f"/api/v1/items/{job_item(session)}")["summary"]["progress"]
         assert saved and saved["position_ms"] > 5000, saved
         page.get_by_test_id("close-player-btn").click()
@@ -195,8 +205,9 @@ def watch(ctx, *, convert):
         browser.close()
 
 
-def tabs(ctx, *, lan):
+def tabs(ctx, item, *, lan):
     """Two tabs share one login. The worker signs a device out if it uses a refresh token twice."""
+    start_over(ctx, item)
     browser, first, _ = sign_in(ctx, "tabs", init_script=LAN_PAGE if lan else None)
     refreshes = []
 
@@ -609,8 +620,7 @@ def asleep(ctx, _item):
 
 def libmpv(ctx, item):
     loads = []
-    # The browsers left the film near its end.
-    ctx["api"]("PUT", f"/api/v1/progress/{item}", {"position_ms": 0, "percent_complete": 0})
+    start_over(ctx, item)
 
     def invoke(command):
         if command["command"] == "mpv_load":
@@ -660,8 +670,7 @@ def restart(ctx, item):
     ctx["api"]("PUT", "/api/v1/admin/settings/transcode", {
         **ctx["api"]("GET", "/api/v1/admin/settings/transcode"), "max_concurrent_transcodes": 4,
     })
-    # Resumed where an earlier check left it, the film could end while the worker is away.
-    ctx["api"]("PUT", f"/api/v1/progress/{item}", {"position_ms": 0, "percent_complete": 0})
+    start_over(ctx, item)
     browsers, opened, worker = [], [], None
     try:
         for name, converted, script in cases:
@@ -717,11 +726,11 @@ def restart(ctx, item):
 
 
 def exercise(ctx, item):
-    watch(ctx, convert=False)
-    watch(ctx, convert=True)
+    watch(ctx, item, convert=False)
+    watch(ctx, item, convert=True)
     listen(ctx)
     for lan in (False, True):
-        tabs(ctx, lan=lan)
+        tabs(ctx, item, lan=lan)
     if ctx["browser"].browser_type.name == "chromium" and on_macos("mpv across token refreshes", BRIDGE):
         libmpv(ctx, item)
     restart(ctx, item)
