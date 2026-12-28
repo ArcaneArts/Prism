@@ -27,7 +27,7 @@ SESSION = "**/api/v1/playback/session"
 BRIDGE = "the libmpv bridge, which is only built there"
 ADAPTER = """
 localStorage.setItem('prism.player.engine', 'mpv');
-let polling = false;
+let polling = null;
 let active = false;
 async function invoke(command, args) {
     if (command === 'update_now_playing') window.nowPlaying = args;
@@ -47,11 +47,15 @@ window.addEventListener('prism:mpv-event', event => {
     window.nativeEnds++;
     window.nativeEndedAt = Date.now();
 });
-setInterval(async () => {
+const pollTimer = setInterval(async () => {
     if (!active || polling) return;
-    polling = true;
-    try { await invoke('events'); } finally { polling = false; }
+    polling = invoke('events');
+    try { await polling; } finally { polling = null; }
 }, 50);
+window.stopMpvPolling = async () => {
+    clearInterval(pollTimer);
+    await polling;
+};
 """
 
 

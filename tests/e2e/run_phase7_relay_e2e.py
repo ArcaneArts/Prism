@@ -542,6 +542,8 @@ def linked_mpv(ctx, _item_id, *, capped=False):
             api("POST", "/api/v1/me/profiles/select", {"profile_id": None, "password": ADMIN_PASSWORD}, token=token)
         assert receiver("GET", path, raw=True)[0] in (401, 403, 404)
         wait_until(lambda: receiver("GET", path, raw=True)[0] == 403, 5, "withdrawn mpv subtitles")
+        # A profile change or logout revokes the links while mpv is still playing.
+        page.evaluate("() => window.stopMpvPolling()")
         browser.close()
         print(f"[ok] {expected} loaded SRT, WebVTT and ASS in libmpv, selected Spanish and French and withdrew access")
 

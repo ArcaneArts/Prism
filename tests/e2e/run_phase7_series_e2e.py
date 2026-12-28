@@ -599,6 +599,7 @@ def check_native_list(ctx):
     assert session["delivery"] == "worker_stream" and len(session["subtitles"]) == 2
     wait_until(lambda: loads, 60, "a file for mpv")
     assert not loads[0]["subtitles"], loads
+    page.evaluate("() => window.stopMpvPolling()")
     browser.close()
     print("[ok] mpv was left to list the captions inside the file")
 
