@@ -44,7 +44,7 @@ use axum::Router;
 use prism_core::{PrismError, Result, WorkerRuntimeConfig};
 use tokio::net::TcpListener;
 use tokio::sync::watch;
-use tower_http::cors::{Any, CorsLayer};
+use tower_http::cors::{AllowHeaders, Any, CorsLayer};
 use tower_http::trace::TraceLayer;
 
 use crate::state::WorkerState;
@@ -53,7 +53,8 @@ pub fn build_router(state: WorkerState) -> Router {
     let cors = CorsLayer::new()
         .allow_origin(Any)
         .allow_methods(Any)
-        .allow_headers(Any)
+        // Fetch requires an explicit Authorization entry even when all headers are allowed.
+        .allow_headers(AllowHeaders::mirror_request())
         .expose_headers([
             axum::http::header::CONTENT_RANGE,
             axum::http::header::ACCEPT_RANGES,

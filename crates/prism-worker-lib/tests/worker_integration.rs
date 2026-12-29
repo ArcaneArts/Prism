@@ -117,6 +117,31 @@ async fn worker_rbac_passive_scan_immediate_pending_and_range_stream() {
         .await
         .unwrap();
 
+    // The iOS WebView asks permission to send the bearer token before loading the library.
+    let preflight = http
+        .request(reqwest::Method::OPTIONS, format!("{base}/api/v1/libraries"))
+        .header("origin", "capacitor://localhost")
+        .header("access-control-request-method", "GET")
+        .header(
+            "access-control-request-headers",
+            "authorization,content-type",
+        )
+        .send()
+        .await
+        .unwrap();
+    assert!(preflight.status().is_success());
+    let allowed = preflight.headers()["access-control-allow-headers"]
+        .to_str()
+        .unwrap();
+    for header in ["authorization", "content-type"] {
+        assert!(
+            allowed
+                .split(',')
+                .any(|h| h.trim().eq_ignore_ascii_case(header)),
+            "missing {header} in Access-Control-Allow-Headers: {allowed}"
+        );
+    }
+
     // Member cannot access admin endpoint -> 403
     let forbidden = http
         .get(format!("{base}/api/v1/admin/users"))
