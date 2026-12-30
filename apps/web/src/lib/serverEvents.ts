@@ -45,6 +45,11 @@ export function useServerEvent(listener: Listener, onReconnect?: () => void): vo
 
 type ProgressEvent = Extract<ServerEvent, { type: "progress_synced" }>;
 
+/** Watch Home includes unfinished videos with a saved position, even without a visible series. */
+function resumable(progress: Pick<ProgressDto, "position_ms" | "completed">) {
+  return progress.position_ms > 0 && !progress.completed;
+}
+
 /** Shelves that list items by their progress. (Starting an episode takes it off Up Next.) */
 const PROGRESS_SHELVES = new Set(["continue_watching", "continue_listening", "currently_reading"]);
 
@@ -55,6 +60,8 @@ export interface ProgressPatch {
   onShelf: boolean;
   /** The tabs it belongs to, from its cached copies. */
   tabs: Set<string>;
+  /** Eligibility before patching, including titles outside the short Continue watching shelf. */
+  wasResumable?: boolean;
 }
 
 /** `data` with the event's item carrying its new progress wherever it appears (unchanged parts are kept as they are). */
@@ -75,6 +82,9 @@ export function patchProgress(data: unknown, evt: ProgressEvent, patch: Progress
     if (key && PROGRESS_SHELVES.has(key)) patch.onShelf = true;
     if (typeof obj.client_tab === "string") patch.tabs.add(obj.client_tab);
     const prev = (obj.progress ?? null) as ProgressDto | null;
+    if (obj.client_tab === "watch") {
+      patch.wasResumable ||= prev ? resumable(prev) : key === "continue_watching";
+    }
     const progress: ProgressDto = {
       play_count: 0,
       playback_rate: 1,
@@ -126,10 +136,24 @@ export function applyProgress(qc: QueryClient, evt: ProgressEvent): ProgressPatc
     const next = patchProgress(data, evt, patch);
     if (next !== data) qc.setQueryData(query.queryKey, next);
   }
-  // Something newly started or just finished moves on or off its home's progress shelf.
-  if (!patch.onShelf || evt.completed) {
+  const watch = patch.tabs.has("watch");
+  const watchChanged = watch && patch.wasResumable !== resumable(evt);
+  const unknown = patch.tabs.size === 0 && !evt.ebook_locator;
+  // Resetting to the beginning also takes a video off Continue watching.
+  if (watchChanged || !patch.onShelf || evt.completed) {
+    // A title outside the selected library can stay off the shelf or out of the cache entirely.
+    // Remember the last refresh in this profile's cache instead of fetching on every player tick.
+    if (watch || unknown) {
+      const key = queryKeys.lastProgressRefresh();
+      const last = qc.getQueryData<ProgressEvent>(key);
+      if (!watchChanged && last?.item_id === evt.item_id && last.completed === evt.completed && resumable(last) === resumable(evt)) {
+        return patch;
+      }
+      qc.setQueryData(key, evt);
+    }
     const homes = patch.tabs.size > 0 ? [...patch.tabs].map((t) => HOME_BY_TAB[t]).filter(Boolean) : Object.values(HOME_BY_TAB);
     for (const queryKey of homes) void qc.invalidateQueries({ queryKey: queryKey as unknown[] });
+    if (watchChanged || unknown) void qc.invalidateQueries({ queryKey: queryKeys.watchLibraries() });
     // The place in a show moves with it.
     for (const queryKey of shows) void qc.invalidateQueries({ queryKey });
   }
@@ -179,6 +203,7 @@ export function applyServerEvent(qc: QueryClient, evt: ServerEvent): void {
 
 /** After a reconnect: refresh what events would have updated. */
 export function catchUp(qc: QueryClient): void {
+  qc.removeQueries({ queryKey: queryKeys.lastProgressRefresh() });
   void invalidateMediaHomes(qc);
   void invalidateScanResults(qc);
   void qc.invalidateQueries({ queryKey: queryKeys.playlists() });

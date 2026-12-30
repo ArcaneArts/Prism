@@ -38,12 +38,14 @@ export const queryKeys = {
   serverInfo: (serverUrl: string) => ["server-info", serverUrl] as const,
   libraries: () => ["libraries"] as const,
   browseLibrariesAll: () => ["libraries", "browse"] as const,
+  watchLibraries: () => ["libraries", "browse", "watch"] as const,
   browseLibraries: (scope: LibraryBrowseScope | null, server: string, user: string | undefined, profile: string | null) =>
     ["libraries", "browse", scope, server, user, profile] as const,
   uploadTargets: () => ["libraries", "upload-targets"] as const,
 
   watchHomeAll: () => ["watch-home"] as const,
   watchHome: (libraryId: string | null) => ["watch-home", libraryId] as const,
+  lastProgressRefresh: () => ["last-progress-refresh"] as const,
 
   listenHomeAll: () => ["listen-home"] as const,
   listenHome: (libraryId: string | null) => ["listen-home", libraryId] as const,
