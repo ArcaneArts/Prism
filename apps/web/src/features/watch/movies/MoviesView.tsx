@@ -33,20 +33,9 @@ const DEFAULTS: MoviePrefs = { sort: "title", order: "asc", unwatched: false, ge
  * Watch > Movies. The collection opens on its artwork grid. Sort and filters are remembered for
  * each viewer, and the server loads another page as the grid reaches it.
  */
-export function MoviesView({
-  libraryId,
-  // These props remain part of the public shape while Watch home owns the rails.
-  continueWatching: _continueWatching,
-  recent: _recent,
-  collections: _collections,
-  card,
-}: {
+export function MoviesView({ libraryId, card }: {
   libraryId?: string;
-  continueWatching: MediaItemSummaryDto[];
-  recent: MediaItemSummaryDto[];
-  collections: ReactNode;
-  /** A movie's card; rail copies get their own test ids so the grid's stay unique. */
-  card: (item: MediaItemSummaryDto, where?: "rail") => ReactNode;
+  card: (item: MediaItemSummaryDto) => ReactNode;
 }) {
   const [prefs, setPrefs] = useViewerPref<MoviePrefs>("movies", DEFAULTS);
   const [filterOpen, setFilterOpen] = useState(false);
@@ -261,7 +250,7 @@ export function MoviesView({
         ) : (
           <div className={cn("transition-opacity", q.isPlaceholderData && "opacity-60")}>
             <Grid testid="movies-grid">
-              {items.map((i) => card(i))}
+              {items.map(card)}
               <MorePages list={q} />
             </Grid>
           </div>
