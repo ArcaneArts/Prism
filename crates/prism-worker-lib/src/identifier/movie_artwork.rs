@@ -328,7 +328,6 @@ pub(crate) async fn render_jpeg(
         "image/jpeg" => "jpeg_pipe",
         "image/png" => "png_pipe",
         "image/webp" => "webp_pipe",
-        "image/gif" => "gif_pipe",
         _ => return None,
     };
     let scale =

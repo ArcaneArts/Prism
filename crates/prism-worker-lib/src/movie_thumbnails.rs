@@ -14,9 +14,10 @@ use tracing::warn;
 use uuid::Uuid;
 
 use crate::identifier::movie_artwork::{read_image_file, render_jpeg};
+use crate::ingest::artwork::sniff_image;
 use crate::state::WorkerState;
 
-const RECIPE: i16 = 1;
+const RECIPE: i16 = 2;
 const BATCH: i64 = 32;
 
 /// The caller supplies only posters from its authorized, filtered page.
@@ -31,8 +32,9 @@ pub(crate) async fn for_page(
         "SELECT d.poster_id, d.thumbnail_id, d.preview_jpeg
          FROM movie_thumbnails d
          JOIN content_artifacts p ON p.id = d.poster_id AND p.artifact_kind IN ('poster', 'picture')
-           AND p.cache_path = d.source_path AND p.size_bytes = d.source_size
+           AND p.mime_type = 'image/jpeg' AND p.cache_path = d.source_path AND p.size_bytes = d.source_size
          JOIN content_artifacts t ON t.id = d.thumbnail_id AND t.artifact_kind = 'thumb'
+           AND t.mime_type = 'image/jpeg'
          WHERE d.poster_id = ANY($1) AND d.recipe = $2",
     )
     .bind(poster_ids)
@@ -49,13 +51,19 @@ pub(crate) async fn for_page(
 pub(crate) async fn run(state: WorkerState, mut shutdown: watch::Receiver<bool>) {
     let work = async {
         let mut verified: Option<Instant> = None;
+        let mut unused = Vec::new();
         loop {
             if !state.jobs_paused.load(Ordering::Relaxed) {
                 // Frequent passes only look for new assignments and due retries in SQL.
                 // Check file metadata on restart and occasionally for in-place changes.
                 let verify = verified.is_none_or(|at| at.elapsed() >= Duration::from_secs(900));
                 match sweep(&state, verify).await {
-                    Ok(()) if verify => verified = Some(Instant::now()),
+                    Ok(()) if verify && !state.jobs_paused.load(Ordering::Relaxed) => {
+                        if let Err(error) = prune(&state, &mut unused).await {
+                            warn!(%error, "couldn't retire obsolete movie thumbnails");
+                        }
+                        verified = Some(Instant::now());
+                    }
                     Ok(()) => {}
                     Err(error) => warn!(%error, "couldn't update movie thumbnails"),
                 }
@@ -92,7 +100,8 @@ async fn sweep(state: &WorkerState, verify: bool) -> sqlx::Result<()> {
              LEFT JOIN movie_thumbnails d ON d.poster_id = p.id AND d.recipe = $2
                AND d.source_path = p.cache_path AND d.source_size = p.size_bytes
              LEFT JOIN content_artifacts t ON t.id = d.thumbnail_id AND t.artifact_kind = 'thumb'
-             WHERE p.artifact_kind IN ('poster', 'picture')
+               AND t.mime_type = 'image/jpeg'
+             WHERE p.artifact_kind IN ('poster', 'picture') AND p.mime_type = 'image/jpeg'
                AND (d.poster_id IS NULL OR d.retry_after <= now()
                     OR ($3 AND d.thumbnail_id IS NOT NULL))
              ORDER BY p.id LIMIT $4",
@@ -162,7 +171,7 @@ async fn refresh(state: &WorkerState, poster: &Poster) -> sqlx::Result<()> {
          SELECT id, $2, cache_path, size_bytes, $5, $6, $7,
                 CASE WHEN $6::uuid IS NULL THEN now() + interval '6 hours' END
          FROM content_artifacts WHERE id = $1 AND cache_path = $3 AND size_bytes = $4
-           AND artifact_kind IN ('poster', 'picture')
+           AND artifact_kind IN ('poster', 'picture') AND mime_type = 'image/jpeg'
          ON CONFLICT (poster_id) DO UPDATE SET
            recipe = excluded.recipe, source_path = excluded.source_path, source_size = excluded.source_size,
            source_mtime_ns = excluded.source_mtime_ns, thumbnail_id = excluded.thumbnail_id,
@@ -185,6 +194,10 @@ async fn generate(state: &WorkerState, path: &Path) -> Option<(Uuid, Vec<u8>)> {
     let bytes = tokio::task::spawn_blocking(move || read_image_file(&path))
         .await
         .ok()??;
+    // Provider MIME can be wrong. Keep animation and transparency on the original URL.
+    if sniff_image(&bytes) != Some("image/jpeg") {
+        return None;
+    }
     let jpeg = render_jpeg(&bytes, 360, 540, 4).await?;
     let preview = render_jpeg(&jpeg, 12, 18, 8).await?;
     if preview.len() >= 1024 {
@@ -222,6 +235,102 @@ async fn generate(state: &WorkerState, path: &Path) -> Option<(Uuid, Vec<u8>)> {
     .inspect_err(|error| warn!(%error, "couldn't store movie thumbnail"))
     .ok()?;
     Some((row.id, preview))
+}
+
+// Artifact foreign keys use ON DELETE SET NULL or CASCADE. A grid image may since
+// have been selected as another item's artwork, a playlist cover, an avatar, etc.
+const UNUSED_GRID: &str = "
+    t.artifact_kind = 'thumb' AND t.mime_type = 'image/jpeg'
+    AND t.content_fingerprint ~ '^movie-grid-v[1-9][0-9]*-[0-9a-f]{64}$'
+    AND t.cache_path = $1 || t.content_fingerprint || '.jpg'
+    AND NOT EXISTS (SELECT FROM movie_thumbnails WHERE thumbnail_id = t.id)
+    AND NOT EXISTS (SELECT FROM movie_thumbnails WHERE poster_id = t.id)
+    AND NOT EXISTS (SELECT FROM content_artifacts a WHERE a.id <> t.id AND a.cache_path = t.cache_path)
+    AND NOT EXISTS (SELECT FROM media_items WHERE t.id IN (poster_artifact_id, backdrop_artifact_id,
+                       trickplay_sprite_artifact_id, trickplay_vtt_artifact_id))
+    AND NOT EXISTS (SELECT FROM collections WHERE t.id IN (image_artifact_id, poster_artifact_id, backdrop_artifact_id))
+    AND NOT EXISTS (SELECT FROM libraries WHERE image_artifact_id = t.id)
+    AND NOT EXISTS (SELECT FROM people WHERE avatar_artifact_id = t.id)
+    AND NOT EXISTS (SELECT FROM users WHERE avatar_artifact_id = t.id)
+    AND NOT EXISTS (SELECT FROM playlists WHERE cover_artifact_id = t.id)";
+
+/// Drop at most one batch of obsolete mappings. Only retire a grid JPEG if it
+/// remains unused across two verification passes (15 minutes, longer on restart).
+async fn prune(state: &WorkerState, previous: &mut Vec<Uuid>) -> sqlx::Result<()> {
+    let pool = state.db.pool();
+    sqlx::query(
+        "DELETE FROM movie_thumbnails WHERE poster_id IN (
+             SELECT d.poster_id FROM movie_thumbnails d
+             WHERE NOT EXISTS (
+                 SELECT FROM media_items m JOIN content_artifacts p ON p.id = m.poster_artifact_id
+                 WHERE m.item_kind = 'movie' AND p.id = d.poster_id
+                   AND p.artifact_kind IN ('poster', 'picture') AND p.mime_type = 'image/jpeg'
+             ) LIMIT $1
+         )",
+    )
+    .bind(BATCH)
+    .execute(pool)
+    .await?;
+
+    let dir = state.artifacts_dir.join("artwork");
+    if !tokio::fs::symlink_metadata(&dir)
+        .await
+        .is_ok_and(|m| m.is_dir())
+    {
+        return Ok(());
+    }
+    let prefix = dir.join("");
+    let mut tx = pool.begin().await?;
+    let candidates = sqlx::query_as::<_, (Uuid, String)>(&format!(
+        "SELECT t.id, t.content_fingerprint FROM content_artifacts t WHERE {UNUSED_GRID}
+         ORDER BY t.id LIMIT $2 FOR UPDATE OF t SKIP LOCKED"
+    ))
+    .bind(prefix.to_string_lossy().as_ref())
+    .bind(BATCH)
+    .fetch_all(&mut *tx)
+    .await?;
+
+    let mut due = Vec::new();
+    for (id, fingerprint) in &candidates {
+        if previous.contains(id) {
+            let path = dir.join(format!("{fingerprint}.jpg"));
+            let digest = fingerprint.rsplit('-').next().unwrap().to_owned();
+            let owned =
+                tokio::task::spawn_blocking(move || match std::fs::symlink_metadata(&path) {
+                    Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+                    Ok(_) => read_image_file(&path)
+                        .is_some_and(|bytes| blake3::hash(&bytes).to_hex().as_str() == digest),
+                })
+                .await
+                .unwrap_or(false);
+            if owned {
+                due.push(*id);
+            }
+        }
+    }
+    if !due.is_empty() {
+        // Check again with a fresh snapshot after taking the row locks. New
+        // foreign-key references cannot pass their key-share lock until commit.
+        let files = sqlx::query_scalar::<_, String>(&format!(
+            "DELETE FROM content_artifacts t WHERE t.id = ANY($2) AND {UNUSED_GRID}
+             RETURNING t.content_fingerprint"
+        ))
+        .bind(prefix.to_string_lossy().as_ref())
+        .bind(&due)
+        .fetch_all(&mut *tx)
+        .await?;
+        for fingerprint in files {
+            if let Err(error) = tokio::fs::remove_file(dir.join(format!("{fingerprint}.jpg"))).await
+            {
+                if error.kind() != std::io::ErrorKind::NotFound {
+                    return Err(error.into());
+                }
+            }
+        }
+    }
+    tx.commit().await?;
+    *previous = candidates.into_iter().map(|(id, _)| id).collect();
+    Ok(())
 }
 
 #[cfg(test)]
@@ -415,5 +524,117 @@ mod tests {
         let updated = for_page(&worker.state, &[original]).await;
         assert_eq!(updated[&original], only_upload[&upload]);
         worker.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn jpeg_only_and_retire_only_unreferenced_grid_files() {
+        use base64::Engine;
+        let data = tempfile::tempdir().unwrap();
+        let state = WorkerState::initialize(
+            WorkerRuntimeConfig {
+                data_dir: data.path().to_owned(),
+                ..Default::default()
+            },
+            None,
+        )
+        .await
+        .unwrap();
+        let pool = state.db.pool();
+        let library = Uuid::new_v4();
+        sqlx::query("INSERT INTO libraries (id, name) VALUES ($1, 'Movies')")
+            .bind(library)
+            .execute(pool)
+            .await
+            .unwrap();
+
+        let full = poster(780, 1170);
+        let png = base64::engine::general_purpose::STANDARD.decode(
+            "iVBORw0KGgoAAAANSUhEUgAAAyAAAAAECAAAAABTzgQJAAAAGklEQVR4nO3BMQEAAADCoPVPbQsvoAAAAH4GDIQAATw0qxMAAAAASUVORK5CYII="
+        ).unwrap();
+        let mut ids = Vec::new();
+        for (name, mime, bytes) in [
+            ("one", "image/jpeg", full.as_slice()),
+            ("two", "image/jpeg", &full),
+            ("alpha", "image/png", &png),
+            ("animated", "image/gif", b"GIF89a"),
+            ("wrong-header", "image/jpeg", &png),
+        ] {
+            ids.push(
+                cache_inline_artwork(&state, name, ArtifactKind::Picture, mime, bytes)
+                    .await
+                    .unwrap(),
+            );
+        }
+        sqlx::query("INSERT INTO media_items (id, library_id, item_kind, title, sort_title, poster_artifact_id)
+                     SELECT gen_random_uuid(), $1, 'movie', 'A', 'A', poster FROM unnest($2::uuid[]) poster")
+            .bind(library).bind(&ids).execute(pool).await.unwrap();
+        sweep(&state, true).await.unwrap();
+        let ready = for_page(&state, &ids).await;
+        assert_eq!(ready.len(), 2);
+        assert_eq!(ready[&ids[0]], ready[&ids[1]]);
+        assert_eq!(versions(&state).await.len(), 3); // Mislabeled PNG backed off, other non-JPEGs skipped.
+        let thumb = artifact(&state, ready[&ids[0]].0).await;
+        let original = artifact(&state, ids[0]).await;
+        let unrelated = cache_inline_artwork(
+            &state,
+            &format!("movie-grid-v{RECIPE}-{}", blake3::hash(&full).to_hex()),
+            ArtifactKind::Thumb,
+            "image/jpeg",
+            &full,
+        )
+        .await
+        .unwrap();
+
+        // A MIME change must suppress an old mapping immediately. The other poster still uses the grid image.
+        sqlx::query("UPDATE content_artifacts SET mime_type = 'image/webp' WHERE id = $1")
+            .bind(ids[0])
+            .execute(pool)
+            .await
+            .unwrap();
+        assert!(for_page(&state, &ids[..1]).await.is_empty());
+        let mut previous = Vec::new();
+        prune(&state, &mut previous).await.unwrap();
+        assert!(previous.is_empty());
+        assert_eq!(versions(&state).await.len(), 2);
+        assert_eq!(for_page(&state, &[ids[1]]).await[&ids[1]].0, thumb.id);
+
+        // Replace the final poster. Keep the old file through a grace pass, then
+        // protect it indefinitely when the user assigns it directly to a library.
+        sqlx::query("UPDATE media_items SET poster_artifact_id = $1 WHERE poster_artifact_id = $2")
+            .bind(ids[2])
+            .bind(ids[1])
+            .execute(pool)
+            .await
+            .unwrap();
+        prune(&state, &mut previous).await.unwrap();
+        assert_eq!(previous, [thumb.id]);
+        assert!(Path::new(&thumb.cache_path).exists());
+        sqlx::query("UPDATE libraries SET image_artifact_id = $1 WHERE id = $2")
+            .bind(thumb.id)
+            .bind(library)
+            .execute(pool)
+            .await
+            .unwrap();
+        prune(&state, &mut previous).await.unwrap();
+        assert!(previous.is_empty());
+        assert_eq!(artifact(&state, thumb.id).await.id, thumb.id);
+        sqlx::query("UPDATE libraries SET image_artifact_id = NULL WHERE id = $1")
+            .bind(library)
+            .execute(pool)
+            .await
+            .unwrap();
+        prune(&state, &mut previous).await.unwrap();
+        prune(&state, &mut previous).await.unwrap();
+        assert!(catalog::get_content_artifact(pool, thumb.id)
+            .await
+            .unwrap()
+            .is_none());
+        assert!(!Path::new(&thumb.cache_path).exists());
+        assert_eq!(fs::read(original.cache_path).unwrap(), full);
+        assert_eq!(
+            fs::read(artifact(&state, unrelated).await.cache_path).unwrap(),
+            full
+        );
+        state.db.shutdown().await;
     }
 }
