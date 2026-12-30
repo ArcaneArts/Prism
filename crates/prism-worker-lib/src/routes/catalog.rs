@@ -21,12 +21,13 @@ use prism_protocol::{
     UpdateProgressRequest, WatchHomeResponse,
 };
 use serde::Deserialize;
+use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
 use crate::auth::AuthUser;
 use crate::error::AppResult;
 use crate::relay_client::{RelayFileOffset, MAX_RESPONSE_BODY_BYTES};
-use crate::routes::admin::build_library_dto;
+use crate::routes::admin::library_dto;
 use crate::routes::music_shelves::browse_libraries;
 use crate::state::WorkerState;
 
@@ -200,26 +201,105 @@ pub fn item_row_to_summary(
     }
 }
 
+#[derive(Debug, Deserialize)]
+pub struct LibrariesQuery {
+    pub browse: Option<String>,
+}
+
+/// A library belongs to a section if one of its visible titles can appear in that list.
+/// The configured library type is only a hint for ingest.
+async fn libraries_in_section(
+    pool: &sqlx::PgPool,
+    libraries: &[Uuid],
+    section: &str,
+    restrictions: &ContentRestrictions,
+) -> AppResult<HashSet<Uuid>> {
+    let (tab, kinds): (&str, &[&str]) = match section {
+        "watch" => ("watch", &["movie", "series", "podcast_episode"]),
+        "movies" => ("watch", &["movie"]),
+        "shows" => ("watch", &["series"]),
+        "video_podcasts" => ("watch", &["podcast_episode"]),
+        "listen" => (
+            "listen",
+            &["album", "track", "audiobook", "podcast_episode"],
+        ),
+        "music" => ("listen", &["album", "track"]),
+        "audiobooks" => ("listen", &["audiobook"]),
+        "audio_podcasts" => ("listen", &["podcast_episode"]),
+        "read" => ("read", &["ebook"]),
+        _ => return Err(PrismError::BadRequest(format!("unknown browse scope {section}")).into()),
+    };
+    let visible = if kinds.contains(&"track") {
+        visibility_predicate("mi.id", 4)
+    } else {
+        rating_predicate("mi.id", 4)
+    };
+    let (rank, unrated) = restrictions.sql_binds();
+    // Keep visibility correlated to each candidate. Without the scalar SELECT PostgreSQL
+    // can hash effective ratings for the whole catalog before finding the first match.
+    let ids = sqlx::query_scalar::<_, Uuid>(&format!(
+        "SELECT lib.id FROM unnest($1::uuid[]) AS lib(id)
+         WHERE EXISTS (
+             SELECT 1 FROM media_items mi
+             WHERE mi.library_id = lib.id AND mi.client_tab = $2
+               AND mi.item_kind = ANY($3) AND (SELECT {visible})
+         )"
+    ))
+    .bind(libraries)
+    .bind(tab)
+    .bind(kinds)
+    .bind(rank)
+    .bind(unrated)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| PrismError::Database(format!("list libraries in section: {e}")))?;
+    Ok(ids.into_iter().collect())
+}
+
 pub async fn list_libraries(
     State(state): State<WorkerState>,
     auth: AuthUser,
+    Query(q): Query<LibrariesQuery>,
 ) -> AppResult<Json<Vec<LibraryDto>>> {
-    let all_libs = storage_repo::list_all_libraries(state.db.pool()).await?;
-    let perms = users_repo::list_user_library_permissions(state.db.pool(), auth.user.id).await?;
-    let mut out = Vec::new();
-    for lib in all_libs {
-        let access = if auth.user.is_admin || auth.user.is_owner {
-            Some(LibraryAccessLevel::ReadWrite)
-        } else {
-            perms
-                .iter()
-                .find(|p| p.library_id == lib.id)
-                .map(|p| p.parsed_access_level())
-        };
-        if let Some(level) = access {
-            out.push(build_library_dto(&state, &lib, Some(level)).await?);
-        }
+    let pool = state.db.pool();
+    let libraries = storage_repo::list_all_libraries(pool).await?;
+    let mut access: HashMap<_, _> = if auth.user.is_admin || auth.user.is_owner {
+        libraries
+            .iter()
+            .map(|l| (l.id, LibraryAccessLevel::ReadWrite))
+            .collect()
+    } else {
+        users_repo::list_user_library_permissions(pool, auth.user.id)
+            .await?
+            .into_iter()
+            .map(|p| (p.library_id, p.parsed_access_level()))
+            .collect()
+    };
+    if let Some(section) = q.browse {
+        let ids: Vec<_> = access.keys().copied().collect();
+        let visible =
+            libraries_in_section(pool, &ids, &section, &auth.restrictions(&state).await?).await?;
+        access.retain(|id, _| visible.contains(id));
     }
+    let ids: Vec<_> = access.keys().copied().collect();
+    let mut sources = HashMap::new();
+    for source in storage_repo::list_sources_for_libraries(pool, &ids).await? {
+        sources
+            .entry(source.library_id)
+            .or_insert_with(Vec::new)
+            .push(source);
+    }
+    let out = libraries
+        .iter()
+        .filter_map(|lib| {
+            let level = *access.get(&lib.id)?;
+            Some(library_dto(
+                lib,
+                Some(level),
+                sources.remove(&lib.id).unwrap_or_default(),
+            ))
+        })
+        .collect();
     Ok(Json(out))
 }
 

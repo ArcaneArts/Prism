@@ -459,18 +459,25 @@ pub async fn list_library_sources(
     pool: &PgPool,
     library_id: Uuid,
 ) -> Result<Vec<LibrarySourceRow>> {
+    list_sources_for_libraries(pool, &[library_id]).await
+}
+
+pub async fn list_sources_for_libraries(
+    pool: &PgPool,
+    library_ids: &[Uuid],
+) -> Result<Vec<LibrarySourceRow>> {
     sqlx::query_as::<_, LibrarySourceRow>(
         r#"
         SELECT library_id, source_id, priority, include_globs, exclude_globs, allow_uploads
         FROM library_sources
-        WHERE library_id = $1
-        ORDER BY priority ASC, added_at ASC
+        WHERE library_id = ANY($1)
+        ORDER BY library_id, priority, added_at
         "#,
     )
-    .bind(library_id)
+    .bind(library_ids)
     .fetch_all(pool)
     .await
-    .map_err(|e| PrismError::Database(format!("list_library_sources failed: {e}")))
+    .map_err(|e| PrismError::Database(format!("list_sources_for_libraries failed: {e}")))
 }
 
 pub async fn list_libraries_for_source(pool: &PgPool, source_id: Uuid) -> Result<Vec<LibraryRow>> {
