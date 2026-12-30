@@ -37,11 +37,10 @@ function useGridWindow(count: number) {
       if (start === current.start && end === current.end && columns === current.columns &&
           pitch === current.pitch && gap === current.gap) return;
 
-      // A portaled menu still needs its trigger. Keep at most one extra row, even after
-      // a jump to the other end of the document with keyboard focus left on a card.
-      const active = grid.contains(document.activeElement)
-        ? document.activeElement
-        : grid.querySelector('[aria-haspopup="menu"][aria-expanded="true"]');
+      // A card can own a portaled dialog after its menu closes and focus leaves the grid.
+      // Keep the owner's row (or the keyboard focus row) without filling the gap to it.
+      const active = grid.querySelector('[data-watch-dialog-owner], [aria-haspopup="menu"][aria-expanded="true"]')
+        ?? (grid.contains(document.activeElement) ? document.activeElement : null);
       const position = active?.closest("[aria-posinset]")?.getAttribute("aria-posinset");
       const pin = position ? Math.floor((Number(position) - 1) / columns) : -1;
       current = { columns, pitch, gap, start, end, pin, stagger: current.stagger && start === 0 };
