@@ -278,6 +278,36 @@ def mixed_progress(api):
     return book, chapters[1], episode
 
 
+def check_browse_tabs(page):
+    overview = page.get_by_role("tab", name="Overview", selected=True)
+    overview.wait_for()
+    size = page.viewport_size
+    page.set_viewport_size({"width": 320, "height": 568})
+    try:
+        bottom = page.get_by_test_id("bottom-tab-bar").bounding_box()
+        album = page.get_by_test_id("audio-card-Shorelines").bounding_box()
+        assert album["y"] + album["height"] < bottom["y"]
+        strip = page.get_by_role("tablist", name="Browse")
+        assert strip.evaluate("row => new Set([...row.children].map(tab => tab.offsetTop)).size === 1")
+        overview.focus()
+        y = page.evaluate("scrollY")
+        for key, label in [("End", "Audiobooks"), ("ArrowRight", "Overview"), ("ArrowLeft", "Audiobooks"),
+                           ("Home", "Overview")]:
+            page.keyboard.press(key)
+            tab = strip.get_by_role("tab", name=label, selected=True)
+            assert tab.evaluate("""tab => {
+                const box = tab.getBoundingClientRect(), row = tab.parentElement.getBoundingClientRect();
+                return tab === document.activeElement && box.left >= row.left && box.right <= row.right;
+            }"""), label
+            assert page.evaluate("scrollY") == y
+        strip.get_by_role("tab", name="Albums").click()
+        page.get_by_test_id("all-albums").wait_for()
+        strip.get_by_role("tab", name="Overview").click()
+        overview.wait_for()
+    finally:
+        page.set_viewport_size(size)
+
+
 def resume_shelves(ctx, prepared):
     book, second, episode = prepared
     browser, page, _ = sign_in(ctx, "resume-shelves")
@@ -285,7 +315,7 @@ def resume_shelves(ctx, prepared):
         attach_listen_meter(page)
         go(page, "listen", "music")
         heading = page.get_by_role("heading", name="Continue listening", exact=True)
-        page.get_by_test_id("browse-tile-audiobooks").wait_for()
+        check_browse_tabs(page)
         assert not heading.count()
         for category, item, offset, tone in [
             ("audiobooks", book, 10000 - second["start_ms"], 660),

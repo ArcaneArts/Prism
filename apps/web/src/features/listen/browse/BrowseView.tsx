@@ -20,10 +20,6 @@ export interface BrowseOpeners {
 
 const Loading = () => <Skeleton className="h-40 w-full" />;
 
-/**
- * Listen > Browse: category tiles, then either the overview (recent playlists, albums, artists,
- * tracks) or the picked category in full.
- */
 export function BrowseView({
   home,
   libraryId,
@@ -37,20 +33,21 @@ export function BrowseView({
   onCategory: (next: BrowseCategory | null) => void;
 }) {
   return (
-    <div className="space-y-8" data-testid="browse-view" data-category={category ?? "overview"}>
+    <div className="space-y-4" data-testid="browse-view" data-category={category ?? "overview"}>
       <BrowseTiles value={category} onChange={onCategory} />
-      {category === null && (
-        <>
-          <RecentPlaylistsShelf playlists={home.recent_playlists ?? []} onOpen={open.onOpenPlaylist} />
-          <MusicSection home={home} onOpenAlbum={open.onOpenAlbum} onOpenArtist={open.onOpenArtist} />
-        </>
-      )}
-      {category === "artists" && <AllArtists libraryId={libraryId} onOpen={open.onOpenArtist} />}
-      {category === "genres" && <AllGenres libraryId={libraryId} onOpen={open.onOpenGenre} />}
-      {category === "albums" && <AllAlbums libraryId={libraryId} onOpen={open.onOpenAlbum} />}
-      {category === "songs" && <AllSongs libraryId={libraryId} />}
-      {category === "podcasts" && <AllPodcasts home={home} libraryId={libraryId} />}
-      {category === "audiobooks" && <AllAudiobooks home={home} libraryId={libraryId} onOpen={open.onOpenAudiobook} />}
+      <div role="tabpanel" id="browse-panel" aria-labelledby={`browse-tab-${category ?? "overview"}`} className="space-y-5">
+        {category === null && (
+          <MusicSection home={home} onOpenAlbum={open.onOpenAlbum} onOpenArtist={open.onOpenArtist}>
+            {!!home.recent_playlists?.length && <RecentPlaylistsShelf playlists={home.recent_playlists} onOpen={open.onOpenPlaylist} />}
+          </MusicSection>
+        )}
+        {category === "artists" && <AllArtists libraryId={libraryId} onOpen={open.onOpenArtist} />}
+        {category === "genres" && <AllGenres libraryId={libraryId} onOpen={open.onOpenGenre} />}
+        {category === "albums" && <AllAlbums libraryId={libraryId} onOpen={open.onOpenAlbum} />}
+        {category === "songs" && <AllSongs libraryId={libraryId} />}
+        {category === "podcasts" && <AllPodcasts home={home} libraryId={libraryId} />}
+        {category === "audiobooks" && <AllAudiobooks home={home} libraryId={libraryId} onOpen={open.onOpenAudiobook} />}
+      </div>
     </div>
   );
 }
@@ -118,7 +115,6 @@ function AllSongs({ libraryId }: { libraryId: string | null }) {
   return (
     <TrackList
       tracks={tracks}
-      title="Songs"
       onPlay={(index) => playListed({ kind: "track", libraryId, items: tracks, hasMore: list.hasNextPage }, index)}
       more={<MorePages list={list} />}
     />

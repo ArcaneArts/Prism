@@ -11,7 +11,7 @@ import { AudioCard } from "./AudioCard";
 import { ArtistsShelf } from "./MusicShelves";
 
 /** Songs as rows with Play all; a row's play button plays the list from that song. */
-export function TrackList({ tracks, title = "Tracks", onPlay, more }: {
+export function TrackList({ tracks, title, onPlay, more }: {
   tracks: MediaItemSummaryDto[];
   title?: string;
   /** Plays the list from a row, when there is more of it than `tracks`. */
@@ -22,16 +22,14 @@ export function TrackList({ tracks, title = "Tracks", onPlay, more }: {
   const { playQueue, enqueue } = useAudioStore();
   const play = onPlay ?? ((index: number) => playQueue(tracks.map(toQueueItem), index));
   if (tracks.length === 0) return null;
+  const playAll = (
+    <Button size="sm" variant="secondary" onClick={() => play(0)} data-testid="play-all-tracks-btn">
+      <Play className="h-3.5 w-3.5 fill-current" /> Play all
+    </Button>
+  );
   return (
     <section className="space-y-2">
-      <SectionHeader
-        title={title}
-        action={
-          <Button size="sm" variant="secondary" onClick={() => play(0)} data-testid="play-all-tracks-btn">
-            <Play className="h-3.5 w-3.5 fill-current" /> Play all
-          </Button>
-        }
-      />
+      {title ? <SectionHeader title={title} action={playAll} /> : playAll}
       <List className={cn("prism-stagger", LONG_LIST)}>
         {tracks.map((track, idx) => (
           <ListRow
@@ -46,7 +44,7 @@ export function TrackList({ tracks, title = "Tracks", onPlay, more }: {
               />
             }
             title={<span className="truncate">{track.title}</span>}
-            detail={`${track.author_or_artist ?? "Unknown artist"}${track.subtitle ? ` — ${track.subtitle}` : ""}`}
+            detail={[track.author_or_artist, track.subtitle].filter(Boolean).join(" · ")}
             trailing={
               <>
                 {track.duration_ms ? (
@@ -69,24 +67,30 @@ export function MusicSection({
   home,
   onOpenAlbum,
   onOpenArtist,
+  children,
 }: {
+  children?: ReactNode;
   home: ListenHomeResponse;
   onOpenAlbum: (album: MediaItemSummaryDto) => void;
   onOpenArtist: (artist: ArtistSummaryDto) => void;
 }) {
-  if (home.recent_albums.length === 0 && home.recent_tracks.length === 0) return <EmptyState icon={Headphones} title="No music yet" />;
+  const artists = home.artists ?? [];
+  if (!home.recent_albums.length && !children && !artists.length && !home.recent_tracks.length) {
+    return <EmptyState icon={Headphones} title="No music yet" />;
+  }
   return (
-    <div className="space-y-8">
+    <div className="space-y-5">
       <Progressive first={1} step={1}>
-      {home.recent_albums.length > 0 && (
-        <Rail title="Albums" itemClassName="w-36 sm:w-44">
-          {home.recent_albums.map((album) => (
-            <AudioCard key={album.id} item={album} onClick={() => onOpenAlbum(album)} onPlay={() => void playChildrenOf(album.id)} />
-          ))}
-        </Rail>
-      )}
-      <ArtistsShelf artists={home.artists ?? []} onOpen={onOpenArtist} />
-      <TrackList tracks={home.recent_tracks} />
+        {home.recent_albums.length > 0 && (
+          <Rail title="Recent albums" className="space-y-1" itemClassName="w-36 sm:w-44">
+            {home.recent_albums.map((album) => (
+              <AudioCard key={album.id} item={album} onClick={() => onOpenAlbum(album)} onPlay={() => void playChildrenOf(album.id)} />
+            ))}
+          </Rail>
+        )}
+        {children}
+        <ArtistsShelf artists={artists} onOpen={onOpenArtist} />
+        <TrackList tracks={home.recent_tracks} title="Recent songs" />
       </Progressive>
     </div>
   );

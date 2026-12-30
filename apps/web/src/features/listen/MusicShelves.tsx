@@ -11,7 +11,7 @@ export const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" :
 export function RecentPlaylistsShelf({ playlists, onOpen }: { playlists: PlaylistShelfDto[]; onOpen: (id: string) => void }) {
   if (playlists.length === 0) return null;
   return (
-    <Rail title="Recent playlists" itemClassName="w-36 sm:w-44" testid="recent-playlists-shelf">
+    <Rail title="Recent playlists" className="space-y-1" itemClassName="w-36 sm:w-44" testid="recent-playlists-shelf">
       {playlists.map(({ playlist, cover_artifact_ids }) => (
         <PosterCard
           key={playlist.id}
@@ -49,7 +49,7 @@ export function ArtistCard({ artist, onOpen }: { artist: ArtistSummaryDto; onOpe
 export function ArtistsShelf({ artists, onOpen }: { artists: ArtistSummaryDto[]; onOpen: (artist: ArtistSummaryDto) => void }) {
   if (artists.length === 0) return null;
   return (
-    <Rail title="Artists" itemClassName="w-36 sm:w-44" testid="artists-shelf">
+    <Rail title="Artists" className="space-y-1" itemClassName="w-36 sm:w-44" testid="artists-shelf">
       {artists.map((artist) => (
         <ArtistCard key={artist.name} artist={artist} onOpen={onOpen} />
       ))}
