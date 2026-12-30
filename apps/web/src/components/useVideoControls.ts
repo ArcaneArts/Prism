@@ -25,16 +25,23 @@ export function useVideoControls(video: HTMLVideoElement | null) {
     };
   }, []);
 
+  const hide = useCallback(() => {
+    const stage = root.current;
+    const focus = document.activeElement;
+    if (stage && stage !== focus && stage.contains(focus)) {
+      if (keyboard.current) return;
+      // Space should control playback once the pointer's last button disappears.
+      stage.focus({ preventScroll: true });
+    }
+    setVisible(false);
+  }, []);
+
   const reveal = useCallback(() => {
     window.clearTimeout(timer.current);
     setVisible(true);
     if (!video || video.paused || video.ended || settings || pressing.current) return;
-    timer.current = window.setTimeout(() => {
-      const focus = document.activeElement;
-      if (keyboard.current && focus !== root.current && root.current?.contains(focus)) return;
-      setVisible(false);
-    }, HIDE_DELAY);
-  }, [video, settings]);
+    timer.current = window.setTimeout(hide, HIDE_DELAY);
+  }, [video, settings, hide]);
 
   useEffect(() => {
     if (!video) return;
@@ -76,7 +83,8 @@ export function useVideoControls(video: HTMLVideoElement | null) {
   }, [video]);
 
   useEffect(() => {
-    const keydown = (event: KeyboardEvent) => {
+    // Settings get first refusal before the TV back handler at document capture.
+    const capture = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.ctrlKey || event.altKey || event.metaKey) return;
       keyboard.current = true;
       if (settings && event.key === "Escape") {
@@ -88,7 +96,12 @@ export function useVideoControls(video: HTMLVideoElement | null) {
       }
       const target = event.target instanceof HTMLElement ? event.target : null;
       if (event.key === "Tab" || root.current?.contains(target)) reveal();
-      if (settings || target?.closest("input, select, textarea, [contenteditable]")) return;
+    };
+    // Only run shortcuts after the D-pad and focused controls have handled the key.
+    const shortcut = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.ctrlKey || event.altKey || event.metaKey || settings) return;
+      const target = event.target instanceof HTMLElement ? event.target : null;
+      if (target?.closest("input, select, textarea, [contenteditable]")) return;
       if (event.key === " " && target?.closest("button")) return;
       // Let the scrubber own its arrows, Home, End and page keys.
       if (event.key.startsWith("Arrow") && target?.closest('[role="slider"]')) return;
@@ -102,8 +115,12 @@ export function useVideoControls(video: HTMLVideoElement | null) {
       event.preventDefault();
       reveal();
     };
-    window.addEventListener("keydown", keydown, true);
-    return () => window.removeEventListener("keydown", keydown, true);
+    window.addEventListener("keydown", capture, true);
+    window.addEventListener("keydown", shortcut);
+    return () => {
+      window.removeEventListener("keydown", capture, true);
+      window.removeEventListener("keydown", shortcut);
+    };
   }, [settings, reveal, toggle, jump]);
 
   return {
@@ -119,7 +136,7 @@ export function useVideoControls(video: HTMLVideoElement | null) {
       onClick: (event: React.MouseEvent) => {
         if ((event.target as Element).closest("button, select, input, label, [role=slider], [data-settings]")) return;
         if (settings) setSettings(false);
-        else if (!paused && visible) setVisible(false);
+        else if (!paused && visible) hide();
         else reveal();
       },
       onPointerMove: (event: React.PointerEvent) => {
@@ -129,7 +146,9 @@ export function useVideoControls(video: HTMLVideoElement | null) {
         // A blank tap can focus the stage between mousedown and its compatibility click.
         if (event.target !== root.current) reveal();
       },
-      onBlurCapture: () => { if (visible) reveal(); },
+      onBlurCapture: (event: React.FocusEvent) => {
+        if (visible && event.relatedTarget !== root.current) reveal();
+      },
     },
   };
 }
