@@ -40,6 +40,7 @@ export function AddToCollection({ item, variant }: { item: MediaItemSummaryDto; 
               label="Add to collection"
               variant="secondary"
               className="h-7 w-7"
+              data-watch-dialog-owner={creating ? "" : undefined}
               data-testid={`add-to-collection-${item.title}`}
             />
           )

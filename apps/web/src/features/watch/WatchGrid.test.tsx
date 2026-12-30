@@ -187,6 +187,44 @@ describe("Watch grid", () => {
     expect(grid.contains(button)).toBe(false);
   });
 
+  it("keeps the New collection draft and focus on resize, then releases the card on dismissal", () => {
+    queries.setQueryData(queryKeys.restrictions(), { profile_id: null });
+    queries.setQueryData(queryKeys.collections(), []);
+    const items = Array.from({ length: 240 }, (_, i) => movie(i + 1));
+    queries.setQueryData(["movies", params], { pages: [{ total: items.length, items }], pageParams: [0] });
+    render("movies");
+    const { grid, rect, resize, scroll } = phoneGrid();
+    const desktop = (width: number) => {
+      grid.style.gridTemplateColumns = Array(6).fill(`${(width - 80) / 6}px`).join(" ");
+      grid.style.rowGap = "16px";
+      rect.mockImplementation(() => new DOMRect(0, 162 - window.scrollY, width, 0));
+      resize();
+    };
+    desktop(1040);
+    scroll(162 + 18 * 256 - 220);
+    const trigger = grid.querySelector<HTMLButtonElement>('[data-testid="add-to-collection-Film 109"]')!;
+    flushSync(() => trigger.click());
+    flushSync(() => document.querySelector<HTMLButtonElement>('[data-testid="add-to-new-collection"]')!.click());
+    const input = document.querySelector<HTMLInputElement>('[data-testid="new-collection-name"]')!;
+    flushSync(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "Weekend shows");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
+    expect(document.activeElement).toBe(input);
+    desktop(790);
+    expect(document.activeElement).toBe(input);
+    expect(input.value).toBe("Weekend shows");
+    expect(grid.contains(trigger)).toBe(true);
+    expect(grid.querySelectorAll('[role="listitem"]')).toHaveLength(78);
+
+    flushSync(() => document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" })));
+    expect(input.isConnected).toBe(false);
+    scroll(window.scrollY + 300);
+    expect(grid.contains(trigger)).toBe(false);
+    expect(grid.querySelectorAll('[role="listitem"]')).toHaveLength(72);
+  });
+
   it("joins each page by original poster and limits eager art to the first twelve across pages", () => {
     const poster = vi.spyOn(ui, "PosterCard");
     const page = { total: 13, genres: [], decades: [] };
