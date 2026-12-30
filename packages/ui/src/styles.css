@@ -83,8 +83,9 @@
     display: none;
   }
   [data-watch-grid] .prism-poster-blur > [data-blur-layer="weak"] {
-    -webkit-backdrop-filter: var(--poster-weak-filter) !important;
-    backdrop-filter: var(--poster-weak-filter) !important;
+    /* WebKit 18.4 computes a var() backdrop filter as none. Keep the two-pass radius literal. */
+    -webkit-backdrop-filter: blur(4px) !important;
+    backdrop-filter: blur(4px) !important;
     -webkit-mask-image: var(--poster-weak-mask) !important;
     mask-image: var(--poster-weak-mask) !important;
   }
