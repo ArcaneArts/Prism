@@ -1,5 +1,6 @@
 import * as React from "react";
 import { ArtworkImage } from "./artwork";
+import { GridArtwork, type GridArt } from "./grid-artwork";
 import { CoverPlanes, titleHash } from "./cover";
 import { ChevronLeft, ChevronRight, Play } from "lucide-react";
 import { Progressive } from "../lib/hooks";
@@ -95,6 +96,8 @@ export interface PosterCardProps {
   meta?: React.ReactNode;
   /** One image, or up to four drawn as a 2×2 mosaic (a playlist of albums). */
   art?: string | null | string[];
+  /** Opt a single poster into near-viewport loading, with optional server previews. */
+  gridArt?: GridArt;
   /** Instead of `art`: 1–4 posters laid out as a {@link Collage} (a collection's first four). */
   collage?: CollageTile[];
   /** Replaces the generated cover when there is no art or collage. */
@@ -192,6 +195,7 @@ export function PosterCard({
   subtitle,
   meta,
   art,
+  gridArt,
   collage,
   placeholder,
   shape = "poster",
@@ -216,8 +220,11 @@ export function PosterCard({
   const tiles = mosaic ?? (!available(first) && collage?.length ? collage.slice(0, 4) : null);
   const source = tiles ? tiles.find((tile) => available(tile.src))?.src : available(first) ? first : null;
   const coverless = !source && (tiles !== null || placeholder == null);
+  const grid = typeof art === "string" && source && !tiles ? gridArt : undefined;
   const [sampleArt, setSampleArt] = React.useState(false);
-  const accent = useArtworkAccent(sampleArt ? source ?? null : null);
+  const sampled = useArtworkAccent(!grid && sampleArt ? source ?? null : null);
+  const [gridAccent, setGridAccent] = React.useState<{ url: string; accent: typeof sampled }>();
+  const accent = grid && gridAccent?.url === source ? gridAccent?.accent : sampled;
   const circle = shape === "circle";
   const pct = progress ?? 0;
   const hasDetails = Boolean(subtitle || meta);
@@ -231,7 +238,7 @@ export function PosterCard({
   ) : BUBBLE;
   return (
     <div className={cn("group relative min-w-0", className)} data-card-text="overlay"
-      onLoadCapture={() => setSampleArt(true)}
+      onLoadCapture={grid ? undefined : () => setSampleArt(true)}
       style={accent ? { "--card-accent": accent.color, "--card-accent-on": accent.on } as React.CSSProperties : undefined}>
       <button
         type="button"
@@ -253,6 +260,10 @@ export function PosterCard({
           {tiles ? (
             <CollageGrid tiles={tiles} available={available} fail={fail} icon={source ? placeholderIcon : undefined}
               className={cn("transition duration-500 group-hover:scale-105", mosaic && "gap-0")} />
+          ) : source && grid ? (
+            <GridArtwork key={source} original={source} eager={grid.eager} previewJpeg={grid.previewJpeg}
+              thumbnail={available(grid.thumbnail) ? grid.thumbnail : undefined}
+              onError={fail} onAccent={accent => setGridAccent({ url: source, accent })} />
           ) : source ? (
             <ArtworkImage src={source} alt="" loading="lazy" onError={() => fail(source)} className="h-full w-full object-cover transition duration-500 group-hover:scale-105" />
           ) : coverless ? (
