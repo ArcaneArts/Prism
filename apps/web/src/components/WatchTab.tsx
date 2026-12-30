@@ -12,7 +12,7 @@ import { useWatchHome } from "../lib/queries";
 import { resumeAtMs, resumeShare } from "../lib/resume";
 import { prismClient } from "../lib/store";
 import { AddToCollection, CollectionCard, CollectionsView } from "../features/watch/collections";
-import { LibraryFilter } from "./LibraryFilter";
+import { LibraryFilter, useLibraryFilter, watchLibraryScope } from "./LibraryFilter";
 
 interface WatchTabProps {
   section: string;
@@ -22,12 +22,10 @@ interface WatchTabProps {
     startPositionMs?: number;
     party?: WatchPartyRoomDto | null;
   }) => void;
-  /** Absent on sub-profiles, which have no Import mode. */
-  onGoPending?: () => void;
 }
 
-export function WatchTab({ section, onPlayItem, onGoPending }: WatchTabProps) {
-  const [selectedLibraryId, setSelectedLibraryId] = useState<string | undefined>(undefined);
+export function WatchTab({ section, onPlayItem }: WatchTabProps) {
+  const library = useLibraryFilter(watchLibraryScope(section));
   const [inviteCode, setInviteCode] = useState("");
   const [joinError, setJoinError] = useState<string | null>(null);
   const [joining, setJoining] = useState(false);
@@ -50,7 +48,7 @@ export function WatchTab({ section, onPlayItem, onGoPending }: WatchTabProps) {
     }
   }
 
-  const homeQuery = useWatchHome(selectedLibraryId ?? null);
+  const homeQuery = useWatchHome(library.value ?? null);
 
   const home = homeQuery.data;
 
@@ -135,14 +133,7 @@ export function WatchTab({ section, onPlayItem, onGoPending }: WatchTabProps) {
           />
         </Field>
       </Dialog>
-      <div className="flex flex-wrap items-center gap-2 empty:hidden">
-        <LibraryFilter value={selectedLibraryId} onChange={setSelectedLibraryId} />
-        {onGoPending && home && home.pending_count > 0 && (
-          <Button size="sm" variant="secondary" onClick={onGoPending}>
-            {home.pending_count} pending
-          </Button>
-        )}
-      </div>
+      <LibraryFilter {...library} />
 
       {/* Shelves mount a frame apart (the first three at once), so a big library never stalls the switch. */}
       {section === "home" && (
@@ -212,7 +203,7 @@ export function WatchTab({ section, onPlayItem, onGoPending }: WatchTabProps) {
 
       {section === "movies" && (
         <MoviesView
-          libraryId={selectedLibraryId}
+          libraryId={library.value}
           continueWatching={home?.continue_watching ?? []}
           recent={movies}
           collections={collectionsRail}
@@ -223,7 +214,7 @@ export function WatchTab({ section, onPlayItem, onGoPending }: WatchTabProps) {
       {section === "shows" && (
         <AllTitles
           kind="series"
-          libraryId={selectedLibraryId}
+          libraryId={library.value}
           newest={series}
           card={card}
           empty={<EmptyState icon={Tv} title="No shows" />}
@@ -236,7 +227,7 @@ export function WatchTab({ section, onPlayItem, onGoPending }: WatchTabProps) {
       {section === "podcasts" && (
         <AllTitles
           kind="podcast_episode"
-          libraryId={selectedLibraryId}
+          libraryId={library.value}
           newest={videoPodcasts}
           card={card}
           empty={<EmptyState icon={Mic} title="No video podcasts" />}

@@ -18,6 +18,7 @@ import type {
   ControlPlayerRequest,
   DashboardRange,
   GenreSummaryDto,
+  LibraryBrowseScope,
   ListPage,
   ListenItemKind,
   MediaItemSummaryDto,
@@ -36,6 +37,9 @@ import { prismClient, useAuthStore } from "./store";
 export const queryKeys = {
   serverInfo: (serverUrl: string) => ["server-info", serverUrl] as const,
   libraries: () => ["libraries"] as const,
+  browseLibrariesAll: () => ["libraries", "browse"] as const,
+  browseLibraries: (scope: LibraryBrowseScope | null, server: string, user: string | undefined, profile: string | null) =>
+    ["libraries", "browse", scope, server, user, profile] as const,
   uploadTargets: () => ["libraries", "upload-targets"] as const,
 
   watchHomeAll: () => ["watch-home"] as const,
@@ -117,12 +121,13 @@ export const queryKeys = {
   },
 } as const;
 
-/** Invalidate the catalog's homes and full lists (optionally including pending). */
+/** Invalidate catalog membership, homes and full lists (optionally including pending). */
 export function invalidateMediaHomes(qc: QueryClient, includePending = false): Promise<void[]> {
   const keys: QueryKey[] = [
     queryKeys.watchHomeAll(),
     queryKeys.listenHomeAll(),
     queryKeys.readHomeAll(),
+    queryKeys.browseLibrariesAll(),
     queryKeys.lists(),
     ["movies"],
   ];
@@ -250,6 +255,21 @@ export function useLibraries(enabled = true) {
     enabled,
     queryKey: queryKeys.libraries(),
     queryFn: () => prismClient.getLibraries(),
+  });
+}
+
+export function useBrowseLibraries(scope: LibraryBrowseScope | null) {
+  const server = useAuthStore((state) => state.serverUrl);
+  const user = useAuthStore((state) => state.user?.id);
+  const viewer = useRestrictions().data;
+  // The LAN catalog can respond while restrictions are offline. Keep those results separate
+  // from the main profile (null) until the worker confirms who's browsing.
+  const profile = viewer ? viewer.profile_id ?? null : "pending";
+  return useQuery({
+    ...catalogOptions,
+    queryKey: queryKeys.browseLibraries(scope, server, user, profile),
+    queryFn: scope ? () => prismClient.getLibraries(scope) : skipToken,
+    gcTime: viewer ? undefined : 0,
   });
 }
 

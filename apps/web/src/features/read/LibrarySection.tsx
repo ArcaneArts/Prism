@@ -2,7 +2,7 @@ import { useState } from "react";
 import { BookOpen, Library, Plus, Trash2 } from "lucide-react";
 import type { BookFormat, BookshelfDto, MediaItemSummaryDto } from "@prism/api-client";
 import { ActionButton, Button, EmptyState, MediaGrid, PageActions, Segmented } from "@prism/ui";
-import { LibraryFilter } from "../../components/LibraryFilter";
+import { LibraryFilter, useLibraryFilter } from "../../components/LibraryFilter";
 import { MorePages } from "../../components/MorePages";
 import { useBooks, useBookshelf, useBookshelves, useReadHome } from "../../lib/queries";
 import { BookCard } from "./BookCard";
@@ -17,18 +17,23 @@ const isComic = (b: MediaItemSummaryDto) => COMIC_FORMATS.has((b.ebook_format ??
  * The book library: format filter, shelves, currently reading, then every book (or one shelf),
  * loaded a page at a time as the grid scrolls.
  */
-export function LibrarySection({ onOpenBook, onGoPending }: { onOpenBook: (book: MediaItemSummaryDto) => void; onGoPending?: () => void }) {
-  const [format, setFormat] = useState<Format>("all");
-  const [libraryId, setLibraryId] = useState<string | undefined>(undefined);
-  const [shelfId, setShelfId] = useState<string | null>(null);
+export function LibrarySection({ onOpenBook }: { onOpenBook: (book: MediaItemSummaryDto) => void }) {
+  const [selectedFormat, setFormat] = useState<Format>("all");
+  const [selectedShelf, setSelectedShelf] = useState<string | null>(null);
   const [dialog, setDialog] = useState<"new" | "delete" | null>(null);
-  const home = useReadHome(libraryId ?? null).data;
   const shelves = useBookshelves().data ?? [];
+  const activeShelf = shelves.find((s) => s.id === selectedShelf);
+  const shelfId = activeShelf?.id ?? null;
   const shelf = useBookshelf(shelfId);
-  const activeShelf = shelves.find((s) => s.id === shelfId) ?? null;
+  const library = useLibraryFilter(shelfId ? null : "read");
+  const libraryId = library.value ?? null;
+  const home = useReadHome(libraryId).data;
 
   const counts = home?.book_counts;
-  const list = useBooks(format === "all" ? null : format, libraryId ?? null, !shelfId);
+  // A different library may no longer offer the Comics filter.
+  const format = selectedFormat === "comic" && counts?.comic === 0 ? "all" : selectedFormat;
+  if (format !== selectedFormat) setFormat(format);
+  const list = useBooks(format === "all" ? null : format, libraryId, !shelfId);
   // The home's newest books show until the whole list arrives.
   const newest = !home
     ? []
@@ -56,24 +61,19 @@ export function LibrarySection({ onOpenBook, onGoPending }: { onOpenBook: (book:
           value={format}
           onChange={(f) => {
             setFormat(f);
-            setShelfId(null);
+            setSelectedShelf(null);
           }}
           options={[
             { value: "all", label: `All ${counts?.all ?? 0}`, testid: "read-filter-all" },
             { value: "epub", label: `EPUB ${counts?.epub ?? 0}`, testid: "read-filter-epub" },
             { value: "pdf", label: `PDF ${counts?.pdf ?? 0}`, testid: "read-filter-pdf" },
-            ...(counts?.comic ? [{ value: "comic" as const, label: `Comics ${counts.comic}`, testid: "read-filter-comic" }] : []),
+            ...(counts?.comic || format === "comic" ? [{ value: "comic" as const, label: `Comics ${counts?.comic ?? 0}`, testid: "read-filter-comic" }] : []),
           ]}
         />
-        <LibraryFilter value={libraryId} onChange={setLibraryId} />
-        {onGoPending && home && home.pending_count > 0 && (
-          <Button size="sm" variant="secondary" onClick={onGoPending}>
-            {home.pending_count} pending
-          </Button>
-        )}
+        <LibraryFilter {...library} />
       </div>
 
-      <ShelfBar shelves={shelves} active={shelfId} onSelect={setShelfId} />
+      {shelves.length > 0 && <ShelfBar shelves={shelves} active={shelfId} onSelect={setSelectedShelf} />}
 
       {reading.length > 0 && (
         <section className="space-y-3" data-testid="currently-reading-section">
@@ -107,7 +107,7 @@ export function LibrarySection({ onOpenBook, onGoPending }: { onOpenBook: (book:
           onClose={() => setDialog(null)}
           onCreated={(s) => {
             setDialog(null);
-            setShelfId(s.id);
+            setSelectedShelf(s.id);
           }}
         />
       )}
@@ -117,7 +117,7 @@ export function LibrarySection({ onOpenBook, onGoPending }: { onOpenBook: (book:
           onClose={() => setDialog(null)}
           onDeleted={() => {
             setDialog(null);
-            setShelfId(null);
+            setSelectedShelf(null);
           }}
         />
       )}

@@ -27,6 +27,11 @@ export type DashboardPlayDto = Schemas["DashboardPlayDto"];
 export type DashboardRange = "24h" | "7d" | "30d";
 export type SetUserPermissionsRequest = Schemas["SetUserPermissionsRequest"];
 export type LibraryDto = Schemas["LibraryDto"];
+/** Catalog membership for the viewer's library picker, independent of configured content type. */
+export type LibraryBrowseScope =
+  | "watch" | "movies" | "shows" | "video_podcasts"
+  | "listen" | "music" | "audiobooks" | "audio_podcasts"
+  | "read";
 export type CreateLibraryRequest = Schemas["CreateLibraryRequest"];
 export type UpdateLibraryRequest = Schemas["UpdateLibraryRequest"];
 export type LibraryStatsDto = Schemas["LibraryStatsDto"];
@@ -768,8 +773,8 @@ export class PrismClient {
   getPending(): Promise<PendingObjectDto[]> {
     return this.request("GET", "/api/v1/pending");
   }
-  getLibraries(): Promise<LibraryDto[]> {
-    return this.getCatalog("/api/v1/libraries");
+  getLibraries(browse?: LibraryBrowseScope): Promise<LibraryDto[]> {
+    return this.getCatalog(browse ? `/api/v1/libraries?browse=${browse}` : "/api/v1/libraries");
   }
   getItemDetail(itemId: string): Promise<MediaItemDetailDto> {
     return this.request("GET", `/api/v1/items/${encodeURIComponent(itemId)}`);
