@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use chrono::{DateTime, Utc};
 use prism_core::{
     AccessMode, CipherSuite, ClientTab, ContentType, DeliveryMode, DetectedKind, DriverKind,
@@ -677,10 +679,20 @@ pub struct WatchHomeResponse {
     pub collections: Vec<crate::phase3::CollectionDto>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct MoviePosterPreviewDto {
+    pub thumbnail_artifact_id: Uuid,
+    /// Tiny JPEG encoded as standard base64 without a data URL prefix.
+    pub preview_jpeg: String,
+}
+
 /// One page of Watch > Movies, sorted and filtered, with what the filters can offer.
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct MovieBrowseResponse {
     pub items: Vec<MediaItemSummaryDto>,
+    /// Ready previews keyed by the original poster_artifact_id of movies on this page.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub poster_previews: BTreeMap<Uuid, MoviePosterPreviewDto>,
     /// Movies matching the filters, across all pages.
     pub total: i64,
     /// Genres among the movies the caller can see (in the chosen library), by name.

@@ -83,6 +83,7 @@ use crate::watch_party::*;
         CreditDto,
         WatchHomeResponse,
         MovieBrowseResponse,
+        MoviePosterPreviewDto,
         ListenHomeResponse,
         ArtistSummaryDto,
         GenreSummaryDto,

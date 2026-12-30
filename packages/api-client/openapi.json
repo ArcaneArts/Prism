@@ -4404,10 +4404,38 @@
               "$ref": "#/components/schemas/MediaItemSummaryDto"
             }
           },
+          "poster_previews": {
+            "type": "object",
+            "description": "Ready previews keyed by the original poster_artifact_id of movies on this page.",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/MoviePosterPreviewDto"
+            },
+            "propertyNames": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
           "total": {
             "type": "integer",
             "format": "int64",
             "description": "Movies matching the filters, across all pages."
+          }
+        }
+      },
+      "MoviePosterPreviewDto": {
+        "type": "object",
+        "required": [
+          "thumbnail_artifact_id",
+          "preview_jpeg"
+        ],
+        "properties": {
+          "preview_jpeg": {
+            "type": "string",
+            "description": "Tiny JPEG encoded as standard base64 without a data URL prefix."
+          },
+          "thumbnail_artifact_id": {
+            "type": "string",
+            "format": "uuid"
           }
         }
       },

@@ -47,6 +47,7 @@ export type CreateStorageConnectionRequest = Schemas["CreateStorageConnectionReq
 export type StorageConnectionTestResponse = Schemas["StorageConnectionTestResponse"];
 export type WatchHomeResponse = Schemas["WatchHomeResponse"];
 export type MovieBrowseResponse = Schemas["MovieBrowseResponse"];
+export type MoviePosterPreviewDto = Schemas["MoviePosterPreviewDto"];
 
 /** Watch > Movies query: sort, filters and the page. */
 export interface MovieBrowseParams {
