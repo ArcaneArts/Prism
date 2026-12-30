@@ -6,6 +6,7 @@
  */
 :root {
   color-scheme: dark;
+  --prism-ease-out: cubic-bezier(0.16, 1, 0.3, 1);
 }
 :root[data-theme="light"] {
   color-scheme: light;
@@ -92,32 +93,42 @@
   to { background-position: -50% 0; }
 }
 
-.prism-fade-in { animation: prism-fade-in 180ms ease-out both; }
-.prism-rise-in { animation: prism-rise-in 260ms cubic-bezier(0.2, 0.9, 0.3, 1.1) both; }
-.prism-pop-in { animation: prism-pop-in 160ms ease-out both; transform-origin: top; }
+.prism-fade-in { animation: prism-fade-in 180ms var(--prism-ease-out) backwards; }
+.prism-rise-in { animation: prism-rise-in 260ms var(--prism-ease-out) backwards; }
+.prism-pop-in { animation: prism-pop-in 160ms var(--prism-ease-out) backwards; transform-origin: top; }
 .prism-shimmer {
   background-image: linear-gradient(90deg, transparent, color-mix(in oklab, var(--color-wash, #fff) 5%, transparent), transparent);
   background-size: 200% 100%;
   animation: prism-shimmer 1.4s linear infinite;
 }
 
-/* Children of .prism-stagger fade up one after another (grids, rails, lists). */
-.prism-stagger > * {
-  animation: prism-rise-in 420ms cubic-bezier(0.2, 0.9, 0.3, 1) both;
-  animation-delay: 420ms;
+/*
+ * Only the outer group queues its children. Match the first Progressive batch in Rail,
+ * MediaGrid and List so later batches never wait or allocate an animation for every row.
+ * Individual translate leaves the card's hover/press transform and scale alone.
+ */
+@keyframes prism-item-in {
+  from { opacity: 0; translate: 0 10px; }
 }
-.prism-stagger > :nth-child(1) { animation-delay: 0ms; }
-.prism-stagger > :nth-child(2) { animation-delay: 35ms; }
-.prism-stagger > :nth-child(3) { animation-delay: 70ms; }
-.prism-stagger > :nth-child(4) { animation-delay: 105ms; }
-.prism-stagger > :nth-child(5) { animation-delay: 140ms; }
-.prism-stagger > :nth-child(6) { animation-delay: 175ms; }
-.prism-stagger > :nth-child(7) { animation-delay: 210ms; }
-.prism-stagger > :nth-child(8) { animation-delay: 245ms; }
-.prism-stagger > :nth-child(9) { animation-delay: 280ms; }
-.prism-stagger > :nth-child(10) { animation-delay: 315ms; }
-.prism-stagger > :nth-child(11) { animation-delay: 350ms; }
-.prism-stagger > :nth-child(12) { animation-delay: 385ms; }
+@media (prefers-reduced-motion: no-preference) {
+  .prism-stagger:not(:where(.prism-stagger *)) {
+    &:where(.snap-x) > :nth-child(-n + 8),
+    &:where(.grid) > :nth-child(-n + 18),
+    &:where(:not(.snap-x, .grid)) > :nth-child(-n + 24) {
+      animation: prism-item-in 250ms var(--prism-ease-out) 168ms backwards;
+
+      &:first-child { animation-delay: 0ms; }
+      &:nth-child(2) { animation-delay: 28ms; }
+      &:nth-child(3) { animation-delay: 56ms; }
+      &:nth-child(4) { animation-delay: 84ms; }
+      &:nth-child(5) { animation-delay: 112ms; }
+      &:nth-child(6) { animation-delay: 140ms; }
+
+      /* Keep the same animation name so leaving a settled row doesn't replay it. */
+      &:focus-within { animation-delay: 0s; animation-duration: 0s; }
+    }
+  }
+}
 
 /*
  * Page and tab changes (apps/web/src/lib/pageTransition.ts): the new content blurs and fades in
@@ -126,29 +137,29 @@
  * transform lingers on the content (they would trap fixed-position children).
  */
 @keyframes prism-page-in-forward {
-  from { opacity: 0; filter: blur(14px); transform: translateX(32px); }
+  from { opacity: 0; filter: blur(6px); transform: translateX(16px); }
 }
 @keyframes prism-page-in-back {
-  from { opacity: 0; filter: blur(14px); transform: translateX(-32px); }
+  from { opacity: 0; filter: blur(6px); transform: translateX(-16px); }
 }
 @keyframes prism-page-in-tab {
-  from { opacity: 0; filter: blur(14px); transform: translateY(12px); }
+  from { opacity: 0; filter: blur(6px); transform: translateY(6px); }
 }
 @keyframes prism-page-out-forward {
-  to { opacity: 0; filter: blur(14px); transform: translateX(-24px) scale(0.985); }
+  to { opacity: 0; filter: blur(6px); transform: translateX(-12px) scale(0.99); }
 }
 @keyframes prism-page-out-back {
-  to { opacity: 0; filter: blur(14px); transform: translateX(24px) scale(0.985); }
+  to { opacity: 0; filter: blur(6px); transform: translateX(12px) scale(0.99); }
 }
 @keyframes prism-page-out-tab {
-  to { opacity: 0; filter: blur(14px); transform: scale(0.985); }
+  to { opacity: 0; filter: blur(6px); transform: scale(0.99); }
 }
-.prism-page-in-forward { animation: prism-page-in-forward 520ms cubic-bezier(0.16, 1, 0.3, 1) backwards; }
-.prism-page-in-back { animation: prism-page-in-back 520ms cubic-bezier(0.16, 1, 0.3, 1) backwards; }
-.prism-page-in-tab { animation: prism-page-in-tab 520ms cubic-bezier(0.16, 1, 0.3, 1) backwards; }
-.prism-page-out-forward { animation: prism-page-out-forward 380ms cubic-bezier(0.16, 1, 0.3, 1) forwards; }
-.prism-page-out-back { animation: prism-page-out-back 380ms cubic-bezier(0.16, 1, 0.3, 1) forwards; }
-.prism-page-out-tab { animation: prism-page-out-tab 380ms cubic-bezier(0.16, 1, 0.3, 1) forwards; }
+.prism-page-in-forward { animation: prism-page-in-forward 320ms var(--prism-ease-out) backwards; }
+.prism-page-in-back { animation: prism-page-in-back 320ms var(--prism-ease-out) backwards; }
+.prism-page-in-tab { animation: prism-page-in-tab 320ms var(--prism-ease-out) backwards; }
+.prism-page-out-forward { animation: prism-page-out-forward 220ms var(--prism-ease-out) forwards; }
+.prism-page-out-back { animation: prism-page-out-back 220ms var(--prism-ease-out) forwards; }
+.prism-page-out-tab { animation: prism-page-out-tab 220ms var(--prism-ease-out) forwards; }
 
 /* An indeterminate progress line: a short bar sweeping across (activity rows with no %). */
 @keyframes prism-activity-sweep {
@@ -158,15 +169,18 @@
 .prism-activity-sweep { animation: prism-activity-sweep 1.4s cubic-bezier(0.45, 0, 0.55, 1) infinite; }
 
 @media (prefers-reduced-motion: reduce) {
+  .prism-ghost { display: none; }
   .prism-activity-sweep,
+  .prism-page-out-forward,
+  .prism-page-out-back,
+  .prism-page-out-tab,
   .prism-page-in-forward,
   .prism-page-in-back,
   .prism-page-in-tab,
   .prism-fade-in,
   .prism-rise-in,
   .prism-pop-in,
-  .prism-shimmer,
-  .prism-stagger > * {
+  .prism-shimmer {
     animation: none;
   }
 }
