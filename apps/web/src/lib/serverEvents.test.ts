@@ -4,7 +4,7 @@ import { QueryClient } from "@tanstack/react-query";
 vi.mock("./store", () => ({ prismClient: {} }));
 
 import { queryKeys } from "./queries";
-import { applyProgress, applyServerEvent, dispatchServerEvent, onServerEvent } from "./serverEvents";
+import { applyProgress, applyServerEvent, catchUp, dispatchServerEvent, onServerEvent } from "./serverEvents";
 
 const item = (id: string, tab = "watch", progress: unknown = null) => ({
   id,
@@ -55,7 +55,7 @@ describe("applyProgress", () => {
     expect(qc.getQueryState(key)?.isInvalidated).toBe(false);
   });
 
-  it("refetches only the item's home when it starts or finishes", () => {
+  it("refreshes library choices only for Watch progress", () => {
     const qc = new QueryClient();
     qc.setQueryData(queryKeys.listenHome(null), { continue_listening: [], recent_tracks: [item("t", "listen")] });
     const invalidate = vi.spyOn(qc, "invalidateQueries");
@@ -65,7 +65,7 @@ describe("applyProgress", () => {
     invalidate.mockClear();
     qc.setQueryData(queryKeys.watchHome(null), { continue_watching: [item("m")] });
     applyProgress(qc, progressEvent("m", 9000, true));
-    expect(invalidate.mock.calls.map((c) => c[0]?.queryKey)).toEqual([queryKeys.watchHomeAll()]);
+    expect(invalidate.mock.calls.map((c) => c[0]?.queryKey)).toEqual([queryKeys.watchHomeAll(), queryKeys.watchLibraries()]);
   });
 
   it("moves a started episode off Up Next, and a show's page on when one finishes", () => {
@@ -77,7 +77,7 @@ describe("applyProgress", () => {
     const invalidate = vi.spyOn(qc, "invalidateQueries");
     const refetched = () => invalidate.mock.calls.map((c) => c[0]?.queryKey);
     applyProgress(qc, progressEvent("e2", 1000));
-    expect(refetched()).toEqual([queryKeys.watchHomeAll(), queryKeys.itemDetail("show")]);
+    expect(refetched()).toEqual([queryKeys.watchHomeAll(), queryKeys.watchLibraries(), queryKeys.itemDetail("show")]);
 
     // Under way, it only patches; finished, both move on.
     invalidate.mockClear();
@@ -85,14 +85,60 @@ describe("applyProgress", () => {
     applyProgress(qc, progressEvent("e2", 2000));
     expect(refetched()).toEqual([]);
     applyProgress(qc, progressEvent("e2", 9000, true));
-    expect(refetched()).toEqual([queryKeys.watchHomeAll(), queryKeys.itemDetail("show")]);
+    expect(refetched()).toEqual([queryKeys.watchHomeAll(), queryKeys.watchLibraries(), queryKeys.itemDetail("show")]);
   });
 
-  it("refetches every home for an item it hasn't seen", () => {
+  it("refreshes Watch Home and its picker on reset without touching other library lists", () => {
+    const qc = new QueryClient();
+    const watch = queryKeys.browseLibraries("watch", "worker", "user", "kid");
+    const untouched = [
+      queryKeys.libraries(), queryKeys.uploadTargets(), queryKeys.admin.libraryStats(),
+      queryKeys.browseLibraries("shows", "worker", "user", "kid"),
+      queryKeys.browseLibraries("movies", "worker", "user", "kid"),
+      queryKeys.browseLibraries("listen", "worker", "user", "kid"),
+      queryKeys.browseLibraries("read", "worker", "user", "kid"),
+    ];
+    for (const key of [watch, ...untouched]) qc.setQueryData(key, []);
+    const home = queryKeys.watchHome("library");
+    qc.setQueryData(home, { continue_watching: [item("e", "watch", { position_ms: 5000, completed: false })] });
+    applyProgress(qc, progressEvent("e", 0));
+    for (const key of [home, watch]) expect(qc.getQueryState(key)?.isInvalidated).toBe(true);
+    for (const key of untouched) expect(qc.getQueryState(key)?.isInvalidated).toBe(false);
+  });
+
+  it("uses cached progress outside Continue watching and avoids repeated home and picker refreshes", () => {
+    const qc = new QueryClient();
+    qc.setQueryData(queryKeys.itemDetail("e"), { summary: item("e") });
+    const invalidate = vi.spyOn(qc, "invalidateQueries");
+    const refreshed = () => invalidate.mock.calls.map(([filter]) => filter?.queryKey);
+    const expected = [queryKeys.watchHomeAll(), queryKeys.watchLibraries()];
+    applyProgress(qc, progressEvent("e", 1));
+    applyProgress(qc, progressEvent("e", 5000));
+    expect(refreshed()).toEqual(expected);
+    invalidate.mockClear();
+    applyProgress(qc, progressEvent("e", 9000, true));
+    applyProgress(qc, progressEvent("e", 9500, true));
+    expect(refreshed()).toEqual(expected);
+    invalidate.mockClear();
+    applyProgress(qc, progressEvent("e", 500));
+    expect(refreshed()).toEqual(expected);
+  });
+
+  it("refreshes unknown items on transitions, not each tick, and forgets old ticks on reconnect", () => {
     const qc = new QueryClient();
     const invalidate = vi.spyOn(qc, "invalidateQueries");
+    const expected = [queryKeys.watchHomeAll(), queryKeys.listenHomeAll(), queryKeys.readHomeAll(), queryKeys.watchLibraries()];
+    const refreshed = () => invalidate.mock.calls.map(([filter]) => filter?.queryKey);
     applyProgress(qc, progressEvent("unknown", 1));
-    expect(invalidate).toHaveBeenCalledTimes(3);
+    applyProgress(qc, progressEvent("unknown", 5000));
+    expect(refreshed()).toEqual(expected);
+    invalidate.mockClear();
+    applyProgress(qc, progressEvent("unknown", 0));
+    expect(refreshed()).toEqual(expected);
+    catchUp(qc);
+    invalidate.mockClear();
+    applyProgress(qc, progressEvent("unknown", 0));
+    expect(refreshed()).toEqual(expected);
   });
 });
 

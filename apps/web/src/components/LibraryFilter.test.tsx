@@ -3,9 +3,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { flushSync } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import type { LibraryBrowseScope } from "@prism/api-client";
+import type { LibraryBrowseScope, LibraryDto } from "@prism/api-client";
 import { PageActionsSlot } from "@prism/ui";
 import { queryKeys } from "../lib/queries";
+import { applyServerEvent } from "../lib/serverEvents";
 import { prismClient } from "../lib/store";
 import { LibrarySection } from "../features/read/LibrarySection";
 import { LibraryFilter, listenLibraryScope, useLibraryFilter, watchLibraryScope } from "./LibraryFilter";
@@ -75,6 +76,38 @@ describe("library picker", () => {
     select.value = value;
     flushSync(() => select.dispatchEvent(new Event("change", { bubbles: true })));
   }
+
+  it.each(["completion", "reset"])("updates a mounted Watch picker on first progress and %s", async (end) => {
+    const a: LibraryDto = { ...other, content_type: "movies", sources: [], created_at: "today" };
+    const b: LibraryDto = { ...a, id: "b", name: "Episodes", content_type: "tv" };
+    qc.setQueryData(key("watch"), [a]);
+    const fetchLibraries = vi.mocked(prismClient.getLibraries)
+      .mockResolvedValueOnce([a, b]).mockResolvedValueOnce([a]).mockResolvedValueOnce([a, b]);
+    const progress = (position_ms: number, completed = false) => applyServerEvent(qc, {
+      type: "progress_synced", user_id: "viewer", item_id: "episode", position_ms, completed,
+      percent_complete: position_ms / 10000,
+    });
+    render(<Picker scope="watch" />);
+    expect(picker()).toBeNull();
+
+    // An episode opened from search can be the only visible title in its library.
+    progress(1000);
+    await vi.waitFor(() => expect(picker()?.options.length).toBe(3));
+    choose("b");
+    expect(applied()).toBe("b");
+    qc.setQueryData(queryKeys.watchHome("b"), { continue_watching: [{
+      id: "episode", item_kind: "episode", client_tab: "watch", progress: { position_ms: 1000, completed: false },
+    }] });
+    progress(5000);
+    expect(fetchLibraries).toHaveBeenCalledTimes(1);
+    progress(end === "reset" ? 0 : 10000, end === "completion");
+    await vi.waitFor(() => expect(picker()).toBeNull());
+    expect(applied()).toBeUndefined();
+
+    progress(1000);
+    await vi.waitFor(() => expect(picker()?.value).toBe(""));
+    expect(fetchLibraries.mock.calls).toEqual([["watch"], ["watch"], ["watch"]]);
+  });
 
   it("uses only scoped results and preserves a valid choice across a loading scope", () => {
     qc.setQueryData(key("watch"), [mixed, other]);
