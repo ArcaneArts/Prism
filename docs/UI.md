@@ -236,9 +236,9 @@ Listen's audio bookmarks reuse Read's `AnnotationsPanel`, the one cross-feature 
 ### Listen behavior
 
 - Listen has **Browse**, **Playlists** and **Queue**. Browse keeps its tabs in one
-  horizontally scrollable row. **Overview** starts with recent albums when available, followed by
-  recent playlists, artists and recent songs. Choose Artists, Genres, Albums, Songs, Podcasts or
-  Audiobooks for the full list
+  horizontally scrollable row. **Overview** shows recent albums, up to eight recent audiobooks,
+  up to three recent podcast episodes, recent playlists, artists and recent songs. It skips empty
+  sections. Choose Artists, Genres, Albums, Songs, Podcasts or Audiobooks for the full list
   (`GET /api/v1/listen/artists`, `/listen/genres`, `/listen/items?kind=…&genre=…`).
   Select the same category again to return to Overview.
   Left and Right switch tabs. Home and End jump to the first and last tabs.
