@@ -1,12 +1,12 @@
-import type { ReactNode } from "react";
-import { ArrowDownWideNarrow, ArrowUpNarrowWide, Clapperboard, SearchX } from "lucide-react";
+import { useState, type ReactNode } from "react";
+import { ArrowDownWideNarrow, ArrowUpNarrowWide, Clapperboard, SearchX, SlidersHorizontal } from "lucide-react";
 import type { MediaItemSummaryDto, MovieBrowseParams } from "@prism/api-client";
-import { Button, EmptyState, IconButton, Select, Skeleton, cn } from "@prism/ui";
+import { Button, Dialog, EmptyState, IconButton, Select, Skeleton, cn } from "@prism/ui";
 import { MorePages } from "../../../components/MorePages";
 import { useMovies } from "../../../lib/queries";
 import { useViewerPref } from "../../../lib/viewerPrefs";
 import { CatalogError } from "../CatalogError";
-import { Grid, Row } from "../shelves";
+import { Grid } from "../shelves";
 
 type Sort = NonNullable<MovieBrowseParams["sort"]>;
 
@@ -30,132 +30,215 @@ const defaultOrder = (sort: Sort) => (sort === "title" ? "asc" : "desc");
 const DEFAULTS: MoviePrefs = { sort: "title", order: "asc", unwatched: false, genre: null, decade: null };
 
 /**
- * Watch > Movies: what to pick up and what's new while nothing is filtered, then every movie,
- * sorted and filtered on the server and loaded a page at a time as the grid scrolls. The sort and
- * filters are remembered for each viewer.
+ * Watch > Movies. The collection opens on its artwork grid. Sort and filters are remembered for
+ * each viewer, and the server loads another page as the grid reaches it.
  */
 export function MoviesView({
   libraryId,
-  continueWatching,
-  recent,
-  collections,
+  // These props remain part of the public shape while Watch home owns the rails.
+  continueWatching: _continueWatching,
+  recent: _recent,
+  collections: _collections,
   card,
 }: {
   libraryId?: string;
   continueWatching: MediaItemSummaryDto[];
   recent: MediaItemSummaryDto[];
-  /** The Collections rail. */
   collections: ReactNode;
   /** A movie's card; rail copies get their own test ids so the grid's stay unique. */
   card: (item: MediaItemSummaryDto, where?: "rail") => ReactNode;
 }) {
   const [prefs, setPrefs] = useViewerPref<MoviePrefs>("movies", DEFAULTS);
+  const [filterOpen, setFilterOpen] = useState(false);
   const set = (patch: Partial<MoviePrefs>) => setPrefs({ ...prefs, ...patch });
   const filtered = prefs.unwatched || prefs.genre !== null || prefs.decade !== null;
   const q = useMovies({ sort: prefs.sort, order: prefs.order, unwatched: prefs.unwatched, genre: prefs.genre, decade: prefs.decade, libraryId });
   const pages = q.data?.pages ?? [];
   const items = pages.flatMap((p) => p.items);
   const first = pages[0];
+  const genres = first?.genres ?? (prefs.genre ? [prefs.genre] : []);
+  const decades = first?.decades ?? (prefs.decade ? [prefs.decade] : []);
+  const hasGenreFilter = genres.length > 0;
+  const hasDecadeFilter = decades.length > 0;
+  const filterCount = Number(prefs.unwatched) + Number(prefs.genre !== null) + Number(prefs.decade !== null);
 
   if (first && first.total === 0 && !filtered) {
     return <EmptyState icon={Clapperboard} title="No movies" />;
   }
   const sort = SORTS.find((s) => s.id === prefs.sort) ?? SORTS[0]!;
-  const inProgress = continueWatching.filter((i) => i.item_kind === "movie");
+
+  const filterControls = (
+    <>
+      <Pill on={prefs.unwatched} onClick={() => set({ unwatched: !prefs.unwatched })} testid="movies-unwatched">
+        Unwatched
+      </Pill>
+      {hasGenreFilter && (
+        <Select
+          compact
+          className="min-w-0 w-auto max-w-full"
+          aria-label="Genre"
+          value={prefs.genre ?? ""}
+          onChange={(e) => set({ genre: e.target.value || null })}
+          data-testid="movies-genre"
+        >
+          <option value="">All genres</option>
+          {genres.map((g) => (
+            <option key={g} value={g}>
+              {g}
+            </option>
+          ))}
+        </Select>
+      )}
+      {hasDecadeFilter && (
+        <Select
+          compact
+          className="min-w-0 w-auto max-w-full"
+          aria-label="Decade"
+          value={prefs.decade ?? ""}
+          onChange={(e) => set({ decade: e.target.value ? Number(e.target.value) : null })}
+          data-testid="movies-decade"
+        >
+          <option value="">Any year</option>
+          {decades.map((d) => (
+            <option key={d} value={d}>
+              {d}s
+            </option>
+          ))}
+        </Select>
+      )}
+    </>
+  );
+
+  const sortControl = (
+    <div className="flex shrink-0 items-center gap-1">
+      <Select
+        compact
+        className="w-auto max-w-[10rem]"
+        aria-label="Sort by"
+        value={prefs.sort}
+        onChange={(e) => {
+          const next = e.target.value as Sort;
+          set({ sort: next, order: defaultOrder(next) });
+        }}
+        data-testid="movies-sort"
+      >
+        {SORTS.map((s) => (
+          <option key={s.id} value={s.id}>
+            {s.label}
+          </option>
+        ))}
+      </Select>
+      <IconButton
+        icon={prefs.order === "asc" ? ArrowUpNarrowWide : ArrowDownWideNarrow}
+        label={prefs.order === "asc" ? sort.asc : sort.desc}
+        size="sm"
+        onClick={() => set({ order: prefs.order === "asc" ? "desc" : "asc" })}
+        data-testid="movies-order"
+        data-order={prefs.order}
+      />
+    </div>
+  );
 
   return (
-    <div className="space-y-8" data-testid="movies-view">
-      {!filtered && (
-        <>
-          {inProgress.length > 0 && (
-            <Row title="Continue watching" testid="movies-continue">
-              {inProgress.map((i) => card(i, "rail"))}
-            </Row>
-          )}
-          {recent.length > 0 && (
-            <Row title="Recently added" testid="movies-recent">
-              {recent.slice(0, 20).map((i) => card(i, "rail"))}
-            </Row>
-          )}
-          {collections}
-        </>
-      )}
-
+    <div className="space-y-6" data-testid="movies-view">
       <section className="space-y-4" data-testid="movies-all">
-        {/* The heading has its own line until there's room for every filter beside it. */}
         <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:gap-4">
           <h2 className="shrink-0 text-lg font-semibold">
-            All movies
+            Movies
             {first && (
               <span className="ml-2 text-sm font-normal tabular-nums text-muted-foreground" data-testid="movies-total">
                 {first.total.toLocaleString()}
               </span>
             )}
           </h2>
-          <div className="flex flex-1 flex-wrap items-center gap-2 lg:justify-end" data-testid="movies-filters">
-            <Pill on={prefs.unwatched} onClick={() => set({ unwatched: !prefs.unwatched })} testid="movies-unwatched">
-              Unwatched
-            </Pill>
-            <Select
-              compact
-              className="w-auto"
-              aria-label="Genre"
-              value={prefs.genre ?? ""}
-              onChange={(e) => set({ genre: e.target.value || null })}
-              data-testid="movies-genre"
-            >
-              <option value="">All genres</option>
-              {(first?.genres ?? (prefs.genre ? [prefs.genre] : [])).map((g) => (
-                <option key={g} value={g}>
-                  {g}
-                </option>
-              ))}
-            </Select>
-            <Select
-              compact
-              className="w-auto"
-              aria-label="Decade"
-              value={prefs.decade ?? ""}
-              onChange={(e) => set({ decade: e.target.value ? Number(e.target.value) : null })}
-              data-testid="movies-decade"
-            >
-              <option value="">Any year</option>
-              {(first?.decades ?? (prefs.decade ? [prefs.decade] : [])).map((d) => (
-                <option key={d} value={d}>
-                  {d}s
-                </option>
-              ))}
-            </Select>
-            {/* Sort and its direction stay together when the row wraps. */}
-            <div className="flex shrink-0 items-center gap-1">
-              <Select
-                compact
-                className="w-auto"
-                aria-label="Sort by"
-                value={prefs.sort}
-                onChange={(e) => {
-                  const next = e.target.value as Sort;
-                  set({ sort: next, order: defaultOrder(next) });
-                }}
-                data-testid="movies-sort"
-              >
-                {SORTS.map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {s.label}
-                  </option>
-                ))}
-              </Select>
-              <IconButton
-                icon={prefs.order === "asc" ? ArrowUpNarrowWide : ArrowDownWideNarrow}
-                label={prefs.order === "asc" ? sort.asc : sort.desc}
+          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2 lg:justify-end" data-testid="movies-filters">
+            <div className="flex min-w-0 items-center gap-2 sm:hidden">
+              <Button
+                type="button"
                 size="sm"
-                onClick={() => set({ order: prefs.order === "asc" ? "desc" : "asc" })}
-                data-testid="movies-order"
-                data-order={prefs.order}
-              />
+                variant={filterCount > 0 ? "secondary" : "outline"}
+                onClick={() => setFilterOpen(true)}
+                aria-label={filterCount > 0 ? `${filterCount} movie filters active` : "Open movie filters"}
+                data-testid="movies-filter-open"
+              >
+                <SlidersHorizontal className="h-3.5 w-3.5" />
+                Filters{filterCount > 0 ? ` (${filterCount})` : ""}
+              </Button>
             </div>
+            <div className="hidden min-w-0 flex-1 flex-wrap items-center gap-2 sm:flex lg:justify-end">{filterControls}</div>
+            {sortControl}
           </div>
         </div>
+
+        <Dialog
+          open={filterOpen}
+          onClose={() => setFilterOpen(false)}
+          title="Movie filters"
+          data-testid="movies-filter-flyout"
+          footer={
+            <div className="flex w-full items-center justify-between gap-2">
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                disabled={filterCount === 0}
+                onClick={() => set({ unwatched: false, genre: null, decade: null })}
+                data-testid="movies-filter-clear"
+              >
+                Clear filters
+              </Button>
+              <Button type="button" size="sm" onClick={() => setFilterOpen(false)} data-testid="movies-filter-done">
+                Done
+              </Button>
+            </div>
+          }
+        >
+          <div className="space-y-4">
+            <Pill on={prefs.unwatched} onClick={() => set({ unwatched: !prefs.unwatched })} testid="movies-unwatched-mobile">
+              Unwatched
+            </Pill>
+            {hasGenreFilter && (
+              <label className="flex items-center justify-between gap-4 text-sm">
+                <span>Genre</span>
+                <Select
+                  compact
+                  className="w-auto max-w-[12rem]"
+                  aria-label="Genre"
+                  value={prefs.genre ?? ""}
+                  onChange={(e) => set({ genre: e.target.value || null })}
+                  data-testid="movies-genre-mobile"
+                >
+                  <option value="">All genres</option>
+                  {genres.map((g) => (
+                    <option key={g} value={g}>
+                      {g}
+                    </option>
+                  ))}
+                </Select>
+              </label>
+            )}
+            {hasDecadeFilter && (
+              <label className="flex items-center justify-between gap-4 text-sm">
+                <span>Year</span>
+                <Select
+                  compact
+                  className="w-auto max-w-[12rem]"
+                  aria-label="Decade"
+                  value={prefs.decade ?? ""}
+                  onChange={(e) => set({ decade: e.target.value ? Number(e.target.value) : null })}
+                  data-testid="movies-decade-mobile"
+                >
+                  <option value="">Any year</option>
+                  {decades.map((d) => (
+                    <option key={d} value={d}>
+                      {d}s
+                    </option>
+                  ))}
+                </Select>
+              </label>
+            )}
+          </div>
+        </Dialog>
 
         {!first && q.isError ? (
           <CatalogError title="Couldn’t load movies" error={q.error} retry={() => void q.refetch()} />
