@@ -1,0 +1,127 @@
+<svg xmlns:xlink="http://www.w3.org/1999/xlink" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <title>Prism</title>
+  <!-- Master artwork. Rasterize at 2048 px, then downsample to opaque RGB
+       for the iOS AppIcon (1024), Apple touch icon (180) and PNG favicon (32). -->
+  <defs>
+    <radialGradient id="night" cx=".46" cy=".48" r=".61">
+      <stop stop-color="#11152d"/>
+      <stop offset="1" stop-color="#05060b"/>
+    </radialGradient>
+    <linearGradient id="spectrum" gradientUnits="userSpaceOnUse" x1="203" y1="249" x2="385" y2="853">
+      <stop stop-color="#7cffff"/>
+      <stop offset=".25" stop-color="#1bbaff"/>
+      <stop offset=".53" stop-color="#4546fe"/>
+      <stop offset=".77" stop-color="#c043ff"/>
+      <stop offset="1" stop-color="#ff4986"/>
+    </linearGradient>
+    <linearGradient id="spine" gradientUnits="userSpaceOnUse" x1="211" x2="354" y1="512" y2="512">
+      <stop stop-color="#ffffff" stop-opacity=".96"/>
+      <stop offset=".05" stop-color="#ffffff" stop-opacity=".2"/>
+      <stop offset=".2" stop-color="#140270" stop-opacity=".12"/>
+      <stop offset=".66" stop-color="#0f065b" stop-opacity=".75"/>
+      <stop offset=".96" stop-color="#060745" stop-opacity=".4"/>
+      <stop offset="1" stop-color="#83eaff" stop-opacity=".25"/>
+    </linearGradient>
+    <linearGradient id="sky" gradientUnits="userSpaceOnUse" x1="380" y1="171" x2="767" y2="552">
+      <stop stop-color="#e6ffff"/>
+      <stop offset=".18" stop-color="#59faff"/>
+      <stop offset=".42" stop-color="#02b9ff"/>
+      <stop offset=".72" stop-color="#3525e5"/>
+      <stop offset=".91" stop-color="#926aff"/>
+      <stop offset="1" stop-color="#ffddfc"/>
+    </linearGradient>
+    <linearGradient id="crown" gradientUnits="userSpaceOnUse" x1="570" y1="290" x2="505" y2="399">
+      <stop stop-color="#efffff"/>
+      <stop offset=".11" stop-color="#ffffff" stop-opacity=".2"/>
+      <stop offset=".42" stop-color="#183bcb" stop-opacity=".06"/>
+      <stop offset=".94" stop-color="#051577" stop-opacity=".82"/>
+      <stop offset="1" stop-color="#c2faff" stop-opacity=".2"/>
+    </linearGradient>
+    <linearGradient id="fire" gradientUnits="userSpaceOnUse" x1="245" y1="858" x2="815" y2="515">
+      <stop stop-color="#3321ed"/>
+      <stop offset=".23" stop-color="#9122ff"/>
+      <stop offset=".48" stop-color="#ff1ecd"/>
+      <stop offset=".72" stop-color="#ff516f"/>
+      <stop offset=".9" stop-color="#ffbc42"/>
+      <stop offset="1" stop-color="#fff5b8"/>
+    </linearGradient>
+    <linearGradient id="keel" gradientUnits="userSpaceOnUse" x1="497" y1="613" x2="561" y2="721">
+      <stop stop-color="#ffd9fc" stop-opacity=".8"/>
+      <stop offset=".08" stop-color="#9b0c74" stop-opacity=".1"/>
+      <stop offset=".45" stop-color="#38005c" stop-opacity=".55"/>
+      <stop offset=".84" stop-color="#ff2749" stop-opacity="0"/>
+      <stop offset="1" stop-color="#ffdfae" stop-opacity=".92"/>
+    </linearGradient>
+    <linearGradient id="core" gradientUnits="userSpaceOnUse" x1="367" y1="299" x2="531" y2="602">
+      <stop stop-color="#6cffff"/>
+      <stop offset=".25" stop-color="#008fff"/>
+      <stop offset=".55" stop-color="#1518bd"/>
+      <stop offset=".82" stop-color="#160861"/>
+      <stop offset="1" stop-color="#a130ef"/>
+    </linearGradient>
+    <radialGradient id="ice" cx=".18" cy=".12" r=".55">
+      <stop stop-color="#edffff"/>
+      <stop offset=".45" stop-color="#28ffff" stop-opacity=".72"/>
+      <stop offset="1" stop-color="#00abff" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="flare" cx=".85" cy=".1" r=".67">
+      <stop stop-color="#fffde5"/>
+      <stop offset=".27" stop-color="#ff9967" stop-opacity=".89"/>
+      <stop offset=".66" stop-color="#ff38b5" stop-opacity=".56"/>
+      <stop offset="1" stop-color="#b30fff" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="reflection" cx="-.23" cy=".9" r=".96">
+      <stop stop-color="#07ecff" stop-opacity=".62"/>
+      <stop offset=".43" stop-color="#006fff" stop-opacity=".3"/>
+      <stop offset="1" stop-color="#2100c5" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="violet" cx=".06" cy=".78" r=".83">
+      <stop stop-color="#ff8bff"/>
+      <stop offset=".26" stop-color="#fc34ff" stop-opacity=".72"/>
+      <stop offset=".69" stop-color="#4211ff" stop-opacity=".3"/>
+      <stop offset="1" stop-color="#351ed6" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="sun" gradientUnits="userSpaceOnUse" cx="842" cy="527" r="128">
+      <stop stop-color="#fffdeb"/>
+      <stop offset=".29" stop-color="#ffda72" stop-opacity=".94"/>
+      <stop offset=".7" stop-color="#ff6031" stop-opacity=".48"/>
+      <stop offset="1" stop-color="#ff2e91" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="rim" gradientUnits="userSpaceOnUse" x1="240" y1="157" x2="622" y2="759">
+      <stop stop-color="#eeffff"/>
+      <stop offset=".33" stop-color="#89fdff"/>
+      <stop offset=".6" stop-color="#7877ff"/>
+      <stop offset=".8" stop-color="#ff94fd"/>
+      <stop offset="1" stop-color="#fff2b6"/>
+    </linearGradient>
+    <path id="prism" d="M211 216 C211 151 264 120 321 153 L827 450 C885 484 885 540 827 574 L321 871 C264 904 211 873 211 808Z"/>
+    <clipPath id="cut"><use xlink:href="#prism"/></clipPath>
+    <filter id="bloom" x="-50%" y="-50%" width="200%" height="200%">
+      <feGaussianBlur stdDeviation="42"/>
+    </filter>
+  </defs>
+  <rect width="1024" height="1024" fill="url(#night)"/>
+  <g transform="translate(12)">
+    <use xlink:href="#prism" fill="url(#spectrum)" filter="url(#bloom)" opacity=".24"/>
+    <g clip-path="url(#cut)">
+      <rect width="1024" height="1024" fill="url(#spectrum)"/>
+      <path d="M211 90H354V934H211Z" fill="url(#spine)"/>
+      <path d="M210 109 354 309 700 512H920V94Z" fill="url(#sky)"/>
+      <path d="M210 109 354 309 700 512H920V94Z" fill="url(#crown)"/>
+      <path d="M210 915 354 715 700 512H920V930Z" fill="url(#fire)"/>
+      <path d="M210 915 354 715 700 512H920V930Z" fill="url(#keel)"/>
+      <path d="M354 309 700 512 354 715Z" fill="url(#core)"/>
+      <!-- Reflections across the cut faces -->
+      <path d="M210 109 700 512 354 309Z" fill="url(#ice)"/>
+      <path d="M211 216 354 309V715Z" fill="url(#ice)"/>
+      <path d="M210 915 700 512 354 715Z" fill="url(#flare)"/>
+      <path d="M354 715 700 512H920Z" fill="url(#flare)"/>
+      <path d="M354 309 700 512 354 560Z" fill="url(#reflection)"/>
+      <path d="M211 808 354 715 354 309Z" fill="url(#violet)"/>
+      <path d="M210 915 354 715 211 808Z" fill="url(#violet)"/>
+      <circle cx="842" cy="527" r="130" fill="url(#sun)"/>
+      <path d="M354 715 700 512 354 309Z" fill="none" stroke="url(#rim)" stroke-width="2.5" opacity=".62"/>
+      <use xlink:href="#prism" stroke="url(#rim)" stroke-width="8" fill="none"/>
+    </g>
+  </g>
+</svg>
