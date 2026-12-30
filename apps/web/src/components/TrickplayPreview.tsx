@@ -62,71 +62,61 @@ export function trickplayPreview(cues: readonly TrickplayCue[]): ((timeMs: numbe
   };
 }
 
-/**
- * The shared scrub bar over the HTML5 `<video>` when the video has trickplay frames: hover or
- * drag to see the frame under the pointer, release or tap to seek; intro and credits are ticked.
- */
+/** The clock and thumb use the same absolute media timeline, including after HLS reopens. */
 export function TrickplayScrubBar({
-  video,
-  cues,
-  converted,
-  marks = [],
-  startPositionMs,
-  onSeekWhileLoading,
+  video, cues, marks, startPositionMs, onSeekWhileLoading,
 }: {
   video: HTMLVideoElement | null;
   cues: readonly TrickplayCue[];
-  converted: boolean;
-  marks?: readonly ScrubMark[];
+  marks: readonly ScrubMark[];
   startPositionMs: number;
   onSeekWhileLoading: (positionMs: number) => void;
 }) {
   const [durationMs, setDurationMs] = useState(0);
   const [positionMs, setPositionMs] = useState<number | null>(null);
+  const [dragMs, setDragMs] = useState<number | null>(null);
   const preview = useMemo(() => trickplayPreview(cues), [cues]);
 
   useEffect(() => {
     if (!video) return;
     const sync = () => {
       const duration = mediaDurationMs(video);
+      // Keep the timeline usable while a seek reloads a converted stream.
       if (duration) setDurationMs(Math.round(duration));
       setPositionMs(video.readyState ? Math.round(mediaPositionMs(video)) : null);
     };
     sync();
-    video.addEventListener("loadedmetadata", sync);
-    video.addEventListener("emptied", sync);
-    video.addEventListener("durationchange", sync);
-    video.addEventListener("timeupdate", sync);
-    video.addEventListener("seeked", sync);
+    const events = ["loadedmetadata", "emptied", "durationchange", "timeupdate", "seeked"];
+    for (const event of events) video.addEventListener(event, sync);
     return () => {
-      video.removeEventListener("loadedmetadata", sync);
-      video.removeEventListener("emptied", sync);
-      video.removeEventListener("durationchange", sync);
-      video.removeEventListener("timeupdate", sync);
-      video.removeEventListener("seeked", sync);
+      for (const event of events) video.removeEventListener(event, sync);
     };
   }, [video]);
 
-  if (!video || (!converted && cues.length === 0)) return null;
-  const effectiveDurationMs = durationMs > 0 ? durationMs : (cues[cues.length - 1]?.endMs ?? 0);
-  if (effectiveDurationMs <= 0) return null;
-
+  const duration = durationMs || cues.at(-1)?.endMs || 0;
+  const position = positionMs ?? startPositionMs;
   return (
-    <div className="pointer-events-auto z-10 mx-auto w-full max-w-3xl" data-testid="trickplay-scrub-container">
+    <div className="relative flex w-full items-center gap-3 text-xs font-medium tabular-nums text-white"
+      data-testid="trickplay-scrub-container">
+      <span data-testid="video-elapsed">{clockLabel(dragMs ?? position)}</span>
       <Scrubber
         variant="overlay"
         label="Preview timeline"
-        positionMs={positionMs ?? startPositionMs}
-        durationMs={effectiveDurationMs}
+        className="prism-video-timeline h-11 min-w-0 flex-1 max-sm:h-11"
+        positionMs={position}
+        durationMs={duration}
+        disabled={!video}
         marks={marks}
         renderPreview={preview}
+        onScrub={setDragMs}
         onSeek={(ms) => {
-          if (video.readyState) seekMediaMs(video, ms);
+          if (video?.readyState) seekMediaMs(video, ms);
           else onSeekWhileLoading(ms);
           setPositionMs(ms);
         }}
         data-testid="trickplay-scrub"
       />
+      <span data-testid="video-duration">{duration ? clockLabel(duration) : "–:––"}</span>
     </div>
   );
 }

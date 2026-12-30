@@ -1,5 +1,6 @@
 import type { AudioStreamDto, MediaFileDto } from "@prism/api-client";
-import { Select } from "@prism/ui";
+import { AudioLines, Layers } from "lucide-react";
+import { VideoTrackPicker } from "./VideoTrackPicker";
 
 const languages = typeof Intl.DisplayNames === "function"
   ? new Intl.DisplayNames(undefined, { type: "language", fallback: "none" })
@@ -45,24 +46,24 @@ export function VideoTrackControls({ versions, fileId, audioIndex, native, disab
   if (versions.length < 2 && tracks.length < 2) return null;
   const labels = audioLabels(tracks);
   return (
-    <div className="flex min-w-0 max-w-full flex-1 items-center gap-2 text-foreground sm:flex-initial [&_select]:truncate">
+    <>
       {versions.length > 1 && (
-        <Select compact aria-label="Version" className="w-auto min-w-0 max-w-44 flex-1 sm:flex-initial" value={fileId ?? ""}
+        <VideoTrackPicker icon={Layers} aria-label="Version" value={fileId ?? ""}
           disabled={disabled} onChange={(event) => onSelect(event.target.value, null)} data-testid="version-select">
           {versions.map((file) => (
             <option key={file.id} value={file.id} data-testid={`version-option-${file.version_label ?? file.filename}`}>
               {file.version_label ?? file.filename}{file.height ? ` · ${file.height}p` : ""}
             </option>
           ))}
-        </Select>
+        </VideoTrackPicker>
       )}
       {fileId && tracks.length > 1 && (
-        <Select compact aria-label="Audio track" className="w-auto min-w-0 max-w-72 flex-1 sm:flex-initial" value={selected}
+        <VideoTrackPicker icon={AudioLines} aria-label="Audio track" value={selected}
           title={labels[tracks.findIndex((track) => track.index === selected)]}
           disabled={disabled} onChange={(event) => onSelect(fileId, Number(event.target.value))}>
           {tracks.map((track, index) => <option key={track.index} value={track.index}>{labels[index]}</option>)}
-        </Select>
+        </VideoTrackPicker>
       )}
-    </div>
+    </>
   );
 }

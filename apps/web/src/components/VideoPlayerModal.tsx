@@ -1,5 +1,6 @@
+import "./VideoPlayer.css";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Headphones, ShieldCheck, Users, X } from "lucide-react";
+import { Headphones, Info, Users, X } from "lucide-react";
 import type { ClientCapabilitiesDto, PlaybackSessionResponse, WatchPartyRoomDto } from "@prism/api-client";
 import {
   HTML5_CAPABILITIES,
@@ -14,7 +15,7 @@ import {
   type MissingDirectCodec,
   type PlayerEngine,
 } from "@prism/player";
-import { Badge, Button, Sheet, cn, toast, type ScrubMark } from "@prism/ui";
+import { Button, Sheet, cn, toast, type ScrubMark } from "@prism/ui";
 import { useAudioStore } from "../lib/audioStore";
 import { usePlayerEnginePref } from "../lib/playerEnginePref";
 import { useItemChildren, useItemDetail } from "../lib/queries";
@@ -25,7 +26,8 @@ import { AutoSkipToggles, SkipMarkerOverlay, usePlaybackPreferences } from "./Sk
 import { CastActiveBar, CastButtons, useAirPlay, useCasting } from "../features/cast";
 import { useVideoMediaSession } from "../features/cast/useVideoMediaSession";
 import { MpvFallbackNotice, MpvStage } from "./MpvStage";
-import { TrickplayScrubBar, useTrickplayCues } from "./TrickplayPreview";
+import { useTrickplayCues } from "./TrickplayPreview";
+import { VideoControls } from "./VideoControls";
 import { UpNextOverlay } from "./UpNextOverlay";
 import { VideoTrackControls } from "./VideoTrackControls";
 import { useServerEvent } from "../lib/serverEvents";
@@ -90,8 +92,6 @@ export function VideoPlayerModal({
   const watchParty = useWatchParty(partyRoom, videoEl);
   const workerId = useAuthStore((s) => s.workerId);
   const [session, setSession] = useState<PlaybackDetails | null>(null);
-  // The header says Paused rather than Playing while the browser's player is paused.
-  const [paused, setPaused] = useState(startPaused);
   const [statusMsg, setStatusMsg] = useState("Negotiating playback session...");
   const [error, setError] = useState<string | null>(null);
   const [workerRetry, setWorkerRetry] = useState<PlaybackSelection | null>(null);
@@ -780,201 +780,201 @@ export function VideoPlayerModal({
     onPlayNext({ id: nextEpisode.id, title: nextEpisode.title, startPositionMs: 0 });
   }, [nextEpisode, onPlayNext]);
 
+  // AirPlay can supply a playable source while the local browser is waiting for conversion.
+  const needsConversion = workerRetry && !casting.airplayActive;
+  const local = !error && !wantMpv && !needsConversion && !castingVideo && !partyRoom;
+  const autoSkip = !partyRoom && !workerRetry && <AutoSkipToggles prefs={prefs} onChange={updatePrefs} />;
+  const info = session && (
+    <div className="max-w-64 text-xs text-zinc-400">
+      <p className="font-medium text-white">Playback info</p>
+      <span data-testid="playback-delivery-badge" data-reason={session.decision_reason}
+        data-file-id={session.media_file_id} title={session.decision_reason}>
+        {session.delivery === "s3_direct" ? session.encrypted ? "Direct Encrypted S3" : "Direct S3"
+          : session.delivery === "worker_hls" ? "Worker HLS" : "Worker Direct Play"}
+      </span>
+      {!statusMsg.startsWith("Playing") && <p className="break-words">{statusMsg}</p>}
+    </div>
+  );
+  const startParty = async () => {
+    if (!session) return;
+    setPartyBusy(true);
+    try {
+      setPartyRoom(await prismClient.createWatchParty({
+        item_id: itemId,
+        media_file_id: session.media_file_id,
+        name: null,
+        control_mode: "host_only",
+        start_position_ms: currentMs(),
+      }));
+    } catch (err) {
+      toast(err instanceof Error ? err.message : "Could not start a watch party", "error");
+    } finally {
+      setPartyBusy(false);
+    }
+  };
+  const actions = !partyRoom && (
+    <>
+      {!error && !workerRetry && session && !mpvEngine && (
+        <button type="button" disabled={partyBusy} onClick={startParty}
+          data-testid="watch-party-btn" aria-label="Watch together" title="Watch together">
+          <Users />
+        </button>
+      )}
+      <button type="button" disabled={partyBusy} onClick={() => {
+        useAudioStore.getState().playFromVideoHandoff(itemId, title, currentMs());
+        onClose();
+      }} data-testid="minimize-to-audio-btn" aria-label="Audio only" title="Audio only">
+        <Headphones />
+      </button>
+    </>
+  );
+  const header = (
+    <header className={cn("prism-video-actions flex items-center text-white",
+      local ? "absolute inset-x-0 top-0 bg-linear-to-b from-black/80 to-transparent pb-10 pt-[max(0.375rem,var(--app-inset-top))]"
+        : "relative z-40 flex-wrap bg-zinc-950/90 py-1")}
+      style={{ paddingLeft: "max(1rem, env(safe-area-inset-left))", paddingRight: "max(.5rem, env(safe-area-inset-right))" }}>
+      <h2 className="min-w-0 flex-1 truncate pr-2 text-base font-semibold drop-shadow-md">{title}</h2>
+      {!local && <div className="mr-2 hidden md:block">{autoSkip}</div>}
+      {!partyRoom && !casting.castState.active && !casting.airplayActive && (
+        <VideoTrackControls versions={versions} fileId={selection.fileId ?? session?.media_file_id ?? null}
+          audioIndex={audioIndex} native={wantMpv && session?.delivery !== "worker_hls"}
+          disabled={casting.castState.busy || partyBusy}
+          onSelect={(file, index) => {
+            if (index !== null) {
+              const tracks = versions.find(version => version.id === file)?.audio_streams;
+              rememberAudio(tracks?.find(track => track.index === index)?.language);
+            }
+            selectTrack(file, index);
+          }} />
+      )}
+      {!local && actions}
+      {!error && !partyRoom && session && !mpvEngine && (
+        <div className="flex [&_button]:border-0 [&_button]:p-0 [&_button_span]:hidden">
+          <CastButtons casting={casting} />
+        </div>
+      )}
+      {!local && info && (
+        <details>
+          <summary aria-label="Playback info" className="grid size-11 cursor-pointer list-none place-items-center [&::-webkit-details-marker]:hidden">
+            <Info />
+          </summary>
+          <div className="absolute right-3 top-full rounded-xl bg-zinc-950/95 p-4 shadow-lg">{info}</div>
+        </details>
+      )}
+      <button type="button" aria-label="Close player" onClick={onClose} data-testid="close-player-btn">
+        <X />
+      </button>
+    </header>
+  );
+
   return (
     <Sheet
       tone={mpvEngine ? "clear" : "black"}
-      className={partyRoom ? "prism-watch-room" : undefined}
+      className={cn(partyRoom && "prism-watch-room", local && "py-0")}
+      aria-label={title}
       onClose={onClose}
       data-testid="video-player-modal"
       data-engine={mpvEngine ? "mpv" : "html5"}
     >
-      <div className="flex flex-wrap items-center justify-between gap-2 px-3 sm:px-5 py-3 border-b border-zinc-800 bg-zinc-950/90 text-white">
-        <div className="flex flex-1 basis-56 items-center gap-3 min-w-0">
-          <h2 className="font-semibold text-sm truncate">{title}</h2>
-          {session && (
-            <Badge
-              variant={!error && !workerRetry && session.delivery === "s3_direct" ? "success" : "secondary"}
-              data-testid="playback-delivery-badge"
-              data-reason={session.decision_reason}
-              data-file-id={session.media_file_id}
-              title={session.decision_reason}
-            >
-              {session.delivery === "s3_direct" ? (
-                <span className="inline-flex items-center gap-1">
-                  <ShieldCheck className="h-3 w-3" />
-                  {session.encrypted ? "Direct Encrypted S3" : "Direct S3"}
-                </span>
-              ) : session.delivery === "worker_hls" ? (
-                "Worker HLS"
-              ) : (
-                "Worker Direct Play"
+      {!local && header}
+      <div className="flex min-h-0 flex-1 flex-col md:flex-row">
+        <div className="prism-video-stage relative flex min-h-0 min-w-0 flex-1 items-center justify-center overflow-hidden">
+          {error ? (
+            <div className="rounded-lg border border-red-900 bg-red-950/60 p-4 text-sm text-red-200 max-w-lg">
+              <p role="alert">{error}</p>
+              <Button className="mt-3" variant="outline" size="sm"
+                onClick={() => selectTrack(selection.fileId, selection.audioIndex)}>
+                Retry playback
+              </Button>
+            </div>
+          ) : !mpvEngine && (
+            <video
+              ref={setVideoNode}
+              autoPlay={!partyRoom && !selection.paused && !castingVideo}
+              playsInline
+              className={cn(
+                // WebKit chooses its HLS rendition from the element box, even before the first frame.
+                "absolute inset-0 size-full bg-black object-contain",
+                (casting.castState.active || needsConversion) && "hidden",
               )}
-            </Badge>
+              data-testid="prism-video-element"
+            />
           )}
-          <span className="text-xs text-zinc-400 hidden sm:inline">
-            {paused && !mpvEngine && statusMsg.startsWith("Playing") ? "Paused" : statusMsg}
-          </span>
-        </div>
-        <div className={`flex min-w-0 items-center justify-end gap-1.5 ml-auto sm:w-auto sm:max-w-full lg:flex-wrap ${partyRoom ? "" : "w-full"}`}>
-          {!partyRoom && !workerRetry && (
-            <div className="hidden md:flex mr-2">
-              <AutoSkipToggles prefs={prefs} onChange={updatePrefs} />
+          {local && (
+            <VideoControls
+              video={videoEl}
+              header={header}
+              actions={actions}
+              preferences={<>{autoSkip}{info}</>}
+              cues={trickplayCues}
+              marks={scrubMarks}
+              startPositionMs={selection.positionMs}
+              onSeekWhileLoading={(positionMs) => setSelection((current) => ({ ...current, positionMs }))}
+            />
+          )}
+          {local && !workerRetry && !statusMsg.startsWith("Playing") && (
+            <p role="status" className="pointer-events-none absolute top-[61%] rounded-full bg-black/60 px-3 py-1 text-sm">
+              {statusMsg === "Reconnecting…" || statusMsg === "Resuming…" ? statusMsg : "Loading…"}
+            </p>
+          )}
+          {workerRetry && !casting.castState.active && !casting.airplayActive && (
+            <div className="max-w-sm text-center text-sm text-zinc-200">
+              <p role="status">This browser can't play the original file. Your worker can convert it while you watch.</p>
+              <Button className="mt-3" disabled={casting.castState.busy} autoFocus
+                onClick={() => {
+                  setSession(null);
+                  setSelection(workerRetry);
+                  setWorkerRetry(null);
+                  setStatusMsg("Converting for this browser…");
+                }}>
+                Play through worker
+              </Button>
             </div>
           )}
-          {!partyRoom && !casting.castState.active && !casting.airplayActive && (
-            <VideoTrackControls versions={versions} fileId={selection.fileId ?? session?.media_file_id ?? null}
-              audioIndex={audioIndex} native={wantMpv && session?.delivery !== "worker_hls"}
-              disabled={casting.castState.busy || partyBusy}
-              onSelect={(file, index) => {
-                if (index !== null) {
-                  const tracks = versions.find(version => version.id === file)?.audio_streams;
-                  rememberAudio(tracks?.find(track => track.index === index)?.language);
-                }
-                selectTrack(file, index);
-              }} />
+          {!error && mpvError && mpvNoticeOpen && (
+            <div className="pointer-events-none absolute inset-x-0 top-[calc(3rem+var(--app-inset-top))] z-10 [&>*]:pointer-events-auto">
+              <MpvFallbackNotice error={mpvError} onDismiss={() => setMpvNoticeOpen(false)} />
+            </div>
           )}
-          {!error && !workerRetry && !partyRoom && session && !mpvEngine && (
-            <Button
-              variant="outline"
-              size="sm"
-              disabled={partyBusy}
-              onClick={async () => {
-                setPartyBusy(true);
-                try {
-                  const room = await prismClient.createWatchParty({
-                    item_id: itemId,
-                    media_file_id: session.media_file_id,
-                    name: null,
-                    control_mode: "host_only",
-                    start_position_ms: currentMs(),
-                  });
-                  setPartyRoom(room);
-                } catch (err) {
-                  toast(err instanceof Error ? err.message : "Could not start a watch party", "error");
-                } finally {
-                  setPartyBusy(false);
-                }
-              }}
-              data-testid="watch-party-btn"
-              aria-label="Watch together"
-            >
-              <Users className="h-4 w-4" />
-              <span className="hidden lg:inline">Watch together</span>
-            </Button>
+          {!error && casting.castState.active && <CastActiveBar casting={casting} title={title} />}
+          {!error && (
+            <div className="pointer-events-none absolute inset-0 flex flex-col justify-end">
+              <div className={cn("flex flex-col items-end gap-3 px-6",
+                local && "pb-[calc(6rem+env(safe-area-inset-bottom))] max-sm:portrait:pb-[calc(9rem+env(safe-area-inset-bottom))]")}>
+                {showUpNext && nextEpisode && (
+                  <UpNextOverlay
+                    nextEpisode={nextEpisode}
+                    onPlayNow={handlePlayNext}
+                    onCancel={() => setUpNextDismissed(true)}
+                  />
+                )}
+                <SkipMarkerOverlay
+                  player={partyRoom || castingVideo || workerRetry ? null : wantMpv ? mpvEngine : videoEl}
+                  markers={session?.markers ?? []}
+                  autoSkipIntro={prefs?.auto_skip_intro ?? false}
+                  autoSkipCredits={prefs?.auto_skip_credits ?? false}
+                />
+              </div>
+              {mpvEngine && (
+                <MpvStage engine={mpvEngine} converted={session?.delivery === "worker_hls"} onAudioSelected={rememberAudio}
+                  onSubtitleSelected={language => rememberLanguage(session?.series_tracks, "subtitle_language", language)}
+                  trickplayCues={trickplayCues} marks={scrubMarks} />
+              )}
+            </div>
           )}
-          {!error && !partyRoom && session && !mpvEngine && <CastButtons casting={casting} />}
-          {!partyRoom && (
-            <Button
-              variant="outline"
-              size="sm"
-              disabled={partyBusy}
-              onClick={() => {
-                const posMs = currentMs();
-                useAudioStore.getState().playFromVideoHandoff(itemId, title, posMs);
-                onClose();
-              }}
-              data-testid="minimize-to-audio-btn"
-              aria-label="Audio only"
-            >
-              <Headphones className="h-4 w-4" />
-              <span className="hidden lg:inline">Audio only</span>
-            </Button>
-          )}
-          <Button variant="ghost" size="icon" aria-label="Close player" onClick={onClose} data-testid="close-player-btn">
-            <X className="h-5 w-5" />
-          </Button>
         </div>
-      </div>
-
-      <div className="flex-1 min-h-0 flex flex-col md:flex-row">
-      <div className="flex-1 min-h-0 flex items-center justify-center p-4 relative">
-        {error ? (
-          <div className="rounded-lg border border-red-900 bg-red-950/60 p-4 text-sm text-red-200 max-w-lg">
-            <p role="alert">{error}</p>
-            <Button className="mt-3" variant="outline" size="sm"
-              onClick={() => selectTrack(selection.fileId, selection.audioIndex)}>
-              Retry playback
-            </Button>
-          </div>
-        ) : !mpvEngine && (
-          <video
-            ref={setVideoNode}
-            controls={!partyRoom && !castingVideo}
-            autoPlay={!partyRoom && !selection.paused && !castingVideo}
-            onPlay={() => setPaused(false)}
-            onPause={() => setPaused(true)}
-            playsInline
-            className={cn(
-              "max-h-full max-w-full rounded-lg bg-black shadow-2xl",
-              // WebKit chooses HLS quality from the video box. Sizing it to the
-              // first decoded frame can keep the player on the low rendition.
-              "data-[native-hls]:size-full data-[native-hls]:object-contain",
-              (casting.castState.active || (workerRetry && !casting.airplayActive)) && "hidden",
-            )}
-            data-testid="prism-video-element"
+        {partyRoom && (
+          <WatchPartyPanel
+            key={partyRoom.id}
+            connection={watchParty}
+            onClose={onClose}
+            video={videoEl}
+            onExited={() => {
+              videoRef.current?.pause();
+              setPartyRoom(null);
+            }}
           />
         )}
-        {workerRetry && !casting.castState.active && !casting.airplayActive && (
-          <div className="max-w-sm text-center text-sm text-zinc-200">
-            <p role="status">This browser can't play the original file. Your worker can convert it while you watch.</p>
-            <Button className="mt-3" disabled={casting.castState.busy} autoFocus
-              onClick={() => {
-                setSession(null);
-                setSelection(workerRetry);
-                setWorkerRetry(null);
-                setStatusMsg("Converting for this browser…");
-              }}>
-              Play through worker
-            </Button>
-          </div>
-        )}
-        {!error && mpvError && mpvNoticeOpen && (
-          <MpvFallbackNotice error={mpvError} onDismiss={() => setMpvNoticeOpen(false)} />
-        )}
-        {!error && casting.castState.active && <CastActiveBar casting={casting} title={title} />}
-        {!error && (
-          <div className="pointer-events-none absolute inset-0 flex flex-col justify-end">
-            <div className={`flex flex-col items-end gap-3 px-6 ${mpvEngine ? "" : "pb-14"}`}>
-              {showUpNext && nextEpisode && (
-                <UpNextOverlay
-                  nextEpisode={nextEpisode}
-                  onPlayNow={handlePlayNext}
-                  onCancel={() => setUpNextDismissed(true)}
-                />
-              )}
-              <SkipMarkerOverlay
-                player={partyRoom || castingVideo || workerRetry ? null : wantMpv ? mpvEngine : videoEl}
-                markers={session?.markers ?? []}
-                autoSkipIntro={prefs?.auto_skip_intro ?? false}
-                autoSkipCredits={prefs?.auto_skip_credits ?? false}
-              />
-              {!workerRetry && !castingVideo && !mpvEngine && !partyRoom && (
-                <TrickplayScrubBar video={videoEl} cues={trickplayCues} marks={scrubMarks}
-                  converted={session?.delivery === "worker_hls"}
-                  startPositionMs={selection.positionMs}
-                  onSeekWhileLoading={(positionMs) => setSelection((current) => ({ ...current, positionMs }))} />
-              )}
-            </div>
-            {mpvEngine && (
-              <MpvStage engine={mpvEngine} converted={session?.delivery === "worker_hls"} onAudioSelected={rememberAudio}
-                onSubtitleSelected={language => rememberLanguage(session?.series_tracks, "subtitle_language", language)}
-                trickplayCues={trickplayCues} marks={scrubMarks} />
-            )}
-          </div>
-        )}
-      </div>
-      {partyRoom && (
-        <WatchPartyPanel
-          key={partyRoom.id}
-          connection={watchParty}
-          onClose={onClose}
-          video={videoEl}
-          onExited={() => {
-            videoRef.current?.pause();
-            setPartyRoom(null);
-          }}
-        />
-      )}
       </div>
     </Sheet>
   );
