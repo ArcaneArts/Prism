@@ -79,3 +79,17 @@ def check_contrast(page, controls):
             contrast = measure(field)
             assert contrast >= 4.5, (theme, label, contrast)
             print(f"[ok] {theme} {label} contrast {contrast:.1f}:1")
+
+
+def reveal_video_controls(page):
+    """Move over the picture to wake idle controls. Other transports have a fixed header."""
+    hidden = page.locator('[data-testid="video-controls"][data-visible="false"]')
+    if hidden.count():
+        page.get_by_test_id("video-controls").hover(position={"x": 12, "y": 12})
+        page.locator('[data-testid="video-controls"][data-visible="true"]').wait_for()
+
+
+def open_video_settings(page):
+    reveal_video_controls(page)
+    page.get_by_test_id("video-settings-btn").click()
+    page.get_by_role("group", name="Playback settings").wait_for()

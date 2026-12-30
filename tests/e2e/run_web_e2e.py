@@ -17,6 +17,8 @@ import urllib.request
 from pathlib import Path
 from playwright.sync_api import sync_playwright
 
+from player_ui import open_video_settings
+
 TINY_PNG = bytes([
     0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44,
     0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00, 0x00, 0x90,
@@ -328,6 +330,7 @@ def main():
             page.get_by_test_id("detail-title").filter(has_text="Big Buck Bunny").wait_for(timeout=10000)
             page.get_by_test_id("detail-play-btn").click()
             page.get_by_test_id("video-player-modal").wait_for(timeout=10000)
+            open_video_settings(page)
             page.get_by_test_id("playback-delivery-badge").wait_for(timeout=10000)
             page.get_by_test_id("close-player-btn").click()
 

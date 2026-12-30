@@ -12,6 +12,7 @@ from urllib.parse import urljoin
 
 sys.dont_write_bytecode = True
 
+from player_ui import reveal_video_controls
 from run_phase6_web_e2e import go, wait_until
 from run_phase7_adaptive_e2e import movie
 from run_phase7_audio_e2e import (
@@ -346,6 +347,7 @@ def native(ctx, prepared):
         print(f"[ok] native WebKit {test_id}: {state}")
         with page.expect_response(f"**/transcode/{session['session_id']}") as stopped:
             if item == film:
+                reveal_video_controls(page)
                 page.get_by_test_id("close-player-btn").click()
             else:
                 page.get_by_test_id("mini-player").get_by_role("button", name="Stop", exact=True).click()

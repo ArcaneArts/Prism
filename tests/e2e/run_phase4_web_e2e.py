@@ -41,6 +41,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from playwright.sync_api import sync_playwright  # noqa: E402
 
+from player_ui import reveal_video_controls  # noqa: E402
 from run_phase2_web_e2e import pick_free_port, plain_start, sigv4_put_bucket_and_cors, start_minio, stop_minio, stored_file_keys  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -884,7 +885,7 @@ def check_codec_retry(page, requests, file_id):
     assert caps["supports_s3_direct_decrypt"] is False
     assert "h264" not in caps["video_codecs"] and "vp9" in caps["video_codecs"]
     badge = page.get_by_test_id("playback-delivery-badge")
-    assert "Worker HLS" in badge.inner_text() and badge.get_attribute("data-file-id") == file_id
+    assert "Worker HLS" in badge.text_content() and badge.get_attribute("data-file-id") == file_id
     reason = badge.get_attribute("data-reason")
     assert "VP9" in reason, reason
     if not page.evaluate("""MediaSource.isTypeSupported('audio/mp4; codecs="mp4a.40.2"')"""):
@@ -936,6 +937,7 @@ def section_casting(ctx):
     print("[ok] AirPlay: picker called, wireless switch swapped encrypted blob: to signed worker URL, disconnect revoked it")
 
     # 2. Chromecast: start session, verify signed worker URL, pause/seek, progress sync, and receiver disconnect.
+    reveal_video_controls(cpage)
     cpage.get_by_test_id("chromecast-btn").click()
     cpage.get_by_test_id("cast-active-bar").wait_for(timeout=10_000)
     assert "Living Room TV" in cpage.get_by_test_id("cast-receiver-name").inner_text()

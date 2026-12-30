@@ -40,7 +40,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from playwright.sync_api import sync_playwright  # noqa: E402
 
-from player_ui import MEDIA_KEYS, check_contrast
+from player_ui import MEDIA_KEYS, check_contrast, open_video_settings, reveal_video_controls
 from run_phase2_web_e2e import (  # noqa: E402
     TINY_PNG,
     pick_free_port,
@@ -786,7 +786,7 @@ def main():
 
             # ---- A. Worker-streamed movie, three members, Carol throttled ---------------------------
             open_movie(alice, "Prism Sync Test")
-            badge = alice.get_by_test_id("playback-delivery-badge").inner_text()
+            badge = alice.get_by_test_id("playback-delivery-badge").text_content()
             assert "Worker" in badge, f"expected worker-streamed local movie, got {badge}"
             alice.get_by_test_id("watch-party-btn").click()
             alice.get_by_test_id("watch-party-panel").wait_for(timeout=10_000)
@@ -1014,6 +1014,7 @@ def main():
                     page.emulate_media(color_scheme="light", reduced_motion="no-preference")
                 assert not page.get_by_test_id("minimize-to-audio-btn").count()
                 assert not page.get_by_test_id("prism-video-element").evaluate("video => video.controls")
+                assert not page.get_by_test_id("video-controls").count()
                 wait_all_playing([page, peer], 5)
                 assert chat.input_value() == message
                 page.get_by_test_id("wp-chat-send").click()
@@ -1092,10 +1093,11 @@ def main():
                     const url = new URL(video.src);
                     return url.origin === location.origin && url.pathname.startsWith('/prism-media/') && !url.search;
                 }""", timeout=20_000)
-                assert "Direct Encrypted S3" in pg.get_by_test_id("playback-delivery-badge").inner_text()
+                assert "Direct Encrypted S3" in pg.get_by_test_id("playback-delivery-badge").text_content()
 
             open_movie(alice, "Cipher Party")
             wait_direct_movie(alice)
+            reveal_video_controls(alice)
             alice.get_by_test_id("watch-party-btn").click()
             alice.get_by_test_id("watch-party-panel").wait_for(timeout=10_000)
             code2 = alice.get_by_test_id("watch-party-invite-code").inner_text().strip()
@@ -1496,11 +1498,13 @@ def main():
             print(f"[ok] Skip Credits jumped to the end ({credits_end} ms)")
 
             # Auto-skip setting: persisted server-side, then the intro is skipped without a click.
+            open_video_settings(alice)
             alice.get_by_test_id("auto-skip-intro-toggle").check()
             wait_until(lambda: api("GET", "/api/v1/me/preferences/playback")["auto_skip_intro"] is True, 10, "auto-skip preference saved")
             alice.get_by_test_id("close-player-btn").click()
             one = intro_truth["season1"][0]
             open_episode("S01E01")
+            open_video_settings(alice)
             assert alice.get_by_test_id("auto-skip-intro-toggle").is_checked()
             seek(round(one["intro"][0] * 1000) + 500)
             wait_until(lambda: "intro" in alice.evaluate(VIDEO_JS)["auto"], 15, "intro auto-skipped")
@@ -1622,8 +1626,10 @@ def main():
             wait_until(lambda: alice.evaluate(WIDTH_JS) > 0, 20, "first version decoded")
             first_w = alice.evaluate(WIDTH_JS)
             other = next(f for f in sunny_files if f["id"] != alice.get_by_test_id("playback-delivery-badge").get_attribute("data-file-id"))
+            reveal_video_controls(alice)
             versions.select_option(other["id"])
-            alice.locator(f'[data-testid="playback-delivery-badge"][data-file-id="{other["id"]}"]').wait_for(timeout=10_000)
+            switched = alice.locator(f'[data-testid="playback-delivery-badge"][data-file-id="{other["id"]}"]')
+            switched.wait_for(state="attached", timeout=10_000)
             wait_until(lambda: alice.evaluate(WIDTH_JS) not in (0, first_w), 20, "switched version decoded")
             print(f"[ok] Version switcher: {first_w}px -> {alice.evaluate(WIDTH_JS)}px ({other['version_label']})")
             alice.get_by_test_id("close-player-btn").click()
@@ -1671,15 +1677,16 @@ def main():
             if badge.get_attribute("data-file-id") != hi["id"]:
                 alice.get_by_test_id("version-select").select_option(hi["id"])
             capped = alice.locator(f'[data-testid="playback-delivery-badge"][data-file-id="{hi["id"]}"]')
-            capped.wait_for(timeout=10_000)
+            capped.wait_for(state="attached", timeout=10_000)
             alice.wait_for_function("""() => {
                 const video = document.querySelector('[data-testid="prism-video-element"]');
                 return video?.readyState >= 2 && video.videoWidth > 0 && video.currentTime > 0.15 &&
                     !video.seeking && !video.paused;
             }""", timeout=15_000)
             reason = capped.get_attribute("data-reason")
-            assert "500 kbps bitrate cap" in reason and "Worker HLS" in capped.inner_text(), (reason, capped.inner_text())
+            assert "500 kbps bitrate cap" in reason and "Worker HLS" in capped.text_content(), (reason, capped.text_content())
             print(f"[ok] Kids profile bitrate cap: 2 Mbps version decoded and playing ({reason})")
+            reveal_video_controls(alice)
             alice.get_by_test_id("close-player-btn").click()
 
             # Leaving the kids profile needs the account password.
@@ -1770,6 +1777,7 @@ def main():
             live = alice.get_by_test_id("now-playing-Prism Sync Test").filter(has_text="Carol")
             live.wait_for(timeout=30_000)
             assert live.get_attribute("data-delivery") == "direct", live.get_attribute("data-delivery")
+            reveal_video_controls(carol)
             carol.get_by_test_id("close-player-btn").click()
             alice.get_by_test_id("dashboard-range-30d").click()
             alice.locator('[data-testid="dashboard-usage"][data-range="30d"]').wait_for(timeout=10_000)

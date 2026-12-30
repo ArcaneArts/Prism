@@ -7,6 +7,7 @@ from urllib.parse import urljoin
 
 sys.dont_write_bytecode = True
 
+from player_ui import reveal_video_controls
 from run_phase6_web_e2e import go, listen_item, wait_until
 from run_phase7_adaptive_e2e import movie
 from run_phase7_audio_e2e import FILM, VIDEO, run_media_test, sign_in
@@ -96,6 +97,7 @@ def exercise(ctx, _film):
         heard = decode(urljoin(api.base, job["native_hls_url"]), tone)
         print(f"[ok] {title}: at most {measured:.0f} bps of {bps}, {heard} Hz")
         if title == FILM:
+            reveal_video_controls(page)
             page.get_by_test_id("close-player-btn").click()
         choose(page, tab, "null")
     page.reload(wait_until="networkidle")
