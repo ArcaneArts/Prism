@@ -3,7 +3,7 @@ import { Film, Info, Mic, Play, Tv, Users } from "lucide-react";
 import type { MediaItemSummaryDto, WatchPartyRoomDto } from "@prism/api-client";
 import {
   ActionButton, ArtworkImage, Button, Dialog, EmptyState, Field, Input, ListAvatarButton, ListRow,
-  PageActions, PosterCard, ProgressBar, Progressive, SectionHeader, cn,
+  PageActions, PosterCard, type PosterCardProps, ProgressBar, Progressive, SectionHeader, cn,
 } from "@prism/ui";
 import { CatalogError } from "../features/watch/CatalogError";
 import { AllTitles } from "../features/watch/AllTitles";
@@ -55,12 +55,13 @@ export function WatchTab({ section, onPlayItem }: WatchTabProps) {
   const play = (item: MediaItemSummaryDto) =>
     onPlayItem({ id: item.id, title: item.title, startPositionMs: resumeAtMs(item) });
   /** A tap opens the title's page; the play bubble plays (resumes) it. Shows only open. */
-  const card = (item: MediaItemSummaryDto) => (
+  const card = (item: MediaItemSummaryDto, gridArt?: PosterCardProps["gridArt"]) => (
     <PosterCard
       key={item.id}
       {...cardText(item)}
       meta={item.rating_community ? `★ ${item.rating_community.toFixed(1)}` : undefined}
       art={artUrl(item.poster_artifact_id)}
+      gridArt={gridArt}
       placeholderIcon={item.item_kind === "series" ? Tv : item.item_kind === "podcast_episode" ? Mic : Film}
       progress={resumeShare(item)}
       onClick={() => openTitle(item)}
@@ -111,7 +112,7 @@ export function WatchTab({ section, onPlayItem }: WatchTabProps) {
       {section === "movies" ? (
         <MoviesView libraryId={library.value} card={card} />
       ) : (
-        <WatchShelves section={section} libraryId={library.value} card={card} play={play} />
+        <WatchShelves section={section} libraryId={library.value} card={(item) => card(item)} play={play} />
       )}
     </div>
   );

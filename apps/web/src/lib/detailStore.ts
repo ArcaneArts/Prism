@@ -41,7 +41,19 @@ interface DetailState {
  * page transition animates from), and again a frame later in case layout was still settling.
  */
 const restoreScroll = (y: number) => {
-  queueMicrotask(() => window.scrollTo({ top: y }));
+  queueMicrotask(() => {
+    window.scrollTo({ top: y });
+    // Revealing the retained Watch grid restarts its stagger. A scrolled return can land
+    // halfway through that first batch while its cards are still transparent.
+    if (y <= 0 || useDetailStore.getState().stack.length) return;
+    const grid = document.querySelector("[data-watch-grid]");
+    if (!grid) return;
+    for (let i = 0; i < Math.min(18, grid.children.length); i++) {
+      for (const animation of grid.children[i]!.getAnimations()) {
+        if (animation instanceof CSSAnimation && animation.animationName === "prism-item-in") animation.finish();
+      }
+    }
+  });
   requestAnimationFrame(() => requestAnimationFrame(() => window.scrollTo({ top: y })));
 };
 

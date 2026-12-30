@@ -1,10 +1,11 @@
 import { useState, type ReactNode } from "react";
 import { ArrowDownWideNarrow, ArrowUpNarrowWide, Clapperboard, SearchX, SlidersHorizontal } from "lucide-react";
 import type { MediaItemSummaryDto, MovieBrowseParams } from "@prism/api-client";
-import { Button, Dialog, EmptyState, IconButton, Select, Skeleton, cn } from "@prism/ui";
+import { Button, Dialog, EmptyState, IconButton, type PosterCardProps, Select, Skeleton, cn } from "@prism/ui";
 import { MorePages } from "../../../components/MorePages";
 import { useMovies } from "../../../lib/queries";
 import { useViewerPref } from "../../../lib/viewerPrefs";
+import { artUrl } from "../../detail/parts";
 import { CatalogError } from "../CatalogError";
 import { Grid } from "../shelves";
 
@@ -35,7 +36,7 @@ const DEFAULTS: MoviePrefs = { sort: "title", order: "asc", unwatched: false, ge
  */
 export function MoviesView({ libraryId, card }: {
   libraryId?: string;
-  card: (item: MediaItemSummaryDto) => ReactNode;
+  card: (item: MediaItemSummaryDto, gridArt: PosterCardProps["gridArt"]) => ReactNode;
 }) {
   const [prefs, setPrefs] = useViewerPref<MoviePrefs>("movies", DEFAULTS);
   const [filterOpen, setFilterOpen] = useState(false);
@@ -43,7 +44,17 @@ export function MoviesView({ libraryId, card }: {
   const filtered = prefs.unwatched || prefs.genre !== null || prefs.decade !== null;
   const q = useMovies({ sort: prefs.sort, order: prefs.order, unwatched: prefs.unwatched, genre: prefs.genre, decade: prefs.decade, libraryId });
   const pages = q.data?.pages ?? [];
-  const items = pages.flatMap((p) => p.items);
+  const cards: ReactNode[] = [];
+  for (const page of pages) {
+    for (const item of page.items) {
+      const preview = item.poster_artifact_id ? page.poster_previews?.[item.poster_artifact_id] : undefined;
+      cards.push(card(item, {
+        thumbnail: artUrl(preview?.thumbnail_artifact_id) ?? undefined,
+        previewJpeg: preview?.preview_jpeg,
+        eager: cards.length < 12,
+      }));
+    }
+  }
   const first = pages[0];
   const genres = first?.genres ?? (prefs.genre ? [prefs.genre] : []);
   const decades = first?.decades ?? (prefs.decade ? [prefs.decade] : []);
@@ -237,7 +248,7 @@ export function MoviesView({ libraryId, card }: {
               <Skeleton key={i} className="aspect-[2/3] rounded-xl" />
             ))}
           </div>
-        ) : items.length === 0 ? (
+        ) : cards.length === 0 ? (
           <EmptyState
             icon={SearchX}
             title="No movies match"
@@ -250,7 +261,7 @@ export function MoviesView({ libraryId, card }: {
         ) : (
           <div className={cn("transition-opacity", q.isPlaceholderData && "opacity-60")}>
             <Grid testid="movies-grid">
-              {items.map(card)}
+              {cards}
               <MorePages list={q} />
             </Grid>
           </div>
