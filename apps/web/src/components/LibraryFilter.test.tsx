@@ -18,7 +18,9 @@ vi.mock("../lib/store", () => ({
     getRestrictions: vi.fn(() => new Promise(() => {})),
   },
 }));
-vi.mock("../features/read/BookCard", () => ({ BookCard: () => null }));
+vi.mock("../features/read/BookCard", () => ({
+  BookCard: ({ book }: { book: { title: string } }) => <span>{book.title}</span>,
+}));
 
 describe("browse membership", () => {
   it("separates Watch and Listen podcasts and skips unfiltered sections", () => {
@@ -28,7 +30,7 @@ describe("browse membership", () => {
     expect(listenLibraryScope("music", "podcasts")).toBe("audio_podcasts");
     expect(listenLibraryScope("music", "audiobooks")).toBe("audiobooks");
     for (const category of ["albums", "artists", "genres", "songs"] as const) {
-      expect(listenLibraryScope("music", category)).toBe("music");
+      expect(listenLibraryScope("music", category)).toBe(category);
     }
     expect(listenLibraryScope("playlists", "albums")).toBeNull();
     expect(listenLibraryScope("queue", null)).toBeNull();
@@ -117,17 +119,34 @@ describe("library picker", () => {
     expect(picker()).toBeNull();
   });
 
+  it.each([
+    ["albums", "artists"],
+    ["albums", "genres"],
+    ["albums", "songs"],
+    ["songs", "albums"],
+  ] as const)("drops a library present in %s but absent from %s", (from, to) => {
+    qc.setQueryData(key(from), [mixed, other]);
+    qc.setQueryData(key(to), [other, { id: "third", name: "Studio" }]);
+    render(<Picker scope={listenLibraryScope("music", from)} />);
+    choose("mixed");
+    expect(applied()).toBe("mixed");
+    render(<Picker scope={listenLibraryScope("music", to)} />);
+    expect(applied()).toBeUndefined();
+    expect(picker()?.value).toBe("");
+    expect(Array.from(picker()!.options, (option) => option.value)).toEqual(["", "other", "third"]);
+  });
+
   it("does not fetch on unrelated sections or reuse another profile's choices", () => {
-    qc.setQueryData(key("music"), [mixed, other]);
-    render(<Picker scope="music" />);
+    qc.setQueryData(key("albums"), [mixed, other]);
+    render(<Picker scope="albums" />);
     choose("mixed");
     render(<Picker scope={null} />);
     expect(picker()).toBeNull();
     expect(applied()).toBeUndefined();
     expect(prismClient.getLibraries).not.toHaveBeenCalled();
     qc.setQueryData(queryKeys.restrictions(), { profile_id: "kids" });
-    qc.setQueryData(key("music", "kids"), [other]);
-    render(<Picker scope="music" />);
+    qc.setQueryData(key("albums", "kids"), [other]);
+    render(<Picker scope="albums" />);
     expect(picker()).toBeNull();
     expect(applied()).toBeUndefined();
   });
@@ -149,7 +168,7 @@ describe("library picker", () => {
     expect(container.querySelector('[data-testid="read-filter-all"]')?.getAttribute("aria-checked")).toBe("true");
   });
 
-  it("keeps New shelf available, skips empty shelf navigation and unfilters shelf views", () => {
+  it("keeps New shelf available and restores library and format only on return from a personal shelf", () => {
     const actions = document.createElement("div");
     const read = () => render(
       <PageActionsSlot.Provider value={actions}><LibrarySection onOpenBook={vi.fn()} /></PageActionsSlot.Provider>,
@@ -157,22 +176,38 @@ describe("library picker", () => {
     qc.setQueryData(key("read"), [mixed, other]);
     qc.setQueryData(queryKeys.bookshelves(), []);
     for (const id of [null, "mixed"]) {
-      qc.setQueryData(queryKeys.readHome(id), { all_books: [], pending_count: 42, book_counts: { all: id ? 3 : 10 } });
+      qc.setQueryData(queryKeys.readHome(id), {
+        all_books: [], recent_epubs: [], pending_count: 42,
+        book_counts: id ? { all: 3, epub: 3, pdf: 0, comic: 0 } : { all: 10, epub: 3, pdf: 6, comic: 1 },
+      });
       qc.setQueryData(queryKeys.books(null, id), { pages: [[]], pageParams: [0] });
     }
+    qc.setQueryData(queryKeys.books("epub", "mixed"), { pages: [[{ id: "e", title: "My EPUB" }]], pageParams: [0] });
     read();
     expect(actions.querySelector('[data-testid="new-shelf-open"]')).toBeTruthy();
     expect(container.querySelector('[data-testid="bookshelves"]')).toBeNull();
     expect(container.textContent).not.toContain("pending");
     choose("mixed");
     expect(container.textContent).toContain("All 3");
-    qc.setQueryData(queryKeys.bookshelves(), [{ id: "s", name: "Favorites", item_count: 0 }]);
-    qc.setQueryData(queryKeys.bookshelf("s"), { items: [] });
+    flushSync(() => container.querySelector<HTMLButtonElement>('[data-testid="read-filter-epub"]')!.click());
+    expect(container.textContent).toContain("My EPUB");
+    qc.setQueryData(queryKeys.bookshelves(), [{ id: "s", name: "Favorites", item_count: 2 }]);
+    qc.setQueryData(queryKeys.bookshelf("s"), { items: [
+      { id: "p", title: "Shelf PDF", ebook_format: "pdf", library_id: "other" },
+      { id: "c", title: "Shelf comic", ebook_format: "cbz", library_id: "other" },
+    ] });
     read();
     flushSync(() => container.querySelector<HTMLButtonElement>('[data-testid="shelf-chip-Favorites"]')!.click());
     expect(picker()).toBeNull();
-    expect(container.textContent).toContain("All 10");
+    expect(container.querySelector('[data-testid^="read-filter-"]')).toBeNull();
+    expect(container.textContent).toContain("Shelf PDF");
+    expect(container.textContent).toContain("Shelf comic");
+    expect(container.textContent).not.toContain("My EPUB");
     flushSync(() => container.querySelector<HTMLButtonElement>('[data-testid="shelf-chip-all"]')!.click());
     expect(picker()?.value).toBe("mixed");
+    expect(container.querySelector('[data-testid="read-filter-epub"]')?.getAttribute("aria-checked")).toBe("true");
+    expect(container.textContent).toContain("All 3");
+    expect(container.textContent).toContain("My EPUB");
+    expect(container.textContent).not.toContain("Shelf PDF");
   });
 });

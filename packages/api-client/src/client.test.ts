@@ -9,12 +9,11 @@ describe("library membership", () => {
     vi.stubGlobal("fetch", request);
     const client = new PrismClient({ baseUrl: "http://worker" });
     await client.getLibraries();
-    await client.getLibraries("video_podcasts");
-    await client.getLibraries("audio_podcasts");
+    const scopes = ["video_podcasts", "audio_podcasts", "listen", "albums", "songs", "artists", "genres"] as const;
+    for (const scope of scopes) await client.getLibraries(scope);
     expect(request.mock.calls.map(([url, init]) => [init?.method, url])).toEqual([
       ["GET", "http://worker/api/v1/libraries"],
-      ["GET", "http://worker/api/v1/libraries?browse=video_podcasts"],
-      ["GET", "http://worker/api/v1/libraries?browse=audio_podcasts"],
+      ...scopes.map((scope) => ["GET", `http://worker/api/v1/libraries?browse=${scope}`]),
     ]);
   });
 });

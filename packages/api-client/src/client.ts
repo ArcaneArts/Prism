@@ -30,7 +30,7 @@ export type LibraryDto = Schemas["LibraryDto"];
 /** Catalog membership for the viewer's library picker, independent of configured content type. */
 export type LibraryBrowseScope =
   | "watch" | "movies" | "shows" | "video_podcasts"
-  | "listen" | "music" | "audiobooks" | "audio_podcasts"
+  | "listen" | "albums" | "songs" | "artists" | "genres" | "audiobooks" | "audio_podcasts"
   | "read";
 export type CreateLibraryRequest = Schemas["CreateLibraryRequest"];
 export type UpdateLibraryRequest = Schemas["UpdateLibraryRequest"];

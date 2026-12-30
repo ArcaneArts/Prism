@@ -29,7 +29,8 @@ export function LibrarySection({ onOpenBook }: { onOpenBook: (book: MediaItemSum
   const libraryId = library.value ?? null;
   const home = useReadHome(libraryId).data;
 
-  const counts = home?.book_counts;
+  // Personal shelves span libraries. Their contents don't change the saved format.
+  const counts = shelfId ? undefined : home?.book_counts;
   // A different library may no longer offer the Comics filter.
   const format = selectedFormat === "comic" && counts?.comic === 0 ? "all" : selectedFormat;
   if (format !== selectedFormat) setFormat(format);
@@ -56,22 +57,21 @@ export function LibrarySection({ onOpenBook }: { onOpenBook: (book: MediaItemSum
         <ActionButton icon={Plus} label="New shelf" variant="outline" onClick={() => setDialog("new")} data-testid="new-shelf-open" />
       </PageActions>
 
-      <div className="flex flex-wrap items-center gap-2">
-        <Segmented
-          value={format}
-          onChange={(f) => {
-            setFormat(f);
-            setSelectedShelf(null);
-          }}
-          options={[
-            { value: "all", label: `All ${counts?.all ?? 0}`, testid: "read-filter-all" },
-            { value: "epub", label: `EPUB ${counts?.epub ?? 0}`, testid: "read-filter-epub" },
-            { value: "pdf", label: `PDF ${counts?.pdf ?? 0}`, testid: "read-filter-pdf" },
-            ...(counts?.comic || format === "comic" ? [{ value: "comic" as const, label: `Comics ${counts?.comic ?? 0}`, testid: "read-filter-comic" }] : []),
-          ]}
-        />
-        <LibraryFilter {...library} />
-      </div>
+      {!shelfId && (
+        <div className="flex flex-wrap items-center gap-2">
+          <Segmented<Format>
+            value={format}
+            onChange={setFormat}
+            options={[
+              { value: "all", label: `All ${counts?.all ?? 0}`, testid: "read-filter-all" },
+              { value: "epub", label: `EPUB ${counts?.epub ?? 0}`, testid: "read-filter-epub" },
+              { value: "pdf", label: `PDF ${counts?.pdf ?? 0}`, testid: "read-filter-pdf" },
+              ...(counts?.comic || format === "comic" ? [{ value: "comic" as const, label: `Comics ${counts?.comic ?? 0}`, testid: "read-filter-comic" }] : []),
+            ]}
+          />
+          <LibraryFilter {...library} />
+        </div>
+      )}
 
       {shelves.length > 0 && <ShelfBar shelves={shelves} active={shelfId} onSelect={setSelectedShelf} />}
 

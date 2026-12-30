@@ -16,15 +16,8 @@ export function watchLibraryScope(section: string): LibraryBrowseScope | null {
 
 export function listenLibraryScope(section: string, category: BrowseCategory | null): LibraryBrowseScope | null {
   if (section !== "music") return null;
-  switch (category) {
-    case null: return "listen";
-    case "audiobooks": return "audiobooks";
-    case "podcasts": return "audio_podcasts";
-    case "albums":
-    case "artists":
-    case "genres":
-    case "songs": return "music";
-  }
+  if (category === null) return "listen";
+  return category === "podcasts" ? "audio_podcasts" : category;
 }
 
 type LibraryChoice = Pick<LibraryDto, "id" | "name">;
