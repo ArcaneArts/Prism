@@ -46,7 +46,7 @@ const restoreScroll = (y: number) => {
     // Revealing the retained Watch grid restarts its stagger. A scrolled return can land
     // halfway through that first batch while its cards are still transparent.
     if (y <= 0 || useDetailStore.getState().stack.length) return;
-    const grid = document.querySelector("[data-watch-grid]");
+    const grid = document.querySelector("[data-watch-grid].prism-stagger");
     if (!grid) return;
     for (let i = 0; i < Math.min(18, grid.children.length); i++) {
       for (const animation of grid.children[i]!.getAnimations()) {

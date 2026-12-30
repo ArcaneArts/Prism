@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { MediaGrid, Progressive } from "@prism/ui";
+import { Progressive } from "@prism/ui";
 
 /** One horizontally scrolling shelf of posters. */
 export function Row({ title, testid, action, children }: { title: string; testid?: string; action?: ReactNode; children: ReactNode }) {
@@ -13,14 +13,5 @@ export function Row({ title, testid, action, children }: { title: string; testid
         <Progressive first={8}>{children}</Progressive>
       </div>
     </section>
-  );
-}
-
-/** Keep mounted cards paintable. WebKit can otherwise skip a whole row during a quick scroll. */
-export function Grid({ testid, children }: { testid?: string; children: ReactNode }) {
-  return (
-    <MediaGrid className="prism-stagger" data-watch-grid="" data-testid={testid}>
-      {children}
-    </MediaGrid>
   );
 }

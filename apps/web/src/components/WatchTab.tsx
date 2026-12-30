@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useCallback, useState, type ReactNode } from "react";
 import { Film, Info, Mic, Play, Tv, Users } from "lucide-react";
 import type { MediaItemSummaryDto, WatchPartyRoomDto } from "@prism/api-client";
 import {
@@ -52,10 +52,10 @@ export function WatchTab({ section, onPlayItem }: WatchTabProps) {
     }
   }
 
-  const play = (item: MediaItemSummaryDto) =>
-    onPlayItem({ id: item.id, title: item.title, startPositionMs: resumeAtMs(item) });
+  const play = useCallback((item: MediaItemSummaryDto) =>
+    onPlayItem({ id: item.id, title: item.title, startPositionMs: resumeAtMs(item) }), [onPlayItem]);
   /** A tap opens the title's page; the play bubble plays (resumes) it. Shows only open. */
-  const card = (item: MediaItemSummaryDto, gridArt?: PosterCardProps["gridArt"]) => (
+  const card = useCallback((item: MediaItemSummaryDto, gridArt?: PosterCardProps["gridArt"]) => (
     <PosterCard
       key={item.id}
       {...cardText(item)}
@@ -77,7 +77,8 @@ export function WatchTab({ section, onPlayItem }: WatchTabProps) {
         ) : undefined
       }
     />
-  );
+  ), [play]);
+  const shelfCard = useCallback((item: MediaItemSummaryDto) => card(item), [card]);
 
   return (
     <div className="space-y-8" data-testid="watch-tab">
@@ -112,7 +113,7 @@ export function WatchTab({ section, onPlayItem }: WatchTabProps) {
       {section === "movies" ? (
         <MoviesView libraryId={library.value} card={card} />
       ) : (
-        <WatchShelves section={section} libraryId={library.value} card={(item) => card(item)} play={play} />
+        <WatchShelves section={section} libraryId={library.value} card={shelfCard} play={play} />
       )}
     </div>
   );
