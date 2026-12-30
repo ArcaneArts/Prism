@@ -6,7 +6,7 @@ import { ChevronLeft, ChevronRight, Play } from "lucide-react";
 import { Progressive } from "../lib/hooks";
 import { cn } from "../lib/utils";
 import { useArtworkAccent } from "../lib/useArtworkAccent";
-import { CARD_BLUR_LAYERS, CARD_SCRIM, EDGE_BLUR, ProgressiveBlur } from "./progressive-blur";
+import { CARD_BLUR_LAYERS, CARD_SCRIM, EDGE_BLUR, ProgressiveBlur, progressiveBlurLayers } from "./progressive-blur";
 
 /** Artwork frame: `circle` is a round square, for people (artists). */
 type Shape = "poster" | "square" | "wide" | "circle";
@@ -190,6 +190,22 @@ function coverTitle(title: string, shape: Shape) {
   return cn(lines, size, "text-balance font-bold leading-[1.12] tracking-tight [overflow-wrap:anywhere]", longWord && "hyphens-auto");
 }
 
+// Reuse the two outer passes in dense Watch grids. Both tapers share the same maximum radius.
+const [weak, strong] = progressiveBlurLayers({ direction: "up", layers: 2 });
+const POSTER_BLUR = (
+  <ProgressiveBlur
+    direction="up"
+    layers={CARD_BLUR_LAYERS}
+    tint={CARD_SCRIM}
+    className="prism-poster-blur absolute inset-0"
+    style={{
+      "--poster-weak-filter": `blur(${weak!.radius}px)`,
+      "--poster-weak-mask": weak!.mask,
+      "--poster-strong-mask": strong!.mask,
+    } as React.CSSProperties}
+  />
+);
+
 export function PosterCard({
   title,
   subtitle,
@@ -275,7 +291,7 @@ export function PosterCard({
             </div>
           )}
           <div className="absolute inset-x-0 bottom-0">
-            {!coverless && <ProgressiveBlur direction="up" layers={CARD_BLUR_LAYERS} tint={CARD_SCRIM} className="absolute inset-0" />}
+            {!coverless && POSTER_BLUR}
             <div
               className={cn(
                 "relative",

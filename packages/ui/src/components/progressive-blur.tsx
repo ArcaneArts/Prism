@@ -160,6 +160,7 @@ export function ProgressiveBlur({
       {stack.map((l, i) => (
         <div
           key={i}
+          data-blur-layer={i === 0 ? "weak" : i === stack.length - 1 ? "strong" : "middle"}
           className="absolute inset-0"
           style={{
             backdropFilter: `blur(${l.radius}px)`,

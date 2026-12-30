@@ -77,6 +77,23 @@
   }
 }
 
+/* Dense Watch grids use two passes. Override the inline five-step masks, leaving the tint alone. */
+@media (max-width: 767px), (pointer: coarse) {
+  [data-watch-grid] .prism-poster-blur > [data-blur-layer="middle"] {
+    display: none;
+  }
+  [data-watch-grid] .prism-poster-blur > [data-blur-layer="weak"] {
+    -webkit-backdrop-filter: var(--poster-weak-filter) !important;
+    backdrop-filter: var(--poster-weak-filter) !important;
+    -webkit-mask-image: var(--poster-weak-mask) !important;
+    mask-image: var(--poster-weak-mask) !important;
+  }
+  [data-watch-grid] .prism-poster-blur > [data-blur-layer="strong"] {
+    -webkit-mask-image: var(--poster-strong-mask) !important;
+    mask-image: var(--poster-strong-mask) !important;
+  }
+}
+
 /* Motion */
 
 @keyframes prism-fade-in {
