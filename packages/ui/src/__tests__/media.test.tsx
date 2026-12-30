@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { PosterCard } from "../components/media";
+import { CARD_SCRIM, progressiveBlurLayers } from "../components/progressive-blur";
 
 afterEach(cleanup);
 
@@ -88,6 +89,21 @@ describe("PosterCard details overlay", () => {
     // 5 blur layers (CARD_BLUR_LAYERS) plus the tint.
     expect(art.querySelector('[aria-hidden="true"]')!.children.length).toBe(6);
     expect(container.querySelector("[data-progress]")).not.toBeNull();
+  });
+
+  it("provides the two-pass Watch taper without changing the five default passes or the artwork tint", () => {
+    const { container } = render(<div data-watch-grid=""><PosterCard title="Sunrise" art="/poster.jpg" /></div>);
+    const blur = container.querySelector<HTMLElement>(".prism-poster-blur")!;
+    const layers = [...blur.querySelectorAll<HTMLElement>("[data-blur-layer]")];
+    expect(layers.map(layer => layer.dataset.blurLayer)).toEqual(["weak", "middle", "middle", "middle", "strong"]);
+    expect(layers.map(layer => layer.style.backdropFilter)).toEqual([
+      "blur(0.64px)", "blur(2.56px)", "blur(5.76px)", "blur(10.24px)", "blur(16px)",
+    ]);
+    const [weak, strong] = progressiveBlurLayers({ direction: "up", layers: 2 });
+    expect(blur.style.getPropertyValue("--poster-weak-filter")).toBe(`blur(${weak!.radius}px)`);
+    expect(blur.style.getPropertyValue("--poster-weak-mask")).toBe(weak!.mask);
+    expect(blur.style.getPropertyValue("--poster-strong-mask")).toBe(strong!.mask);
+    expect((blur.lastElementChild as HTMLElement).style.backgroundImage).toContain(CARD_SCRIM);
   });
 
   it("folds the details row until hover with an animated grid row", () => {
