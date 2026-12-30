@@ -396,6 +396,11 @@ async fn scan_source_into(
     // After every video has its item: file `.srt` / `.vtt` / `.ass` files next to them as tracks.
     crate::sidecar_subs::attach(state, &videos, &subtitles).await?;
 
+    // Ready movies don't get another probe when only their artwork arrives.
+    if let ResolvedDriver::Local(local) = &driver {
+        crate::identifier::movie_artwork::attach(state, local, &videos, Some(&objects)).await;
+    }
+
     sqlx::query("UPDATE sources SET last_scanned_at = NOW(), status = 'online', last_error = NULL WHERE id = $1")
         .bind(source_id)
         .execute(state.db.pool())

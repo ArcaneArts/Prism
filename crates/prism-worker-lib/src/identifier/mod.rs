@@ -14,6 +14,7 @@ use prism_media::{
     TmdbClient,
 };
 use prism_protocol::ServerEvent;
+use prism_storage::LocalFsDriver;
 use tracing::{debug, warn};
 use uuid::Uuid;
 
@@ -24,6 +25,7 @@ mod apply;
 mod artifacts;
 mod episodes;
 mod extras;
+pub(crate) mod movie_artwork;
 mod refile;
 mod sources;
 mod video;
@@ -93,8 +95,8 @@ async fn run(state: &WorkerState, source_object_id: Uuid, mode: IdentifyMode) ->
 }
 
 enum ProbeInput {
-    CloudOnly(PathBuf),
-    Local(PathBuf),
+    CloudOnly(PathBuf, LocalFsDriver),
+    Local(PathBuf, LocalFsDriver),
     RemoteTags(MaterializedFile),
     RemoteVideo,
 }
@@ -143,7 +145,7 @@ async fn read_for_probe(
             let path = local.resolve_existing(&RelPath::parse(&file.storage_key)?)?;
             if crate::cloud_files::is_cloud_only(&path) && !crate::cloud_files::in_cloud_lane() {
                 return Ok(Probe {
-                    input: ProbeInput::CloudOnly(path),
+                    input: ProbeInput::CloudOnly(path, local.clone()),
                     hashes: None,
                     streams: None,
                 });
@@ -155,7 +157,7 @@ async fn read_for_probe(
             } else {
                 None
             };
-            (ProbeInput::Local(path), hashes, streams)
+            (ProbeInput::Local(path, local.clone()), hashes, streams)
         }
         ResolvedDriver::S3(_) if video => {
             let copy = stage_remote_file(state, file, &driver, AnalysisCopy::VideoProbe).await?;
@@ -231,7 +233,7 @@ async fn probe_and_identify_inner(
             return Err(PrismError::Storage(message.into()));
         }
     };
-    let cloud_only = matches!(probe.input, ProbeInput::CloudOnly(_));
+    let cloud_only = matches!(probe.input, ProbeInput::CloudOnly(..));
     if mode == IdentifyMode::Reidentify
         && cloud_only
         && obj.detected_kind != "video"
@@ -240,8 +242,8 @@ async fn probe_and_identify_inner(
         return Ok(());
     }
     let (local_full, local_path_opt) = match &probe.input {
-        ProbeInput::CloudOnly(path) => (Some(path.as_path()), None),
-        ProbeInput::Local(path) => (Some(path.as_path()), Some(path.as_path())),
+        ProbeInput::CloudOnly(path, local) => (Some((local, path.as_path())), None),
+        ProbeInput::Local(path, local) => (Some((local, path.as_path())), Some(path.as_path())),
         ProbeInput::RemoteTags(copy) => (None, Some(copy.path())),
         ProbeInput::RemoteVideo => (None, None),
     };
@@ -307,7 +309,7 @@ async fn probe_and_identify_inner(
     }
 
     let trickplay = || async {
-        if let (Some(local_path), Some(duration), Some(fingerprint)) =
+        if let (Some((_, local_path)), Some(duration), Some(fingerprint)) =
             (local_full, primary_duration, &fingerprint)
         {
             let _ =
@@ -362,14 +364,14 @@ async fn probe_and_identify_inner(
                 crate::ingest::ingest_local_audio_object(state, &obj, path, fp, &pending_items)
                     .await
             }
-            ("audio", None, ProbeInput::CloudOnly(path)) => {
+            ("audio", None, ProbeInput::CloudOnly(path, _)) => {
                 crate::ingest::ingest_named_audio_object(state, &obj, path, &pending_items).await
             }
             ("ebook", Some(path), _) => {
                 crate::ingest::ingest_local_ebook_object(state, &obj, path, fp, &pending_items)
                     .await
             }
-            ("ebook", None, ProbeInput::CloudOnly(_)) => {
+            ("ebook", None, ProbeInput::CloudOnly(..)) => {
                 crate::ingest::ingest_named_ebook_object(state, &obj, &pending_items).await
             }
             _ => Ok(false),
