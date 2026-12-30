@@ -1,5 +1,6 @@
 import Capacitor
 import Foundation
+import WebKit
 
 #if canImport(PrismNativeCore)
 import PrismNativeCore
@@ -53,6 +54,17 @@ public class PrismNativePlugin: CAPPlugin, CAPBridgedPlugin {
     private var routes: AudioRouteManager!
 
     override public func load() {
+        // Capacitor loads plugins in loadView() after disabling bounce. WebKit remembers
+        // that shared setting when it reapplies the page's overscroll behavior.
+        MainActor.assumeIsolated {
+            guard let scrollView = webView?.scrollView else { return }
+            scrollView.bounces = true
+            scrollView.alwaysBounceVertical = false
+            if #available(iOS 17.4, *) {
+                scrollView.bouncesHorizontally = false
+            }
+        }
+
         let vaultDir = (try? OfflineVault.defaultDirectory())
             ?? FileManager.default.temporaryDirectory.appendingPathComponent("PrismOfflineVault")
         let vault = OfflineVault(directory: vaultDir)
