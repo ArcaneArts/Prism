@@ -100,7 +100,6 @@ describe("PosterCard details overlay", () => {
       "blur(0.64px)", "blur(2.56px)", "blur(5.76px)", "blur(10.24px)", "blur(16px)",
     ]);
     const [weak, strong] = progressiveBlurLayers({ direction: "up", layers: 2 });
-    expect(blur.style.getPropertyValue("--poster-weak-filter")).toBe(`blur(${weak!.radius}px)`);
     expect(blur.style.getPropertyValue("--poster-weak-mask")).toBe(weak!.mask);
     expect(blur.style.getPropertyValue("--poster-strong-mask")).toBe(strong!.mask);
     expect((blur.lastElementChild as HTMLElement).style.backgroundImage).toContain(CARD_SCRIM);

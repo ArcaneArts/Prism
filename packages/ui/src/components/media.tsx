@@ -199,7 +199,6 @@ const POSTER_BLUR = (
     tint={CARD_SCRIM}
     className="prism-poster-blur absolute inset-0"
     style={{
-      "--poster-weak-filter": `blur(${weak!.radius}px)`,
       "--poster-weak-mask": weak!.mask,
       "--poster-strong-mask": strong!.mask,
     } as React.CSSProperties}
