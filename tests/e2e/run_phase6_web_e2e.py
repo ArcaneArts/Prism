@@ -468,9 +468,12 @@ def section_live_sync(ctx):
     # Progress made on the phone reaches the TV's Continue watching without a reload.
     started = time.time()
     put_progress_from(phone, pilot["id"], 1500, 0.4)
-    tv.get_by_test_id("watch-continue").get_by_test_id("media-card-Pilot").wait_for(timeout=10_000)
+    continuing = tv.get_by_test_id("watch-continue")
+    continuing.get_by_test_id("media-card-Pilot").wait_for(timeout=10_000)
+    assert continuing.get_by_test_id("media-card-Pilot-play").is_visible()
+    assert continuing.get_by_role("progressbar").get_attribute("aria-valuenow") == "40"
     print(f"  Continue watching updated on the second browser in {time.time() - started:.1f}s")
-    shot(tv, "live-continue-watching", reveal=tv.get_by_test_id("watch-continue"))
+    shot(tv, "live-continue-watching", reveal=continuing)
 
     # The kids profile's page hears nothing about the main profile's progress.
     kid.wait_for_timeout(3000)
@@ -478,8 +481,7 @@ def section_live_sync(ctx):
 
     # Finishing it on the phone takes it off the TV's shelf, again without a reload.
     put_progress_from(phone, pilot["id"], 4000, 1.0, completed=True)
-    tv.locator('[data-testid=watch-continue] [data-testid="media-card-Pilot"]').wait_for(
-        state="detached", timeout=10_000)
+    continuing.wait_for(state="detached", timeout=10_000)
     print("  finished on the phone, gone from the TV's Continue watching")
 
     for c in (phone_ctx, tv_ctx, kid_ctx):
@@ -1473,8 +1475,10 @@ def section_audit_fixes(ctx):
     # Movies at phone and tablet widths: the heading on its own row, the filters under it, and the
     # sort select with its direction button together.
     go(page, "watch", "movies")
-    page.get_by_test_id("movies-filters").wait_for(timeout=10_000)
-    for width, height in ((390, 844), (820, 1180), (1280, 900)):
+    page.get_by_test_id("movies-grid").wait_for(timeout=10_000)
+    assert not page.get_by_test_id("watch-continue").count()
+    assert not page.get_by_test_id("collections-row").count()
+    for width, height in ((320, 568), (390, 844), (820, 1180), (1280, 900)):
         page.set_viewport_size({"width": width, "height": height})
         page.wait_for_timeout(300)
         heading = page.get_by_test_id("movies-all").locator("h2").bounding_box()
