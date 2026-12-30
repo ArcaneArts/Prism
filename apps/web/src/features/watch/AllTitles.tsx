@@ -4,7 +4,7 @@ import { Skeleton } from "@prism/ui";
 import { MorePages } from "../../components/MorePages";
 import { useWatchItems } from "../../lib/queries";
 import { CatalogError } from "./CatalogError";
-import { Grid } from "./shelves";
+import { Grid } from "./Grid";
 
 /** Watch > Shows and > Podcasts: every one, newest first, loaded a page at a time as the grid scrolls. */
 export function AllTitles({ kind, libraryId, newest, card, empty, testid }: {
@@ -25,8 +25,7 @@ export function AllTitles({ kind, libraryId, newest, card, empty, testid }: {
     return <CatalogError title={title} error={list.error} retry={() => void list.refetch()} />;
   }
   return (
-    <Grid testid={testid}>
-      {items.map((item) => card(item))}
+    <Grid testid={testid} items={items} card={card}>
       <MorePages list={list} />
     </Grid>
   );
