@@ -5,17 +5,15 @@ import { ProgressSection } from "./ProgressSection";
 interface ReadTabProps {
   section: string;
   onOpenBook: (book: MediaItemSummaryDto) => void;
-  /** Absent on sub-profiles, which have no Import mode. */
-  onGoPending?: () => void;
 }
 
-export function ReadTab({ section, onOpenBook, onGoPending }: ReadTabProps) {
+export function ReadTab({ section, onOpenBook }: ReadTabProps) {
   return (
     <div className="space-y-6" data-testid="read-tab">
       {section === "progress" ? (
         <ProgressSection onOpenBook={onOpenBook} />
       ) : (
-        <LibrarySection onOpenBook={onOpenBook} onGoPending={onGoPending} />
+        <LibrarySection onOpenBook={onOpenBook} />
       )}
     </div>
   );

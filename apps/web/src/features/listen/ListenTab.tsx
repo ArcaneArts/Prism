@@ -1,10 +1,10 @@
 import { useState } from "react";
 import { BarChart3 } from "lucide-react";
-import { ActionButton, Button, Dialog, PageActions } from "@prism/ui";
+import { ActionButton, Dialog, PageActions } from "@prism/ui";
 import { useListenHome } from "../../lib/queries";
 import { navigateTo } from "../../lib/navigation";
 import { openArtist, openGenre, openTitle } from "../../lib/detailStore";
-import { LibraryFilter } from "../../components/LibraryFilter";
+import { LibraryFilter, listenLibraryScope, useLibraryFilter } from "../../components/LibraryFilter";
 import { PlaylistsView } from "./playlists";
 import { BrowseView, type BrowseCategory } from "./browse";
 import { QueueSection } from "./LibrarySections";
@@ -12,20 +12,18 @@ import { StatsView } from "./StatsView";
 
 interface ListenTabProps {
   section: string;
-  /** Absent on sub-profiles, which have no Import mode. */
-  onGoPending?: () => void;
 }
 
 /** Listen: Browse (`music`), Playlists and Queue. */
-export function ListenTab({ section, onGoPending }: ListenTabProps) {
-  const [libraryId, setLibraryId] = useState<string | undefined>(undefined);
+export function ListenTab({ section }: ListenTabProps) {
   const [category, setCategory] = useState<BrowseCategory | null>(null);
   const [stats, setStats] = useState(false);
   // A playlist picked on the Browse shelf, opened once Playlists shows.
   const [openPlaylist, setOpenPlaylist] = useState<string | null>(null);
-  const home = useListenHome(libraryId ?? null).data;
+  const library = useLibraryFilter(listenLibraryScope(section, category));
+  const lib = library.value ?? null;
+  const home = useListenHome(lib).data;
   const browsing = section === "music";
-  const lib = libraryId ?? null;
 
   return (
     <div className="space-y-8 pb-24" data-testid="listen-tab">
@@ -34,14 +32,7 @@ export function ListenTab({ section, onGoPending }: ListenTabProps) {
           <PageActions>
             <ActionButton icon={BarChart3} label="Stats" variant="outline" onClick={() => setStats(true)} data-testid="listen-stats-open" />
           </PageActions>
-          <div className="flex flex-wrap items-center gap-2 empty:hidden">
-            <LibraryFilter value={libraryId} onChange={setLibraryId} />
-            {onGoPending && home && home.pending_count > 0 && (
-              <Button size="sm" variant="secondary" onClick={onGoPending}>
-                {home.pending_count} pending
-              </Button>
-            )}
-          </div>
+          <LibraryFilter {...library} />
           {home && (
             <BrowseView
               home={home}

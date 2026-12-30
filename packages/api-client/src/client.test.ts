@@ -1,6 +1,24 @@
 import { describe, expect, it, vi, afterEach } from "vitest";
 import { PrismClient } from "./client";
 
+describe("library membership", () => {
+  afterEach(() => { vi.unstubAllGlobals(); });
+
+  it("keeps the general list unfiltered and sends browse scopes to the catalog", async () => {
+    const request = vi.fn<typeof fetch>().mockImplementation(async () => Response.json([]));
+    vi.stubGlobal("fetch", request);
+    const client = new PrismClient({ baseUrl: "http://worker" });
+    await client.getLibraries();
+    await client.getLibraries("video_podcasts");
+    await client.getLibraries("audio_podcasts");
+    expect(request.mock.calls.map(([url, init]) => [init?.method, url])).toEqual([
+      ["GET", "http://worker/api/v1/libraries"],
+      ["GET", "http://worker/api/v1/libraries?browse=video_podcasts"],
+      ["GET", "http://worker/api/v1/libraries?browse=audio_podcasts"],
+    ]);
+  });
+});
+
 describe("Watch catalog deadlines", () => {
   afterEach(() => {
     vi.useRealTimers();

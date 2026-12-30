@@ -379,7 +379,6 @@ export function App() {
       onSignOut={signOut}
     />
   );
-  const goPending = onSubProfile ? undefined : () => go("settings", "import");
   const sectionLabel = current.sections.find((s) => s.id === section)?.label ?? current.label;
   const below = detailStack[detailStack.length - 2];
   const backLabel = !below
@@ -487,10 +486,10 @@ export function App() {
         )}
         <div className={cn("mx-auto w-full max-w-7xl px-3 pt-4 md:px-6 md:pt-6", (detail || offlineHome) && "hidden")}>
         {mode === "watch" && (
-          <WatchTab section={section} onPlayItem={setActivePlayback} onGoPending={goPending} />
+          <WatchTab section={section} onPlayItem={setActivePlayback} />
         )}
-        {mode === "listen" && <ListenTab section={section} onGoPending={goPending} />}
-        {mode === "read" && <ReadTab section={section} onOpenBook={setActiveBook} onGoPending={goPending} />}
+        {mode === "listen" && <ListenTab section={section} />}
+        {mode === "read" && <ReadTab section={section} onOpenBook={setActiveBook} />}
         {mode === "settings" && <SettingsTab section={section} user={user} onPlayItem={setActivePlayback} onOpenBook={setActiveBook} />}
         {mode === "admin" && (
           <Suspense fallback={null}>

@@ -1,9 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
+import { QueryClient } from "@tanstack/react-query";
 import * as ui from "@prism/ui";
 
 vi.mock("./store", () => ({ prismClient: {} }));
 
-import { joinPages, nextOffset, queryKeys, runAction } from "./queries";
+import { invalidateMediaHomes, joinPages, nextOffset, queryKeys, runAction } from "./queries";
+import { catchUp } from "./serverEvents";
 
 describe("queryKeys", () => {
   it("produces stable hierarchical keys for cache invalidation", () => {
@@ -12,6 +14,25 @@ describe("queryKeys", () => {
     expect(queryKeys.watchHomeAll()).toEqual(["watch-home"]);
     expect(queryKeys.admin.sources()).toEqual(["admin-sources"]);
     expect(queryKeys.playlist("p1")).toEqual(["playlist", "p1"]);
+  });
+
+  it.each([
+    { event: "catalog changes", refresh: invalidateMediaHomes },
+    { event: "reconnect", refresh: catchUp },
+  ])("refreshes browse choices on $event without refetching setup or upload targets", async ({ refresh }) => {
+    const qc = new QueryClient();
+    const watch = queryKeys.browseLibraries("watch", "worker", "account", null);
+    const music = queryKeys.browseLibraries("music", "worker", "account", "child");
+    const general = queryKeys.libraries();
+    const upload = queryKeys.uploadTargets();
+    for (const key of [watch, music, general, upload]) qc.setQueryData(key, []);
+    await refresh(qc);
+    for (const key of [watch, music]) expect(qc.getQueryState(key)?.isInvalidated).toBe(true);
+    for (const key of [general, upload]) expect(qc.getQueryState(key)?.isInvalidated).toBe(false);
+    qc.setQueryData(watch, []);
+    expect(qc.getQueryState(watch)?.isInvalidated).toBe(false);
+    await qc.invalidateQueries({ queryKey: general });
+    expect(qc.getQueryState(watch)?.isInvalidated).toBe(true);
   });
 });
 
