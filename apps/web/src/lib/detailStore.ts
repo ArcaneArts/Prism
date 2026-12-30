@@ -57,6 +57,15 @@ const restoreScroll = (y: number) => {
   requestAnimationFrame(() => requestAnimationFrame(() => window.scrollTo({ top: y })));
 };
 
+/** A retained Watch poster grid is already laid out underneath the final detail page on phones. */
+function shouldSkipFinalWatchGridBack() {
+  const { stack, rootScrollY } = useDetailStore.getState();
+  if (stack.length !== 1 || rootScrollY <= 0) return false;
+  if (typeof window === "undefined" || typeof window.matchMedia !== "function") return false;
+  if (!window.matchMedia("(max-width: 767px)").matches && !window.matchMedia("(pointer: coarse)").matches) return false;
+  return document.querySelector("[data-watch-grid]") !== null;
+}
+
 export const useDetailStore = create<DetailState>((set, get) => ({
   stack: [],
   rootScrollY: 0,
@@ -104,5 +113,7 @@ export const openMyProfile = () => open({ kind: "me" });
 
 /** Leaves the top detail page, animating back. */
 export const goBack = () => {
-  if (useDetailStore.getState().stack.length > 0) pageTransition("back", () => useDetailStore.getState().pop());
+  if (useDetailStore.getState().stack.length > 0) {
+    pageTransition("back", () => useDetailStore.getState().pop(), shouldSkipFinalWatchGridBack());
+  }
 };

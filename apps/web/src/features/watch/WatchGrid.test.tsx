@@ -6,7 +6,8 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { MediaItemSummaryDto } from "@prism/api-client";
 import * as ui from "@prism/ui";
 import { WatchTab } from "../../components/WatchTab";
-import { useDetailStore } from "../../lib/detailStore";
+import { goBack, useDetailStore } from "../../lib/detailStore";
+import { setPageContent, pageTransition } from "../../lib/pageTransition";
 import { queryKeys } from "../../lib/queries";
 import { prismClient } from "../../lib/store";
 import { artUrl } from "../detail/parts";
@@ -323,5 +324,54 @@ describe("Watch grid", () => {
     expect(window.scrollTo).toHaveBeenLastCalledWith({ top: 650 });
     expect(card.finish).toHaveBeenCalledTimes(18);
     expect(other.finish).not.toHaveBeenCalled();
+  });
+
+  it("skips the final mobile Back animation and restores the retained grid position synchronously", async () => {
+    vi.stubGlobal("matchMedia", (query: string) => ({ matches: query === "(max-width: 767px)" }));
+    vi.spyOn(window, "scrollTo").mockImplementation((options: ScrollToOptions | number) => {
+      if (typeof options === "object") window.scrollY = options.top ?? 0;
+    });
+    queries.setQueryData(["movies", params], {
+      pages: [{ total: 30, genres: [], decades: [], items: Array.from({ length: 30 }, (_, i) => movie(i)) }],
+      pageParams: [0],
+    });
+    render("movies");
+    const { grid } = phoneGrid();
+    for (const child of grid.children) Object.assign(child, { getAnimations: () => [] });
+    const content = container;
+    setPageContent(content);
+    // Leave a running entrance behind to prove Back cleans it before exposing the grid.
+    pageTransition("forward", () => {});
+    expect(content.classList.contains("prism-page-in-forward")).toBe(true);
+    const y = 650;
+    useDetailStore.setState({ stack: [{ kind: "me" }], rootScrollY: y });
+
+    goBack();
+
+    expect(useDetailStore.getState().stack).toHaveLength(0);
+    expect(content.classList.contains("prism-page-in-back")).toBe(false);
+    expect(content.classList.contains("prism-page-in-forward")).toBe(false);
+    expect(grid.isConnected).toBe(true);
+    await Promise.resolve();
+    expect(window.scrollY).toBe(y);
+    setPageContent(null);
+  });
+
+  it.each([
+    ["top of the grid", 0, true],
+    ["desktop fine pointer", 650, false],
+  ])("keeps the Back animation for %s", (path, rootScrollY, narrow) => {
+    vi.stubGlobal("matchMedia", (query: string) => ({ matches: query === "(max-width: 767px)" && narrow }));
+    vi.spyOn(window, "scrollTo").mockImplementation(() => {});
+    const content = document.body.appendChild(document.createElement("main"));
+    content.innerHTML = '<div data-watch-grid=""></div>';
+    setPageContent(content);
+    useDetailStore.setState({ stack: [{ kind: "me" }], rootScrollY });
+
+    goBack();
+
+    expect(content.classList.contains("prism-page-in-back")).toBe(true);
+    setPageContent(null);
+    content.remove();
   });
 });

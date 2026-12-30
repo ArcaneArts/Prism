@@ -155,9 +155,15 @@ function ghostOf(el: HTMLElement, motion: PageMotion): { host: HTMLElement; scro
 }
 
 /** Runs a navigation `update` with the page motion (instant with reduced motion). */
-export function pageTransition(motion: PageMotion, update: () => void) {
+export function pageTransition(motion: PageMotion, update: () => void, skipAnimation = false) {
   finishTransition();
   const el = content;
+  if (skipAnimation) {
+    // Final Back to a retained, scrolled Watch grid must expose the restored grid immediately.
+    // The update stays synchronous so restoreScroll can run after the state commit.
+    flushSync(update);
+    return;
+  }
   if (!el || reducedMotion()) {
     update();
     return;
