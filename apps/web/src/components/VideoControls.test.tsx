@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { flushSync } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
 import { bindNativeHlsTimeline } from "@prism/player";
+import { useSpatialNav } from "../features/tv/useSpatialNav";
 import { VideoControls } from "./VideoControls";
 
 vi.mock("../lib/queries", () => ({ useTrickplay: () => ({}) }));
@@ -10,6 +11,17 @@ vi.mock("../lib/queries", () => ({ useTrickplay: () => ({}) }));
 class TestTracks extends EventTarget {
   length = 0;
   [key: number]: Partial<TextTrack>;
+}
+
+function TvNavigation({ onBack }: { onBack: () => boolean }) {
+  useSpatialNav({ enabled: true, scopeSelector: '[data-testid="video-controls"]', onBack });
+  return null;
+}
+
+function press(key: string) {
+  flushSync(() => {
+    document.activeElement?.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+  });
 }
 
 describe("HTML5 controls", () => {
@@ -21,10 +33,15 @@ describe("HTML5 controls", () => {
   const advance = (ms: number) => flushSync(() => vi.advanceTimersByTime(ms));
   const fire = (el: EventTarget, event: string) =>
     flushSync(() => { el.dispatchEvent(new Event(event, { bubbles: true })); });
-  const mount = () => {
+  const mount = (tv?: { first: boolean; onBack: () => boolean }) => {
+    const navigation = tv && <TvNavigation onBack={tv.onBack} />;
     flushSync(() => {
-      root.render(<VideoControls video={video} header={null} actions={null} preferences={null}
-        startPositionMs={0} marks={[{ atMs: 40_000 }]} cues={[]} onSeekWhileLoading={vi.fn()} />);
+      root.render(<>
+        {tv?.first && navigation}
+        <VideoControls video={video} header={null} actions={null} preferences={null}
+          startPositionMs={0} marks={[{ atMs: 40_000 }]} cues={[]} onSeekWhileLoading={vi.fn()} />
+        {!tv?.first && navigation}
+      </>);
     });
     fire(video, "loadedmetadata");
   };
@@ -57,11 +74,72 @@ describe("HTML5 controls", () => {
     const pause = vi.spyOn(video, "pause").mockImplementation(() => {});
     mount();
     expect(document.activeElement).toBe(byId("video-controls"));
-    document.activeElement?.dispatchEvent(new KeyboardEvent("keydown", { key: " ", bubbles: true }));
+    press(" ");
     expect(pause).toHaveBeenCalledOnce();
     flushSync(() => root.render(null));
     expect(document.activeElement).toBe(opener);
     opener.remove();
+  });
+
+  it("returns pointer focus to the stage before Space can activate a hidden skip button", () => {
+    mount();
+    const pause = vi.spyOn(video, "pause").mockImplementation(() => {});
+    const skip = byId("video-skip-forward");
+    fire(skip, "pointerdown");
+    flushSync(() => skip.focus());
+    fire(skip, "pointerup");
+    skip.click();
+    expect(video.currentTime).toBe(30);
+    advance(3500);
+    expect(document.activeElement).toBe(byId("video-controls"));
+    press(" ");
+    expect(pause).toHaveBeenCalledOnce();
+    expect(video.currentTime).toBe(30);
+  });
+
+  it.each([true, false])("separates TV navigation from seeking and dismisses settings first (TV first: %s)", first => {
+    const onBack = vi.fn(() => true);
+    mount({ first, onBack });
+    const timeline = byId("trickplay-scrub");
+    const play = byId("video-play-toggle");
+    const mute = container.querySelector<HTMLButtonElement>('button[aria-label="Mute"]')!;
+    const settings = byId("video-settings-btn");
+    // Give jsdom three focusable rows and two adjacent actions on the last row.
+    const place = (el: HTMLElement, x: number, y: number) => {
+      el.getBoundingClientRect = () => new DOMRect(x, y, 44, 44);
+      el.scrollIntoView = vi.fn();
+    };
+    place(play, 100, 0);
+    place(timeline, 100, 60);
+    place(mute, 100, 120);
+    place(settings, 160, 120);
+    timeline.focus();
+    press("ArrowRight");
+    expect(document.activeElement).toBe(timeline);
+    expect(video.currentTime).toBe(25);
+    press("ArrowLeft");
+    expect(video.currentTime).toBe(20);
+    press("ArrowUp");
+    expect(document.activeElement).toBe(play);
+    expect(video.currentTime).toBe(20);
+    press("ArrowDown");
+    expect(document.activeElement).toBe(timeline);
+    press("ArrowDown");
+    expect(document.activeElement).toBe(mute);
+    expect(video.currentTime).toBe(20);
+    press("ArrowRight");
+    expect(document.activeElement).toBe(settings);
+    expect(video.currentTime).toBe(20);
+    advance(3500);
+    expect(byId("video-controls").dataset.visible).toBe("true");
+    flushSync(() => settings.click());
+    expect(settings.getAttribute("aria-expanded")).toBe("true");
+    press("Escape");
+    expect(settings.getAttribute("aria-expanded")).toBe("false");
+    expect(document.activeElement).toBe(settings);
+    expect(onBack).not.toHaveBeenCalled();
+    press("Escape");
+    expect(onBack).toHaveBeenCalledOnce();
   });
 
   it("adjusts desktop volume without touching playback during capability detection", () => {

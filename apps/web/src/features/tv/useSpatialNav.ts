@@ -63,14 +63,16 @@ export function useSpatialNav(opts: {
   useEffect(() => {
     if (!enabled) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      const target = e.target as HTMLElement | null;
+      if (e.defaultPrevented) return;
+      const target = e.target instanceof HTMLElement ? e.target : null;
       const inTextInput =
         target instanceof HTMLInputElement &&
         target.type !== "range" &&
         target.type !== "checkbox" &&
         target.type !== "button" &&
         target.type !== "submit";
-      const inRange = target instanceof HTMLInputElement && target.type === "range";
+      const inRange = (target instanceof HTMLInputElement && target.type === "range") ||
+        target?.getAttribute("role") === "slider";
 
       if (e.key === "Escape" || e.key === "BrowserBack" || e.key === "GoBack" || (e.key === "Backspace" && !inTextInput)) {
         if (onBackRef.current?.()) {
@@ -89,6 +91,7 @@ export function useSpatialNav(opts: {
         const current = document.activeElement as HTMLElement | null;
         if (!current || !scope.contains(current) || !isVisible(current)) {
           e.preventDefault();
+          e.stopPropagation();
           (scope.querySelector<HTMLElement>("[data-tv-autofocus]") ?? all[0])?.focus();
           return;
         }
@@ -99,7 +102,9 @@ export function useSpatialNav(opts: {
           dir,
         );
         if (idx >= 0) {
+          // A focus move must not also adjust the control we just left.
           e.preventDefault();
+          e.stopPropagation();
           const next = others[idx]!;
           next.focus({ preventScroll: true });
           next.scrollIntoView({ block: "nearest", inline: "nearest" });
@@ -113,7 +118,8 @@ export function useSpatialNav(opts: {
       }
     };
 
-    window.addEventListener("keydown", onKeyDown, true);
-    return () => window.removeEventListener("keydown", onKeyDown, true);
+    // Let an open player panel consume Escape at window capture before leaving the page.
+    document.addEventListener("keydown", onKeyDown, true);
+    return () => document.removeEventListener("keydown", onKeyDown, true);
   }, [enabled, scopeSelector]);
 }
