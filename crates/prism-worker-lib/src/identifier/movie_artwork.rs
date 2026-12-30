@@ -4,6 +4,7 @@
 use std::collections::{hash_map::Entry, HashMap, HashSet};
 use std::fs;
 use std::io::Read;
+use std::path::Path;
 use std::process::Stdio;
 use std::time::Duration;
 
@@ -283,11 +284,18 @@ async fn cache_sidecar(
 
 fn read_picture(local: &LocalFsDriver, key: &RelPath) -> Option<Vec<u8>> {
     let path = local.resolve_existing(key).ok()?;
-    if path != key.to_path_buf(local.root()) || crate::cloud_files::is_cloud_only(&path) {
+    if path != key.to_path_buf(local.root()) {
         return None;
     }
-    let meta = fs::symlink_metadata(&path).ok()?;
+    read_image_file(&path)
+}
+
+pub(crate) fn read_image_file(path: &Path) -> Option<Vec<u8>> {
+    let meta = fs::symlink_metadata(path).ok()?;
     if !meta.is_file() || !(1..=MAX_IMAGE_BYTES as u64).contains(&meta.len()) {
+        return None;
+    }
+    if crate::cloud_files::is_cloud_only(path) {
         return None;
     }
     let mut bytes = Vec::with_capacity(meta.len() as usize);
@@ -299,32 +307,40 @@ fn read_picture(local: &LocalFsDriver, key: &RelPath) -> Option<Vec<u8>> {
     (bytes.len() <= MAX_IMAGE_BYTES).then_some(bytes)
 }
 
+async fn render(bytes: &[u8], kind: ArtifactKind) -> Option<Vec<u8>> {
+    let (width, height) = match kind {
+        ArtifactKind::Poster => (780, 1170),
+        ArtifactKind::Backdrop => (1920, 1080),
+        _ => return None,
+    };
+    render_jpeg(bytes, width, height, 3).await
+}
+
 // Force an image demuxer and pipe the bytes. FFmpeg never sees a media path or a playlist.
 // Decode just one bounded frame; only the resized JPEG goes into the artifact store.
-async fn render(bytes: &[u8], kind: ArtifactKind) -> Option<Vec<u8>> {
+pub(crate) async fn render_jpeg(
+    bytes: &[u8],
+    width: u16,
+    height: u16,
+    quality: u8,
+) -> Option<Vec<u8>> {
     let format = match sniff_image(bytes)? {
         "image/jpeg" => "jpeg_pipe",
         "image/png" => "png_pipe",
         "image/webp" => "webp_pipe",
         _ => return None,
     };
-    let scale = match kind {
-        ArtifactKind::Poster => {
-            "scale='min(780,iw)':'min(1170,ih)':force_original_aspect_ratio=decrease"
-        }
-        ArtifactKind::Backdrop => {
-            "scale='min(1920,iw)':'min(1080,ih)':force_original_aspect_ratio=decrease"
-        }
-        _ => return None,
-    };
+    let scale =
+        format!("scale='min({width},iw)':'min({height},ih)':force_original_aspect_ratio=decrease");
     let mut child = Command::from(prism_core::media_tools::ffmpeg().ok()?)
         .args(["-nostdin", "-v", "error", "-xerror"])
         .args(["-max_alloc", "134217728", "-max_pixels", "20000000"])
         .args(["-threads", "1", "-filter_threads", "1"])
         .args(["-err_detect", "explode", "-protocol_whitelist", "pipe"])
-        .args(["-f", format, "-i", "pipe:0", "-frames:v", "1", "-vf", scale])
-        .args(["-threads", "1", "-q:v", "3", "-c:v", "mjpeg"])
-        .args(["-f", "image2pipe", "pipe:1"])
+        .args(["-f", format, "-i", "pipe:0"])
+        .args(["-frames:v", "1", "-vf", &scale])
+        .args(["-threads", "1", "-q:v", &quality.to_string()])
+        .args(["-c:v", "mjpeg", "-f", "image2pipe", "pipe:1"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())

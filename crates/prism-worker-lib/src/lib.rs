@@ -20,6 +20,7 @@ pub mod ingest;
 pub mod job_gate;
 pub mod markers;
 pub mod metrics;
+mod movie_thumbnails;
 pub mod offline;
 pub mod online_match;
 pub mod reidentify;
