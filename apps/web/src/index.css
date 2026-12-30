@@ -248,12 +248,12 @@ html.prism-native-video #root {
 @media (prefers-reduced-motion: no-preference) {
   .sidebar-sections, .desktop-sidebar button {
     transition-duration: 360ms;
-    transition-timing-function: cubic-bezier(0.16, 1, 0.3, 1);
+    transition-timing-function: var(--prism-ease-out);
   }
 }
 @media (min-width: 768px) and (prefers-reduced-motion: no-preference) {
   :root {
     transition-duration: 360ms;
-    transition-timing-function: cubic-bezier(0.16, 1, 0.3, 1);
+    transition-timing-function: var(--prism-ease-out);
   }
 }

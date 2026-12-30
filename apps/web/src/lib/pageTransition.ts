@@ -12,16 +12,39 @@ import { flushSync } from "react-dom";
  */
 export type PageMotion = "forward" | "back" | "tab";
 
-/** The copy is removed once its exit (380ms) has played. */
-const GHOST_MS = 420;
-
 const ENTER = ["prism-page-in-forward", "prism-page-in-back", "prism-page-in-tab"];
 
 let content: HTMLElement | null = null;
+let ghost: HTMLElement | null = null;
+let cleanup: number | undefined;
+
+/** A second navigation or focus inside the page must never wait behind the outgoing copy. */
+function finishTransition() {
+  if (cleanup === undefined) return;
+  window.clearTimeout(cleanup);
+  cleanup = undefined;
+  ghost?.remove();
+  ghost = null;
+  content?.classList.remove(...ENTER);
+}
+
+/** Fast tabbing can leave a row before its CSS delay expires. Keep the revealed row visible. */
+function finishRowEntrance(event: FocusEvent) {
+  if (!(event.target instanceof Element)) return;
+  const row = event.target.closest(".prism-stagger:not(.prism-stagger *) > *");
+  for (const animation of row?.getAnimations() ?? []) {
+    if (animation instanceof CSSAnimation && animation.animationName === "prism-item-in") animation.finish();
+  }
+}
 
 /** The element whose content changes on navigation (App's `<main>`). */
 export function setPageContent(el: HTMLElement | null) {
+  content?.removeEventListener("focusin", finishTransition);
+  content?.removeEventListener("focusout", finishRowEntrance);
+  finishTransition();
   content = el;
+  el?.addEventListener("focusin", finishTransition);
+  el?.addEventListener("focusout", finishRowEntrance);
 }
 
 const reducedMotion = () => typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -68,6 +91,7 @@ const MARGIN = 160;
 function copyVisible(el: Element, scrolled: [Element, number, number][]): Element {
   const copy = el.cloneNode(false) as Element;
   if (el.scrollLeft || el.scrollTop) scrolled.push([copy, el.scrollLeft, el.scrollTop]);
+  const stagger = el.classList.contains("prism-stagger");
   const vw = window.innerWidth;
   const vh = window.innerHeight;
   for (const child of el.childNodes) {
@@ -90,16 +114,24 @@ function copyVisible(el: Element, scrolled: [Element, number, number][]): Elemen
       copy.appendChild(stub);
       continue;
     }
-    copy.appendChild(copyVisible(child, scrolled));
+    const visible = copyVisible(child, scrolled) as HTMLElement;
+    if (stagger) {
+      // stillSheet stops animations. Freeze visible rows mid-wave so queued ones don't flash.
+      const { opacity, translate } = getComputedStyle(child);
+      Object.assign(visible.style, { opacity, translate });
+    }
+    copy.appendChild(visible);
   }
   return copy;
 }
 
 /** The current content as a fixed, inert copy over itself, animating out. */
 function ghostOf(el: HTMLElement, motion: PageMotion): { host: HTMLElement; scrolled: [Element, number, number][] } | null {
+  // Measure after removing the old entrance. This also restarts same-direction navigation
+  // without forcing layout of the newly mounted page after the update.
+  const rect = el.getBoundingClientRect();
   const css = documentSheet();
   if (!css) return null;
-  const rect = el.getBoundingClientRect();
   const host = document.createElement("div");
   host.setAttribute("aria-hidden", "true");
   host.inert = true;
@@ -115,7 +147,6 @@ function ghostOf(el: HTMLElement, motion: PageMotion): { host: HTMLElement; scro
   root.adoptedStyleSheets = [css, stillSheet()];
   const scrolled: [Element, number, number][] = [];
   const copy = copyVisible(el, scrolled) as HTMLElement;
-  copy.classList.remove(...ENTER);
   copy.classList.add("prism-ghost", `prism-page-out-${motion}`);
   // Shrink about the middle of the screen, not of the (possibly very tall) page.
   copy.style.transformOrigin = `50% ${window.innerHeight / 2 - rect.top}px`;
@@ -125,12 +156,12 @@ function ghostOf(el: HTMLElement, motion: PageMotion): { host: HTMLElement; scro
 
 /** Runs a navigation `update` with the page motion (instant with reduced motion). */
 export function pageTransition(motion: PageMotion, update: () => void) {
+  finishTransition();
   const el = content;
   if (!el || reducedMotion()) {
     update();
     return;
   }
-  let ghost: HTMLElement | null = null;
   try {
     const made = ghostOf(el, motion);
     if (made) {
@@ -142,13 +173,9 @@ export function pageTransition(motion: PageMotion, update: () => void) {
     ghost?.remove();
     ghost = null; // no copy: the new page still animates in
   }
+  // Release the copy and entrance class just after the longer animation (320ms).
+  cleanup = window.setTimeout(finishTransition, 360);
   flushSync(update);
-  // Restart the entrance on the (same) content element.
-  el.classList.remove(...ENTER);
-  void el.offsetWidth;
-  el.classList.add(`prism-page-in-${motion}`);
-  if (ghost) {
-    const g = ghost;
-    window.setTimeout(() => g.remove(), GHOST_MS);
-  }
+  // Autofocus or a replacement of <main> during the update may already have finished it.
+  if (cleanup !== undefined) el.classList.add(`prism-page-in-${motion}`);
 }
