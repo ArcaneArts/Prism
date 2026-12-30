@@ -1,9 +1,9 @@
-import { forwardRef, useState, type ComponentPropsWithoutRef } from "react";
+import { forwardRef, useState, type ComponentPropsWithoutRef, type ReactNode } from "react";
 import { flushSync } from "react-dom";
 import { useQueryClient } from "@tanstack/react-query";
 import { MoreHorizontal, Pencil, SearchCheck } from "lucide-react";
 import type { IdentifyCandidateDto, MediaItemDetailDto, MediaItemSummaryDto } from "@prism/api-client";
-import { IconButton, Menu, MenuItem, cn, toast } from "@prism/ui";
+import { IconButton, Menu, MenuItem, MenuSeparator, cn, toast } from "@prism/ui";
 import { useDetailStore } from "../../../lib/detailStore";
 import { invalidateMediaHomes, runAction, useItemDetail, useRestrictions } from "../../../lib/queries";
 import { prismClient } from "../../../lib/store";
@@ -37,13 +37,15 @@ export interface TitleMenuProps {
   /** The search's first words; the title by default. */
   query?: string;
   variant?: "hero" | "card";
+  /** Optional actions supplied by the owning card, such as shelf actions. */
+  children?: ReactNode;
 }
 
 /**
  * "More" on a title: Edit details (the metadata editor) and Fix match (search a catalog again and
  * re-file the title). A fixed show re-files all its episodes; a fixed podcast renames its show.
  */
-export function TitleMenu({ item, detail, podcastEpisode, query, variant = "hero" }: TitleMenuProps) {
+export function TitleMenu({ item, detail, podcastEpisode, query, variant = "hero", children }: TitleMenuProps) {
   const qc = useQueryClient();
   const canEdit = useCanEdit();
   const [editing, setEditing] = useState(false);
@@ -51,9 +53,9 @@ export function TitleMenu({ item, detail, podcastEpisode, query, variant = "hero
   const target = podcastEpisode ?? item;
   const fixKind = FIX_KIND[target.item_kind];
   // A card has no detail of its own: fetch it when the editor opens.
-  const fetched = useItemDetail(editing && !detail ? item.id : null).data;
+  const fetched = useItemDetail(canEdit && editing && !detail ? item.id : null).data;
   const editable = detail ?? fetched;
-  if (!canEdit) return null;
+  if (!canEdit && !children) return null;
 
   async function fix(cand: IdentifyCandidateDto) {
     await runAction(
@@ -92,28 +94,38 @@ export function TitleMenu({ item, detail, podcastEpisode, query, variant = "hero
       <Menu
         align={variant === "hero" ? "start" : "end"}
         width={200}
+        className={variant === "card" ? "max-sm:[&_[role=menuitem]]:min-h-11" : undefined}
         trigger={(props) =>
           variant === "hero" ? (
             <HeroMore {...props} />
           ) : (
-            <IconButton {...props} icon={MoreHorizontal} label="More" variant="secondary" className="h-7 w-7" data-testid={`title-menu-${item.title}`} />
+            <IconButton
+              {...props}
+              icon={MoreHorizontal}
+              label={`More for ${item.title}`}
+              variant="secondary"
+              className="-mr-1 -mt-1 rounded-full max-sm:h-11 max-sm:w-11 max-sm:border-4 max-sm:border-transparent max-sm:bg-clip-padding"
+              data-testid={`title-menu-${item.title}`}
+            />
           )
         }
         data-testid="title-menu-list"
       >
-        {!podcastEpisode && (
+        {children}
+        {canEdit && children && <MenuSeparator />}
+        {canEdit && !podcastEpisode && (
           <MenuItem icon={Pencil} disabled={variant === "hero" && !detail} onSelect={() => setEditing(true)} data-testid="title-menu-edit">
             Edit details
           </MenuItem>
         )}
-        {fixKind && (
+        {canEdit && fixKind && (
           <MenuItem icon={SearchCheck} onSelect={() => setFixing(true)} data-testid="title-menu-fix">
             Fix match
           </MenuItem>
         )}
       </Menu>
-      {editing && editable && <MetadataEditor detail={editable} onClose={() => setEditing(false)} />}
-      {fixing && fixKind && (
+      {canEdit && editing && editable && <MetadataEditor detail={editable} onClose={() => setEditing(false)} />}
+      {canEdit && fixing && fixKind && (
         <IdentifyDialog
           heading="Fix match"
           filename={query ?? item.title}

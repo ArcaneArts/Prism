@@ -61,7 +61,7 @@ def restricted_series(ctx):
         browser.close()
 
 
-def create_shelf(page, *, add_book):
+def create_shelf(page, *, can_edit):
     go(page, "read", "library")
     chip = page.get_by_test_id("shelf-chip-Favorites")
     page.get_by_test_id("new-shelf-open").click()
@@ -71,10 +71,30 @@ def create_shelf(page, *, add_book):
     assert saved.value.status == 201
     expect(chip).to_have_attribute("data-count", "0")
     page.get_by_test_id("shelf-chip-all").click()
-    if add_book:
-        page.get_by_test_id(f"shelf-menu-{TITLE}").click()
-        page.get_by_test_id("shelf-option-Favorites").click()
-        expect(chip).to_have_attribute("data-count", "1")
+    grid = page.get_by_test_id("books-grid")
+    card = grid.locator("[data-card-text]").filter(has=page.get_by_test_id(f"book-card-{TITLE}"))
+    expect(card.get_by_text("EPUB", exact=True)).to_have_count(1)
+    expect(card.locator('[aria-haspopup="menu"]')).to_have_count(1)
+    more = card.get_by_role("button", name=f"More for {TITLE}", exact=True)
+    more.press("Enter")
+    option = page.get_by_test_id("shelf-option-Favorites")
+    expect(option).to_be_focused()
+    expect(page.get_by_test_id("epub-content-viewport")).to_have_count(0)
+    for action in ("title-menu-edit", "title-menu-fix"):
+        if can_edit:
+            expect(page.get_by_test_id(action)).to_be_visible()
+        else:
+            expect(page.get_by_test_id(action)).to_have_count(0)
+    page.keyboard.press("Enter")
+    expect(chip).to_have_attribute("data-count", "1")
+    if not can_edit:
+        # Leave the reader's shelf empty so we can check the main profile's copy independently.
+        chip.click()
+        more.click()
+        page.get_by_test_id(f"shelf-remove-{TITLE}").click()
+        expect(chip).to_have_attribute("data-count", "0")
+        expect(page.get_by_test_id("shelf-empty")).to_be_visible()
+        page.get_by_test_id("shelf-chip-all").click()
     return saved.value.json()["id"]
 
 
@@ -87,7 +107,7 @@ def private_notes(ctx, item):
     first, main, _ = sign_in(ctx, "reader-main")
     second, tablet, _ = sign_in(ctx, "reader-tablet")
     try:
-        main_shelf = create_shelf(main, add_book=True)
+        main_shelf = create_shelf(main, can_edit=True)
         assert open_notes(main, item) == []
         note(main, "found the shells", "Private main note")
         initial = open_notes(tablet, item)
@@ -101,7 +121,7 @@ def private_notes(ctx, item):
             go(tablet, "read", "library")
         assert listed.value.json() == []
         expect(tablet.get_by_test_id("shelf-chip-Favorites")).to_have_count(0)
-        child_shelf = create_shelf(tablet, add_book=False)
+        child_shelf = create_shelf(tablet, can_edit=False)
         assert child_shelf != main_shelf
         assert open_notes(tablet, item) == []
         expect(tablet.get_by_test_id("annotation-note")).to_have_count(0)

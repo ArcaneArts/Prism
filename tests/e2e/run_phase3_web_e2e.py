@@ -1414,12 +1414,13 @@ def main():
             alice.get_by_test_id("shelf-empty").wait_for(timeout=10_000)
             alice.get_by_test_id("shelf-chip-all").click()
             for title in ("Saga One", "Field Guide"):
-                alice.get_by_test_id(f"shelf-menu-{title}").click()
+                alice.get_by_test_id("books-grid").get_by_test_id(f"title-menu-{title}").click()
                 alice.get_by_test_id("shelf-option-Favorites").click()
             alice.locator('[data-testid="shelf-chip-Favorites"][data-count="2"]').wait_for(timeout=10_000)
             alice.get_by_test_id("shelf-chip-Favorites").click()
             alice.get_by_test_id("book-card-Field Guide").wait_for(timeout=10_000)
             assert alice.get_by_test_id("book-card-Saga Two").count() == 0
+            alice.get_by_test_id("books-grid").get_by_test_id("title-menu-Field Guide").click()
             alice.get_by_test_id("shelf-remove-Field Guide").click()
             alice.locator('[data-testid="shelf-chip-Favorites"][data-count="1"]').wait_for(timeout=10_000)
             alice.get_by_test_id("new-shelf-open").click()
