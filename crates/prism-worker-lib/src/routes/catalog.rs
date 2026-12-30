@@ -28,7 +28,7 @@ use crate::auth::AuthUser;
 use crate::error::AppResult;
 use crate::relay_client::{RelayFileOffset, MAX_RESPONSE_BODY_BYTES};
 use crate::routes::admin::library_dto;
-use crate::routes::music_shelves::browse_libraries;
+use crate::routes::music_shelves::{browse_libraries, ALBUM_ARTIST_PREDICATE};
 use crate::state::WorkerState;
 
 /// 404 (not 403, so restricted titles are not even confirmed to exist) when the caller's active
@@ -206,13 +206,17 @@ pub struct LibrariesQuery {
     pub browse: Option<String>,
 }
 
+const CONTINUE_WATCHING: &str = "NOT pp.completed AND pp.position_ms > 0
+    AND mi.client_tab = 'watch'
+    AND mi.item_kind IN ('movie', 'episode', 'unclassified_video', 'podcast_episode')";
+
 /// A library belongs to a section if one of its visible titles can appear in that list.
 /// The configured library type is only a hint for ingest.
 async fn libraries_in_section(
-    pool: &sqlx::PgPool,
+    state: &WorkerState,
+    auth: &AuthUser,
     libraries: &[Uuid],
     section: &str,
-    restrictions: &ContentRestrictions,
 ) -> AppResult<HashSet<Uuid>> {
     let (tab, kinds): (&str, &[&str]) = match section {
         "watch" => ("watch", &["movie", "series", "podcast_episode"]),
@@ -223,36 +227,60 @@ async fn libraries_in_section(
             "listen",
             &["album", "track", "audiobook", "podcast_episode"],
         ),
-        "music" => ("listen", &["album", "track"]),
+        "albums" | "artists" => ("listen", &["album"]),
+        "songs" => ("listen", &["track"]),
+        "genres" => ("listen", &["album", "track"]),
         "audiobooks" => ("listen", &["audiobook"]),
         "audio_podcasts" => ("listen", &["podcast_episode"]),
         "read" => ("read", &["ebook"]),
         _ => return Err(PrismError::BadRequest(format!("unknown browse scope {section}")).into()),
+    };
+    let join = match section {
+        "artists" => {
+            format!("JOIN music_album_details d ON d.item_id = mi.id AND {ALBUM_ARTIST_PREDICATE}")
+        }
+        "genres" => "JOIN media_tags t ON t.item_id = mi.id".into(),
+        _ => String::new(),
     };
     let visible = if kinds.contains(&"track") {
         visibility_predicate("mi.id", 4)
     } else {
         rating_predicate("mi.id", 4)
     };
+    let restrictions = auth.restrictions(state).await?;
     let (rank, unrated) = restrictions.sql_binds();
     // Keep visibility correlated to each candidate. Without the scalar SELECT PostgreSQL
     // can hash effective ratings for the whole catalog before finding the first match.
-    let ids = sqlx::query_scalar::<_, Uuid>(&format!(
+    let mut sql = format!(
         "SELECT lib.id FROM unnest($1::uuid[]) AS lib(id)
          WHERE EXISTS (
-             SELECT 1 FROM media_items mi
+             SELECT 1 FROM media_items mi {join}
              WHERE mi.library_id = lib.id AND mi.client_tab = $2
                AND mi.item_kind = ANY($3) AND (SELECT {visible})
          )"
-    ))
-    .bind(libraries)
-    .bind(tab)
-    .bind(kinds)
-    .bind(rank)
-    .bind(unrated)
-    .fetch_all(pool)
-    .await
-    .map_err(|e| PrismError::Database(format!("list libraries in section: {e}")))?;
+    );
+    // Start from this profile's progress instead of searching every episode in the library.
+    if section == "watch" {
+        sql.push_str(&format!(
+            " UNION SELECT mi.library_id FROM playback_progress pp
+              JOIN media_items mi ON mi.id = pp.item_id
+              WHERE pp.profile_key = $6 AND mi.library_id = ANY($1)
+                AND {CONTINUE_WATCHING} AND (SELECT {visible})"
+        ));
+    }
+    let mut query = sqlx::query_scalar::<_, Uuid>(&sql)
+        .bind(libraries)
+        .bind(tab)
+        .bind(kinds)
+        .bind(rank)
+        .bind(unrated);
+    if section == "watch" {
+        query = query.bind(ProfileScope::new(auth.user.id, restrictions.profile_id).key());
+    }
+    let ids = query
+        .fetch_all(state.db.pool())
+        .await
+        .map_err(|e| PrismError::Database(format!("list libraries in section: {e}")))?;
     Ok(ids.into_iter().collect())
 }
 
@@ -277,8 +305,7 @@ pub async fn list_libraries(
     };
     if let Some(section) = q.browse {
         let ids: Vec<_> = access.keys().copied().collect();
-        let visible =
-            libraries_in_section(pool, &ids, &section, &auth.restrictions(&state).await?).await?;
+        let visible = libraries_in_section(&state, &auth, &ids, &section).await?;
         access.retain(|id, _| visible.contains(id));
     }
     let ids: Vec<_> = access.keys().copied().collect();
@@ -420,10 +447,7 @@ pub async fn watch_home(
         JOIN media_items mi ON mi.id = pp.item_id
         WHERE pp.profile_key = $1
           AND mi.library_id = ANY($2)
-          AND pp.completed = FALSE
-          AND pp.position_ms > 0
-          AND mi.client_tab = 'watch'
-          AND mi.item_kind IN ('movie', 'episode', 'unclassified_video', 'podcast_episode')
+          AND {CONTINUE_WATCHING}
           AND {vis}
         ORDER BY pp.last_played_at DESC
         LIMIT 20

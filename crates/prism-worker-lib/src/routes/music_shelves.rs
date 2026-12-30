@@ -23,8 +23,9 @@ use crate::state::WorkerState;
 const ARTIST_LIMIT: i64 = 30;
 /// Playlists the shelf shows at most.
 const PLAYLIST_LIMIT: usize = 12;
-/// Album artists that are not people.
-const NOT_ARTISTS: [&str; 2] = ["various artists", "unknown artist"];
+/// The artist list and its library picker both skip blank and placeholder credits.
+pub(super) const ALBUM_ARTIST_PREDICATE: &str =
+    "lower(btrim(d.artist_name)) NOT IN ('', 'various artists', 'unknown artist')";
 
 /// The fingerprint an artist's photo is cached under, in SQL over `d.artist_name`; matching
 /// writes it in `online_match::music::artist_photo`.
@@ -75,16 +76,15 @@ async fn artist_rows<'db>(
                 AND t.library_id = a.library_id AND {visible_track}
          WHERE a.item_kind = 'album' AND a.library_id = ANY($1)
            AND {visible_album}
-           AND btrim(d.artist_name) <> '' AND NOT (lower(btrim(d.artist_name)) = ANY($2))
-           AND ($3::text IS NULL OR lower(btrim(d.artist_name)) = lower(btrim($3)))
+           AND {ALBUM_ARTIST_PREDICATE}
+           AND ($2::text IS NULL OR lower(btrim(d.artist_name)) = lower(btrim($2)))
          GROUP BY lower(btrim(d.artist_name))
          ORDER BY COUNT(t.id) DESC, MAX(a.added_at) DESC, lower(btrim(d.artist_name))
-         LIMIT $4 OFFSET $5",
-        visible_track = visibility_predicate("t.id", 6),
-        visible_album = rating_predicate("a.id", 6)
+         LIMIT $3 OFFSET $4",
+        visible_track = visibility_predicate("t.id", 5),
+        visible_album = rating_predicate("a.id", 5)
     ))
     .bind(libraries)
-    .bind(NOT_ARTISTS.map(String::from).to_vec())
     .bind(only)
     .bind(limit)
     .bind(offset)
