@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Film, Info, Mic, Play, Tv, Users } from "lucide-react";
 import type { MediaItemSummaryDto, WatchPartyRoomDto } from "@prism/api-client";
 import { ArtworkImage, ActionButton, Badge, Button, Dialog, EmptyState, Field, Input, PageActions, PosterCard, Progressive } from "@prism/ui";
+import { CatalogError } from "../features/watch/CatalogError";
 import { AllTitles } from "../features/watch/AllTitles";
 import { MoviesView } from "../features/watch/movies/MoviesView";
 import { Row } from "../features/watch/shelves";
@@ -146,7 +147,9 @@ export function WatchTab({ section, onPlayItem, onGoPending }: WatchTabProps) {
       {/* Shelves mount a frame apart (the first three at once), so a big library never stalls the switch. */}
       {section === "home" && (
         <Progressive first={3} step={1}>
-          {home?.featured ? (
+          {!home && homeQuery.isError ? (
+            <CatalogError title="Couldn’t load Watch" error={homeQuery.error} retry={() => void homeQuery.refetch()} />
+          ) : home?.featured ? (
             <div className="relative overflow-hidden rounded-2xl border border-border bg-muted min-h-[240px] md:min-h-[280px] flex items-end">
               {backdropUrl(home.featured) && (
                 <ArtworkImage

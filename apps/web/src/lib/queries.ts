@@ -236,8 +236,18 @@ export function useServerInfo(serverUrl: string) {
   });
 }
 
-export function useLibraries() {
+// A phone can still reach its LAN worker while the WebView reports no internet.
+// Request the page anyway and retry on reconnect. Don't repeat a full timeout.
+const catalogOptions = {
+  networkMode: "always",
+  refetchOnReconnect: true,
+  retry: (failures: number, error: Error) => failures < 1 && error.name !== "TimeoutError",
+} as const;
+
+export function useLibraries(enabled = true) {
   return useQuery({
+    ...catalogOptions,
+    enabled,
     queryKey: queryKeys.libraries(),
     queryFn: () => prismClient.getLibraries(),
   });
@@ -252,7 +262,7 @@ export function useUploadTargets() {
 }
 
 const watchHomeQuery = (libraryId: string | null) =>
-  queryOptions({ queryKey: queryKeys.watchHome(libraryId), queryFn: () => prismClient.getWatchHome(libraryId ?? undefined) });
+  queryOptions({ ...catalogOptions, queryKey: queryKeys.watchHome(libraryId), queryFn: () => prismClient.getWatchHome(libraryId ?? undefined) });
 const listenHomeQuery = (libraryId: string | null) =>
   queryOptions({ queryKey: queryKeys.listenHome(libraryId), queryFn: () => prismClient.getListenHome(libraryId ?? undefined) });
 const readHomeQuery = (libraryId: string | null) =>
@@ -321,7 +331,8 @@ export function nextOffset<T>(pages: T[][], size: number, rowKey: (row: T) => st
  * A full list, a page at a time: `data` holds the rows loaded so far, and `MorePages` under them
  * fetches the next page as it nears.
  */
-function useList<T>({ queryKey, fetchPage, rowKey, page = LIST_PAGE, enabled }: {
+function useList<T>({ queryKey, fetchPage, rowKey, page = LIST_PAGE, enabled, options }: {
+  options?: typeof catalogOptions;
   queryKey: QueryKey;
   fetchPage: (page: ListPage) => Promise<T[]>;
   rowKey: (row: T) => string;
@@ -330,6 +341,7 @@ function useList<T>({ queryKey, fetchPage, rowKey, page = LIST_PAGE, enabled }: 
 }) {
   const select = useCallback((data: InfiniteData<T[]>) => joinPages(data.pages, rowKey), [rowKey]);
   return useInfiniteQuery({
+    ...options,
     queryKey,
     initialPageParam: 0,
     queryFn: ({ pageParam }) => fetchPage({ offset: pageParam, limit: page }),
@@ -377,6 +389,7 @@ export function usePodcastEpisodes(show: string) {
 /** Watch > Shows and > Podcasts, newest first. */
 export function useWatchItems(kind: WatchItemKind, libraryId: string | null, enabled = true) {
   return useList({
+    options: catalogOptions,
     queryKey: queryKeys.watchItems(kind, libraryId),
     fetchPage: (page) => prismClient.listWatchItems(kind, { libraryId: libraryId ?? undefined, ...page }),
     rowKey: itemId,
@@ -446,6 +459,7 @@ export const MOVIE_PAGE = 120;
 /** Watch > Movies, a page at a time; the next page loads as the grid nears its end. */
 export function useMovies(params: Omit<MovieBrowseParams, "offset" | "limit">) {
   return useInfiniteQuery({
+    ...catalogOptions,
     queryKey: ["movies", params] as const,
     initialPageParam: 0,
     queryFn: ({ pageParam }) => prismClient.browseMovies({ ...params, offset: pageParam, limit: MOVIE_PAGE }),
@@ -484,6 +498,7 @@ export function useCollection(id: string) {
 /** Every collection the viewer can see (theirs to fill included); `enabled` waits for a menu. */
 export function useCollections(enabled = true) {
   return useQuery({
+    ...catalogOptions,
     queryKey: queryKeys.collections(),
     queryFn: () => prismClient.listCollections(),
     enabled,

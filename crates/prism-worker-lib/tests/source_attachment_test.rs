@@ -213,6 +213,22 @@ async fn late_attachment_recovers_after_linking_before_the_probe_was_queued() {
         .map(|entry| entry.library_id)
         .collect();
     assert_eq!(samples, [Some(other)]);
+    // The same source is still attached to both libraries. Home badges must
+    // match the queue and respect the selected library.
+    for tab in ["watch", "listen", "read"] {
+        let home: Value = worker.get(&format!("/api/v1/{tab}/home")).await;
+        assert_eq!(home["pending_count"], pending.len());
+    }
+    for library in [worker.library.id, other] {
+        let home: Value = worker
+            .get(&format!("/api/v1/watch/home?library_id={library}"))
+            .await;
+        let expected = pending
+            .iter()
+            .filter(|p| p.library_id == Some(library))
+            .count();
+        assert_eq!(home["pending_count"], expected);
+    }
     let second = pending
         .iter()
         .find(|entry| entry.library_id == Some(other) && entry.filename == "Orbit Run (2024).mkv")

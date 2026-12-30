@@ -5,6 +5,7 @@ import { Button, EmptyState, IconButton, Select, Skeleton, cn } from "@prism/ui"
 import { MorePages } from "../../../components/MorePages";
 import { useMovies } from "../../../lib/queries";
 import { useViewerPref } from "../../../lib/viewerPrefs";
+import { CatalogError } from "../CatalogError";
 import { Grid, Row } from "../shelves";
 
 type Sort = NonNullable<MovieBrowseParams["sort"]>;
@@ -156,7 +157,9 @@ export function MoviesView({
           </div>
         </div>
 
-        {!first ? (
+        {!first && q.isError ? (
+          <CatalogError title="Couldn’t load movies" error={q.error} retry={() => void q.refetch()} />
+        ) : !first ? (
           <div className="grid grid-cols-3 gap-3 sm:grid-cols-4 md:grid-cols-5 md:gap-4 lg:grid-cols-6">
             {Array.from({ length: 12 }, (_, i) => (
               <Skeleton key={i} className="aspect-[2/3] rounded-xl" />

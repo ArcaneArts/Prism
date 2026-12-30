@@ -4,6 +4,7 @@ import type { MediaItemSummaryDto } from "@prism/api-client";
 import { ActionButton, EmptyState, PageActions, Skeleton } from "@prism/ui";
 import { useCollections } from "../../../lib/queries";
 import { useCanCollect } from "./AddToCollection";
+import { CatalogError } from "../CatalogError";
 import { CollectionCard } from "./CollectionCard";
 import { NewCollectionDialog } from "./NewCollectionDialog";
 
@@ -20,7 +21,9 @@ export function CollectionsView({ choices }: { choices: MediaItemSummaryDto[] })
           <ActionButton icon={Plus} label="New collection" variant="outline" onClick={() => setCreating(true)} data-testid="new-collection-btn" />
         </PageActions>
       )}
-      {!collections ? (
+      {!collections && q.isError ? (
+        <CatalogError title="Couldn’t load collections" error={q.error} retry={() => void q.refetch()} />
+      ) : !collections ? (
         <div className="grid grid-cols-3 gap-3 sm:grid-cols-4 md:grid-cols-5 md:gap-4 lg:grid-cols-6">
           {Array.from({ length: 6 }, (_, i) => (
             <Skeleton key={i} className="aspect-[2/3] rounded-xl" />

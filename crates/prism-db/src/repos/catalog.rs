@@ -993,6 +993,43 @@ pub async fn get_media_file_for_source_object(
     .map_err(|e| PrismError::Database(format!("get_media_file_for_source_object failed: {e}")))
 }
 
+// Both the queue and the home badges count each (object, library) once, even
+// when the object has several media files or its source is shared.
+const PENDING_FROM: &str = r#"
+        FROM source_objects so
+        JOIN library_sources ls ON ls.source_id = so.source_id
+        LEFT JOIN (
+            SELECT mf.source_object_id, mi.id AS item_id, mi.library_id, mi.client_tab,
+                   mi.identification_state, mi.item_kind, mi.title
+            FROM media_files mf
+            JOIN media_items mi ON mi.id = mf.item_id
+        ) m ON m.source_object_id = so.id AND m.library_id = ls.library_id
+        WHERE ls.library_id = ANY($1)
+          AND so.is_missing = FALSE
+          AND so.detected_kind IN ('video', 'audio', 'ebook', 'unknown')
+          AND (m.item_id IS NOT NULL OR so.detected_kind = 'unknown')
+          -- Not processed, not filed, or filed without an identity (e.g. "Untitled PDF").
+          AND (so.processing_state <> 'ready' OR m.client_tab = 'pending' OR m.item_id IS NULL
+               OR m.identification_state = 'uncategorized')
+"#;
+
+pub async fn count_pending_objects_for_libraries<'db>(
+    executor: impl sqlx::PgExecutor<'db>,
+    library_ids: &[Uuid],
+) -> Result<i64> {
+    if library_ids.is_empty() {
+        return Ok(0);
+    }
+    // The three homes only need the count. Leave suggestions, metadata and paths on the server.
+    sqlx::query_scalar(&format!(
+        "SELECT COUNT(*) FROM (SELECT DISTINCT so.id, ls.library_id {PENDING_FROM}) pending"
+    ))
+    .bind(library_ids)
+    .fetch_one(executor)
+    .await
+    .map_err(|e| PrismError::Database(format!("count_pending_objects failed: {e}")))
+}
+
 pub async fn list_pending_objects_for_libraries<'db>(
     executor: impl sqlx::PgExecutor<'db>,
     library_ids: &[Uuid],
@@ -1000,7 +1037,7 @@ pub async fn list_pending_objects_for_libraries<'db>(
     if library_ids.is_empty() {
         return Ok(Vec::new());
     }
-    sqlx::query_as::<_, PendingJoinedRow>(
+    sqlx::query_as::<_, PendingJoinedRow>(&format!(
         r#"
         SELECT DISTINCT ON (so.id, ls.library_id)
                so.id AS source_object_id,
@@ -1025,24 +1062,10 @@ pub async fn list_pending_objects_for_libraries<'db>(
                ) AS guess_artist,
                (SELECT NULLIF(t.album_name, '') FROM music_track_details t
                  WHERE t.item_id = m.item_id) AS guess_album
-        FROM source_objects so
-        JOIN library_sources ls ON ls.source_id = so.source_id
-        LEFT JOIN (
-            SELECT mf.source_object_id, mi.id AS item_id, mi.library_id, mi.client_tab,
-                   mi.identification_state, mi.item_kind, mi.title
-            FROM media_files mf
-            JOIN media_items mi ON mi.id = mf.item_id
-        ) m ON m.source_object_id = so.id AND m.library_id = ls.library_id
-        WHERE ls.library_id = ANY($1)
-          AND so.is_missing = FALSE
-          AND so.detected_kind IN ('video', 'audio', 'ebook', 'unknown')
-          AND (m.item_id IS NOT NULL OR so.detected_kind = 'unknown')
-          -- Not processed, not filed, or filed without an identity (e.g. "Untitled PDF").
-          AND (so.processing_state <> 'ready' OR m.client_tab = 'pending' OR m.item_id IS NULL
-               OR m.identification_state = 'uncategorized')
+        {PENDING_FROM}
         ORDER BY so.id, ls.library_id, so.discovered_at DESC
         "#,
-    )
+    ))
     .bind(library_ids)
     .fetch_all(executor)
     .await

@@ -243,7 +243,17 @@ def main():
             assert start > middle > end and middle - end < start - middle, motion
             assert "color" in motion["properties"], motion
             go(page, "listen", "queue")
+            # WebKit can report offline while a LAN worker still answers. Simulate an actual
+            # failure too: the first page must offer a retry even without an online event.
+            movies = "**/api/v1/watch/movies*"
+            page.route(movies, lambda route: route.fulfill(status=503))
+            page.evaluate("window.dispatchEvent(new Event('offline'))")
             go(page, "watch", "movies")
+            page.get_by_role("alert").filter(has_text="HTTP 503").wait_for(timeout=10000)
+            page.unroute(movies)
+            page.get_by_test_id("catalog-retry").click()
+            page.get_by_role("heading", name="No movies", exact=True).wait_for()
+            page.evaluate("window.dispatchEvent(new Event('online'))")
             go(page, "listen")
             assert page.get_by_test_id("nav-listen").get_attribute("aria-current") == "page"
             assert page.get_by_test_id("listen-sub-music").count() == 0

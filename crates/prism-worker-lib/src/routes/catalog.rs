@@ -63,11 +63,7 @@ async fn visible_pending_count<'db>(
     if restrictions.is_restricted() {
         return Ok(0);
     }
-    Ok(
-        catalog_repo::list_pending_objects_for_libraries(executor, lib_ids)
-            .await?
-            .len() as i64,
-    )
+    Ok(catalog_repo::count_pending_objects_for_libraries(executor, lib_ids).await?)
 }
 
 pub(crate) fn parse_item_kind(s: &str) -> ItemKind {

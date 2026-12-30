@@ -1,6 +1,45 @@
 import { describe, expect, it, vi, afterEach } from "vitest";
 import { PrismClient } from "./client";
 
+describe("Watch catalog deadlines", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it("aborts a stalled first page and lets a fresh request load", async () => {
+    vi.useFakeTimers();
+    const page = { items: [], total: 0, genres: [], decades: [] };
+    const fetchMock = vi.fn<typeof fetch>()
+      .mockImplementationOnce(() => new Promise(() => {}))
+      .mockResolvedValueOnce(Response.json(page));
+    vi.stubGlobal("fetch", fetchMock);
+    const client = new PrismClient({ baseUrl: "http://worker" });
+    const stalled = expect(client.browseMovies()).rejects.toMatchObject({ name: "TimeoutError" });
+    await vi.advanceTimersByTimeAsync(15_000);
+    await stalled;
+    expect(fetchMock.mock.calls[0]?.[1]?.signal?.aborted).toBe(true);
+    await expect(client.browseMovies()).resolves.toEqual(page);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("stops waiting for a shared refresh without replaying the expired request", async () => {
+    vi.useFakeTimers();
+    let finish!: (token: string) => void;
+    const refresh = new Promise<string>((resolve) => { finish = resolve; });
+    const client = new PrismClient({ baseUrl: "http://worker", onUnauthorized: () => refresh });
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValueOnce(new Response(null, { status: 401 }))
+      .mockResolvedValueOnce(Response.json([]));
+    vi.stubGlobal("fetch", fetchMock);
+    const stalled = expect(client.getWatchHome()).rejects.toMatchObject({ name: "TimeoutError" });
+    await vi.advanceTimersByTimeAsync(15_000);
+    await stalled;
+    finish("renewed");
+    await expect(client.getLibraries()).resolves.toEqual([]);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+});
+
 describe("upload completion retries", () => {
   const request = { parts: [{ part_number: 1, etag: "abc" }], expected_blake3: null };
   const result = { upload_id: "session", source_object_id: "file", item_ids: ["movie"] };

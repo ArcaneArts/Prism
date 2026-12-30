@@ -1,7 +1,5 @@
 import { useEffect, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
-import { queryKeys } from "../../lib/queries";
-import { prismClient } from "../../lib/store";
+import { useLibraries } from "../../lib/queries";
 
 const doneKey = (serverUrl: string) => `prism_setup_done:${serverUrl}`;
 
@@ -19,12 +17,7 @@ function setupDone(serverUrl: string): boolean {
  * after the library it adds exists.
  */
 export function useFirstRunSetup({ serverUrl, eligible }: { serverUrl: string; eligible: boolean }) {
-  // The same query as `useLibraries`, asked only once there's an admin session to ask with.
-  const libraries = useQuery({
-    queryKey: queryKeys.libraries(),
-    queryFn: () => prismClient.getLibraries(),
-    enabled: eligible,
-  });
+  const libraries = useLibraries(eligible);
   const empty = eligible && libraries.isSuccess && libraries.data.length === 0;
   const [open, setOpen] = useState(false);
 

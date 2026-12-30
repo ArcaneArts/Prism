@@ -707,9 +707,25 @@ export class PrismClient {
   }
 
   // Catalog, Watch, Listen & Read
+  /** Bound the whole catalog read, including response parsing and waiting for a shared refresh.
+   * A timed-out reader must not cancel the refresh for the rest of the app. */
+  private async getCatalog<T>(path: string): Promise<T> {
+    const controller = new AbortController();
+    const { signal } = controller;
+    const deadline = new Promise<never>((_, reject) => {
+      signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+    });
+    const timer = setTimeout(() => controller.abort(new DOMException("Catalog request timed out", "TimeoutError")), 15_000);
+    try {
+      return await Promise.race([this.request<T>("GET", path, undefined, true, { signal }), deadline]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   getWatchHome(libraryId?: string): Promise<WatchHomeResponse> {
     const qs = libraryId ? `?library_id=${encodeURIComponent(libraryId)}` : "";
-    return this.request("GET", `/api/v1/watch/home${qs}`);
+    return this.getCatalog(`/api/v1/watch/home${qs}`);
   }
   getListenHome(libraryId?: string): Promise<ListenHomeResponse> {
     const qs = libraryId ? `?library_id=${encodeURIComponent(libraryId)}` : "";
@@ -739,7 +755,7 @@ export class PrismClient {
   }
   /** Every show or video podcast episode, newest first. */
   listWatchItems(kind: WatchItemKind, opts: { libraryId?: string } & ListPage = {}): Promise<MediaItemSummaryDto[]> {
-    return this.request("GET", `/api/v1/watch/items?${listQuery({ kind, library_id: opts.libraryId }, opts)}`);
+    return this.getCatalog(`/api/v1/watch/items?${listQuery({ kind, library_id: opts.libraryId }, opts)}`);
   }
   /** Every book, newest first, or those of one format. */
   listBooks(opts: { libraryId?: string; format?: BookFormat } & ListPage = {}): Promise<MediaItemSummaryDto[]> {
@@ -753,7 +769,7 @@ export class PrismClient {
     return this.request("GET", "/api/v1/pending");
   }
   getLibraries(): Promise<LibraryDto[]> {
-    return this.request("GET", "/api/v1/libraries");
+    return this.getCatalog("/api/v1/libraries");
   }
   getItemDetail(itemId: string): Promise<MediaItemDetailDto> {
     return this.request("GET", `/api/v1/items/${encodeURIComponent(itemId)}`);
@@ -770,7 +786,7 @@ export class PrismClient {
     if (p.offset) q.set("offset", String(p.offset));
     if (p.limit) q.set("limit", String(p.limit));
     const qs = q.toString();
-    return this.request("GET", `/api/v1/watch/movies${qs ? `?${qs}` : ""}`);
+    return this.getCatalog(`/api/v1/watch/movies${qs ? `?${qs}` : ""}`);
   }
   /** The collections a title is part of, with their titles. */
   getItemCollections(itemId: string): Promise<CollectionDetailResponse[]> {
@@ -1405,7 +1421,7 @@ export class PrismClient {
 
   // Collections / box sets
   listCollections(): Promise<CollectionDto[]> {
-    return this.request("GET", "/api/v1/collections");
+    return this.getCatalog("/api/v1/collections");
   }
   createCollection(req: UpsertCollectionRequest): Promise<CollectionDetailResponse> {
     return this.request("POST", "/api/v1/collections", req);
