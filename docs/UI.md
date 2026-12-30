@@ -11,6 +11,10 @@ they shouldn't style their own dialogs, menus, selects or checkboxes.
   up with the content). A mode's first section is its root: the mode's own row opens it, so it
   isn't listed under it. Phones keep the mode menu top-left and show every section, the root
   included, as a bottom tab bar.
+- The Library picker appears only when at least two libraries have titles the current profile
+  can see in the selected section or category. A library's configured types alone don't qualify it.
+- Movies opens with sort and filter controls above the full movie grid. Watch Home keeps
+  Continue watching, recent titles and collections.
 - The account button is the sidebar footer: the active profile's avatar (initials on a color
   fixed per name, a baby for a kids profile), name and `@username` or profile kind. On phones
   it's just the avatar, top-right. Its menu leads with who's browsing, then "Switch to" (the
@@ -155,7 +159,7 @@ features import from there, not from the files inside.
 
 | Folder | What's in it |
 | --- | --- |
-| `features/watch/` | `WatchTab` still lives in `components/WatchTab.tsx`; the folder holds `shelves.tsx` (shared rails), `AllTitles` (the Shows and Podcasts grids), `movies/MoviesView` (Movies: rails, the sort and filter toolbar, a grid that loads more as it scrolls) and `collections/` (`CollectionsView`, `CollectionCard` with the collage, `CollectionPage`, `NewCollectionDialog`, `AddToCollection`, `look.tsx`) |
+| `features/watch/` | `WatchTab` still lives in `components/WatchTab.tsx`; the folder holds `shelves.tsx` (shared rails), `AllTitles` (the Shows and Podcasts grids), `movies/MoviesView` (sort and filter controls above a grid that loads more as you scroll) and `collections/` (`CollectionsView`, `CollectionCard` with the collage, `CollectionPage`, `NewCollectionDialog`, `AddToCollection`, `look.tsx`) |
 | `features/listen/` | `ListenTab` (shell: Browse, Playlists, Queue; Stats opens from Browse's header), `browse/` (`BrowseView`, `BrowseTiles`), `MusicSection` (Browse's overview and `TrackList`), `MusicShelves` (recent playlists, artists), `LibrarySections` (continue listening for audiobooks and podcasts, audiobooks, podcasts, queue), `AudioCard`, `StatsView`, `audio.ts` (queue item, cover and play-all helpers) |
 | `features/detail/` | `DetailPage` (picks the page for a stack entry; `TitlePage` climbs from an episode or track to its show or album), `DetailHero` (`DetailFrame`, the two hero forms), `VideoPages` (`MoviePage`, `ShowPage`, `PodcastPage`), `useShow` (a show's seasons and next episode), `MusicPages` (`AlbumPage`, `ArtistPage`, `GenrePage`, `AudiobookPage`), `parts.tsx` (play pill, episode rows, track rows, facts) |
 | `features/listen/playlists/` | `PlaylistsView`, `PlaylistDetail`, `CreatePlaylistDialog` (with the smart preview), `SharePlaylistDialog`, `DeletePlaylistDialog`, `SmartRuleBuilder`, `AddToPlaylistButton`, `usePlaylistActions` |
@@ -231,11 +235,13 @@ Listen's audio bookmarks reuse Read's `AnnotationsPanel`, the one cross-feature 
 
 ### Listen behavior
 
-- Listen has three sections: **Browse**, **Playlists** and **Queue**. Browse opens with category
-  tiles (Artists, Genres, Albums, Songs, Podcasts, Audiobooks) inside the page. They act like
-  tabs: the picked tile is tinted and the page lists that category in full
-  (`GET /api/v1/listen/artists`, `/listen/genres`, `/listen/items?kind=…&genre=…`); picking it
-  again returns to the overview (recent playlists, albums, artists, tracks).
+- Listen has **Browse**, **Playlists** and **Queue**. Browse keeps its tabs in one
+  horizontally scrollable row. **Overview** starts with recent albums when available, followed by
+  recent playlists, artists and recent songs. Choose Artists, Genres, Albums, Songs, Podcasts or
+  Audiobooks for the full list
+  (`GET /api/v1/listen/artists`, `/listen/genres`, `/listen/items?kind=…&genre=…`).
+  Select the same category again to return to Overview.
+  Left and Right switch tabs. Home and End jump to the first and last tabs.
 - Full lists (Movies, Shows, Podcasts, Browse's categories, Read's library) load a page at a time.
   Put `<MorePages list={query} />` as the last child of the grid or list. It fetches the next page
   1500 px ahead and offers **Try again** when one fails. Home shelves stay short. **Play all**, or a
@@ -595,7 +601,7 @@ How these work on the server is in [`SERVER_ADMIN.md`](./SERVER_ADMIN.md).
   progress line; queued rows say "Queued"; waiting rows say what they wait on; finished rows get
   a check and fade out; failed rows show the error and Retry. Rows keep their height as they
   change state. With nothing running, one calm line instead of an empty box.
-- **Collections** (Watch → Collections, and a rail on Home and Movies): artwork-first cards with
+- **Collections** (Watch → Collections, and a rail on Watch Home): artwork-first cards with
   the name and count below (`CARD_TEXT.md`). The cover is a collage drawn on the client from the
   first four posters, a chosen picture, or the collection's color. The collection page uses
   `DetailFrame` and `DetailHero` in the collection's color. Arrange mode drags on desktop and has
@@ -713,9 +719,9 @@ all of them off.
 
 Opening a detail page, going back, and changing section or mode all run through
 `pageTransition(motion, update)`. The new content blurs and fades in with an exponential ease-out
-(`prism-page-in-*`, 520ms), nudged from the side it comes from: from the right going forward, from
+(`prism-page-in-*`, 320 ms), nudged from the side it comes from: from the right going forward, from
 the left going back, from below for a new section (which opens scrolled to its top). The old
-content blurs and fades away over it (`prism-page-out-*`, 380ms): a static copy of `<main>` laid
+content blurs and fades away over it (`prism-page-out-*`, 220 ms): a static copy of `<main>` laid
 over itself under the header, sidebar and bars, in a closed shadow root so tests and assistive tech
 never see it, then removed. The header, sidebar and bars don't animate. Entrances fill `backwards`
 only, so no filter or transform lingers on the content.
@@ -726,8 +732,8 @@ Keeping a switch smooth with a big library:
   becomes an empty box of the same size, and nothing inside the copy replays its entrance.
 - **Long lists mount in batches** (`useProgressiveCount` / `Progressive` in `@prism/ui`). `Rail`
   renders 8 cards in the first frame, `MediaGrid` 18, `List` 24, and the rest follow a batch per
-  frame as transitions, fading up with `.prism-stagger`. Home pages mount their shelves the same
-  way (Watch: three, then one a frame). Nothing renders a whole library in the frame it appears in.
+  frame. Only the first batch fades up with `.prism-stagger`. Home pages mount their shelves
+  the same way (Watch: three, then one a frame). Nothing renders a whole library in the frame it appears in.
 - **The data is already there.** Once the app is idle it prefetches the Watch, Listen and Read
   home pages into the query cache (`prefetchMediaHomes`), so a first switch renders shelves at
   once instead of loading them in.
