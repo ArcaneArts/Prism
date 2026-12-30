@@ -211,12 +211,14 @@ code,
 }
 /*
  * A detail page colors the whole window from its artwork: the page, the sidebar beside it, the
- * bars' blur and any native scrollbar gutter (the canvas, which takes the body's background).
+ * bars' blur and the canvas WebKit extends into the rubber-band area at either end.
  * `--accent` follows the artwork while the page shows (App.tsx), so this crossfades with it.
  */
 :root {
   --detail-bg: color-mix(in oklab, var(--accent) 16%, var(--color-background));
+  background-color: var(--color-background);
 }
+html.prism-detail,
 html.prism-detail body {
   background-color: var(--detail-bg);
 }

@@ -1,4 +1,5 @@
-import { Suspense, useCallback, useEffect, useRef, useState } from "react";
+import { Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Capacitor } from "@capacitor/core";
 import { useQueryClient } from "@tanstack/react-query";
 import type { MediaItemSummaryDto, WatchPartyRoomDto } from "@prism/api-client";
 import { ChevronLeft, Search } from "lucide-react";
@@ -38,6 +39,7 @@ const VideoPlayerModal = lazyNamed(() => import("./components/VideoPlayerModal")
 const BookReader = lazyNamed(() => import("./features/read/readers/BookReader"), "BookReader");
 const AdminTab = lazyNamed(() => import("./features/admin/AdminTab"), "AdminTab");
 const TvApp = lazyNamed(() => import("./features/tv/TvApp"), "TvApp");
+const ios = Capacitor.getPlatform() === "ios";
 
 export function App() {
   const qc = useQueryClient();
@@ -265,7 +267,7 @@ export function App() {
   }, [wide]);
 
   // A detail page colors the whole window (index.css `prism-detail`).
-  useEffect(() => {
+  useLayoutEffect(() => {
     document.documentElement.classList.toggle("prism-detail", Boolean(detail));
   }, [detail]);
 
@@ -397,7 +399,12 @@ export function App() {
 
   return (
     <EffectsProvider paused={Boolean(activePlayback || activeBook)} accentHex={activeAccent?.color}>
-    <div className={cn("flex min-h-screen flex-col text-foreground md:pl-48 md:[--sidebar-w:12rem]", detail ? "bg-transparent" : "bg-background")}>
+    <div className={cn(
+      "flex min-h-screen flex-col text-foreground md:pl-48 md:[--sidebar-w:12rem]",
+      detail ? "bg-transparent" : "bg-background",
+      // Reserve the same space as the sticky header when it's pinned through iOS rubber-banding.
+      ios && "pt-[calc(var(--app-inset-top)+--spacing(14))]",
+    )}>
       {/*
         Transparent and above the page and the header: a detail page's hero art and the header's
         blur both run on under it, so nothing draws a seam where the sidebar meets the content. Also
@@ -408,10 +415,13 @@ export function App() {
         <DesktopSidebar {...sectionNav} modes={modes} onMode={(entry) => go(entry.id, entry.sections[0]!.id)} />
         <div className="flex shrink-0 items-center px-3 py-2">{accountControls}</div>
       </aside>}
-      <header className="sticky top-0 z-30 pt-[var(--app-inset-top)]">
-        {/* Blurred bar material; its edge blur overhangs only once content scrolls under it. */}
-        {/* On a detail page the window is already the artwork's color: the bar only blurs, no tint. */}
-        <BarBlur overhang={scrolled} tint={detail ? "transparent" : undefined} className="md:-left-[var(--sidebar-w)]" />
+      <header className={cn("top-0 z-30 pt-[var(--app-inset-top)]", ios ? "fixed inset-x-0 md:left-[var(--sidebar-w)]" : "sticky")}>
+        {/* On iOS, artwork sits behind the clock and controls even at rest. Fade below both. */}
+        <BarBlur
+          overhang={scrolled || (ios && Boolean(detail))}
+          tint={detail ? (ios ? "color-mix(in oklab, var(--detail-bg) 68%, transparent)" : "transparent") : undefined}
+          className="md:-left-[var(--sidebar-w)]"
+        />
         <div className={cn("mx-auto flex h-14 items-center gap-3 px-3 md:px-6", !detail && "max-w-7xl")}>
           {detail ? (
             <button

@@ -52,16 +52,34 @@ public class PrismNativePlugin: CAPPlugin, CAPBridgedPlugin {
     private let keychain = KeychainStore()
     private var audio: BackgroundAudioManager!
     private var routes: AudioRouteManager!
+    private var pageColorObservation: NSKeyValueObservation?
 
     override public func load() {
         // Capacitor loads plugins in loadView() after disabling bounce. WebKit remembers
         // that shared setting when it reapplies the page's overscroll behavior.
         MainActor.assumeIsolated {
-            guard let scrollView = webView?.scrollView else { return }
+            guard let webView else { return }
+            let scrollView = webView.scrollView
             scrollView.bounces = true
             scrollView.alwaysBounceVertical = false
             if #available(iOS 17.4, *) {
                 scrollView.bouncesHorizontally = false
+            }
+            // Prism's blurred header already covers the status area, including during bounce.
+            if #available(iOS 26.0, *) {
+                scrollView.topEdgeEffect.isHidden = true
+            }
+            // Release Capacitor's fixed scroll color so WebKit paints both ends with the
+            // page background. The page theme can differ from the device appearance.
+            scrollView.backgroundColor = nil
+            if #available(iOS 15.0, *) {
+                pageColorObservation = webView.observe(\.underPageBackgroundColor, options: [.initial, .new]) { [weak self] view, _ in
+                    var brightness: CGFloat = 0
+                    guard let bridge = self?.bridge, let color = view.underPageBackgroundColor,
+                          color.getHue(nil, saturation: nil, brightness: &brightness, alpha: nil) else { return }
+                    let style: UIStatusBarStyle = brightness > 0.5 ? .darkContent : .lightContent
+                    if bridge.statusBarStyle != style { bridge.statusBarStyle = style }
+                }
             }
         }
 
