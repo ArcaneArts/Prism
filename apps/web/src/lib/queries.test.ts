@@ -22,12 +22,12 @@ describe("queryKeys", () => {
   ])("refreshes browse choices on $event without refetching setup or upload targets", async ({ refresh }) => {
     const qc = new QueryClient();
     const watch = queryKeys.browseLibraries("watch", "worker", "account", null);
-    const music = queryKeys.browseLibraries("music", "worker", "account", "child");
+    const albums = queryKeys.browseLibraries("albums", "worker", "account", "child");
     const general = queryKeys.libraries();
     const upload = queryKeys.uploadTargets();
-    for (const key of [watch, music, general, upload]) qc.setQueryData(key, []);
+    for (const key of [watch, albums, general, upload]) qc.setQueryData(key, []);
     await refresh(qc);
-    for (const key of [watch, music]) expect(qc.getQueryState(key)?.isInvalidated).toBe(true);
+    for (const key of [watch, albums]) expect(qc.getQueryState(key)?.isInvalidated).toBe(true);
     for (const key of [general, upload]) expect(qc.getQueryState(key)?.isInvalidated).toBe(false);
     qc.setQueryData(watch, []);
     expect(qc.getQueryState(watch)?.isInvalidated).toBe(false);
