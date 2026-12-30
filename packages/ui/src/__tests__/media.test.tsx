@@ -4,6 +4,10 @@ import { PosterCard } from "../components/media";
 
 afterEach(cleanup);
 
+function hasBlur(card: Element) {
+  return [...card.querySelectorAll("div")].some((el) => el.style.backdropFilter);
+}
+
 describe("PosterCard", () => {
   it("puts the test id and dataset on the clickable button", () => {
     const onClick = vi.fn();
@@ -15,20 +19,71 @@ describe("PosterCard", () => {
     expect(onClick).toHaveBeenCalledTimes(1);
   });
 
-  it("falls back to the placeholder when the art fails to load", () => {
-    const { container } = render(<PosterCard title="Broken" art="/missing.jpg" />);
-    const img = container.querySelector("img")!;
-    fireEvent.error(img);
+  it("uses a single readable title without an icon or blur when art is missing", () => {
+    const title = "Harry Potter 20th Anniversary: Return to Hogwarts";
+    render(
+      <PosterCard title={title} placeholderIcon={() => <span>placeholder icon</span>} progress={0.35} />,
+    );
+    const button = screen.getByRole("button", { name: title });
+    expect(button.textContent).toBe(title);
+    expect(button.querySelector('[data-progress="0.35"]')).not.toBeNull();
+    expect(hasBlur(button)).toBe(false);
+  });
+
+  it("uses the same cover on failure and loads a new URL without remounting", () => {
+    const { container, rerender } = render(<PosterCard title="Broken" />);
+    const planes = () => container.querySelector<HTMLElement>('[aria-hidden="true"]')?.style.backgroundImage;
+    const fallback = planes();
+    expect(fallback).toContain("conic-gradient");
+    rerender(<PosterCard title="Another title" />);
+    expect(planes()).not.toBe(fallback);
+    rerender(<PosterCard title="Broken" art="/missing.jpg" />);
+    fireEvent.error(container.querySelector("img")!);
     expect(container.querySelector("img")).toBeNull();
+    expect(planes()).toBe(fallback);
+    expect(hasBlur(container)).toBe(false);
+    rerender(<PosterCard title="Broken" art="/replacement.jpg" />);
+    expect(container.querySelector("img")?.getAttribute("src")).toBe("/replacement.jpg");
+  });
+
+  it("keeps working mosaic tiles after one fails", () => {
+    const { container } = render(<PosterCard title="Playlist" art={["/a", "/b", "/c", "/d"]} />);
+    fireEvent.error(container.querySelector("img")!);
+    expect([...container.querySelectorAll("img")].map((img) => img.getAttribute("src"))).toEqual(["/b", "/c", "/d"]);
+    container.querySelectorAll("img").forEach((img) => fireEvent.error(img));
+    expect(container.querySelector("img")).toBeNull();
+    expect(container.querySelector("[data-collage]")).toBeNull();
+    expect(screen.getByRole("button", { name: "Playlist" })).toBeTruthy();
+  });
+
+  it("retains explicit collages and caller-provided artwork", () => {
+    const tiles = [{ seed: "A", src: null }, { seed: "B", src: null }];
+    const { container, rerender } = render(<PosterCard title="Collection" collage={tiles} />);
+    expect(container.querySelector('[data-collage="2"]')).not.toBeNull();
+    rerender(<PosterCard title="Collection" placeholder={<div>Custom art</div>} />);
+    expect(screen.getByText("Custom art")).toBeTruthy();
+  });
+
+  it("keeps play and corner actions separate from opening the title", () => {
+    const open = vi.fn();
+    const play = vi.fn();
+    const more = vi.fn();
+    render(<PosterCard title="Alien" onClick={open} onPlay={play} corner={<button onClick={more}>More</button>} />);
+    fireEvent.click(screen.getByRole("button", { name: "Play Alien" }));
+    fireEvent.click(screen.getByRole("button", { name: "More" }));
+    expect(play).toHaveBeenCalledOnce();
+    expect(more).toHaveBeenCalledOnce();
+    expect(open).not.toHaveBeenCalled();
   });
 });
 
 describe("PosterCard details overlay", () => {
   it("puts the title, details and progress on the art, over an edge-blur scrim", () => {
-    const { container } = render(<PosterCard title="Interrogation" subtitle="2016" meta="★ 5.8" progress={0.5} testid="c" />);
+    const { container } = render(<PosterCard title="Interrogation" art="/poster.jpg" subtitle="2016" meta="★ 5.8" progress={0.5} testid="c" />);
     const art = screen.getByTestId("c").firstElementChild!;
     expect(screen.getByTestId("c").children).toHaveLength(1);
     expect(art.textContent).toContain("Interrogation");
+    expect(hasBlur(art)).toBe(true);
     expect(art.textContent).toContain("2016");
     // 5 blur layers (CARD_BLUR_LAYERS) plus the tint.
     expect(art.querySelector('[aria-hidden="true"]')!.children.length).toBe(6);

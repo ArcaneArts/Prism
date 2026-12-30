@@ -1,5 +1,6 @@
 import * as React from "react";
 import { ArtworkImage } from "./artwork";
+import { CoverPlanes, titleHash } from "./cover";
 import { ChevronLeft, ChevronRight, Play } from "lucide-react";
 import { Progressive } from "../lib/hooks";
 import { cn } from "../lib/utils";
@@ -12,9 +13,7 @@ const ASPECT: Record<Shape, string> = { poster: "aspect-[2/3]", square: "aspect-
 
 /** Stable hue from a string, so artwork placeholders differ per title but never change. */
 export function hueOf(text: string): number {
-  let h = 0;
-  for (let i = 0; i < text.length; i++) h = (h * 31 + text.charCodeAt(i)) >>> 0;
-  return h % 360;
+  return titleHash(text) % 360;
 }
 
 /** Gradient stand-in for missing artwork, tinted per title. */
@@ -55,27 +54,36 @@ export function Collage({
   icon?: React.ComponentType<{ className?: string }>;
   className?: string;
 }) {
-  const shown = tiles.slice(0, 4);
-  if (shown.length === 0) return <>{empty ?? <ArtPlaceholder seed={seed} icon={icon} className={className} />}</>;
-  const layout = ["grid-cols-1 grid-rows-1", "grid-cols-2 grid-rows-1", "grid-cols-2 grid-rows-2", "grid-cols-2 grid-rows-2"][shown.length - 1];
-  return (
-    <div className={cn("grid h-full w-full gap-px bg-black/40", layout, className)} data-collage={shown.length}>
-      {shown.map((t, i) => (
-        <CollageCell key={`${t.seed}-${i}`} tile={t} icon={icon} className={shown.length === 3 && i === 0 ? "row-span-2" : undefined} />
-      ))}
-    </div>
-  );
+  const { available, fail } = useArtworkFailures();
+  if (!tiles.length) return <>{empty ?? <ArtPlaceholder seed={seed} icon={icon} className={className} />}</>;
+  return <CollageGrid tiles={tiles.slice(0, 4)} className={className} available={available} fail={fail} icon={icon} />;
 }
 
-function CollageCell({ tile, icon, className }: { tile: CollageTile; icon?: React.ComponentType<{ className?: string }>; className?: string }) {
-  const [failed, setFailed] = React.useState(false);
+/** A failed URL should not hide other tiles or prevent a replacement image from loading. */
+function useArtworkFailures() {
+  const [failed, setFailed] = React.useState<string[]>();
+  const available = (src?: string | null): src is string => Boolean(src && !failed?.includes(src));
+  const fail = (src: string) => setFailed((urls = []) => [...urls, src]);
+  return { available, fail };
+}
+
+function CollageGrid({ tiles, icon, className, available, fail }: {
+  tiles: CollageTile[];
+  icon?: React.ComponentType<{ className?: string }>;
+  className?: string;
+} & ReturnType<typeof useArtworkFailures>) {
+  const layout = ["grid-cols-1 grid-rows-1", "grid-cols-2 grid-rows-1", "grid-cols-2 grid-rows-2", "grid-cols-2 grid-rows-2"][tiles.length - 1];
   return (
-    <div className={cn("relative min-h-0 min-w-0 overflow-hidden", className)}>
-      {tile.src && !failed ? (
-        <ArtworkImage src={tile.src} alt="" loading="lazy" onError={() => setFailed(true)} className="h-full w-full object-cover" />
-      ) : (
-        <ArtPlaceholder seed={tile.seed} icon={icon} />
-      )}
+    <div className={cn("grid h-full w-full gap-px bg-black/40", layout, className)} data-collage={tiles.length}>
+      {tiles.map(({ src, seed }, i) => (
+        <div key={`${seed}-${i}`} className={cn("relative min-h-0 min-w-0 overflow-hidden", tiles.length === 3 && i === 0 && "row-span-2")}>
+          {available(src) ? (
+            <ArtworkImage src={src} alt="" loading="lazy" onError={() => fail(src)} className="h-full w-full object-cover" />
+          ) : (
+            <ArtPlaceholder seed={seed} icon={icon} />
+          )}
+        </div>
+      ))}
     </div>
   );
 }
@@ -89,7 +97,7 @@ export interface PosterCardProps {
   art?: string | null | string[];
   /** Instead of `art`: 1–4 posters laid out as a {@link Collage} (a collection's first four). */
   collage?: CollageTile[];
-  /** Fills the frame when there's no art or collage, instead of a placeholder in a hue of the title. */
+  /** Replaces the generated cover when there is no art or collage. */
   placeholder?: React.ReactNode;
   shape?: Shape;
   placeholderIcon?: React.ComponentType<{ className?: string }>;
@@ -168,6 +176,17 @@ function DetailsRow({ subtitle, meta, className }: { subtitle?: React.ReactNode;
   );
 }
 
+/** Scale type to each card's width: rails, phone grids and TV shelves share the same component. */
+function coverTitle(title: string, shape: Shape) {
+  const lines = shape === "poster" ? "line-clamp-5" : shape === "square" ? "line-clamp-3" : "line-clamp-2";
+  const longWord = /\p{L}{12}/u.test(title);
+  let size = "text-[clamp(0.75rem,11cqw,1.125rem)]";
+  if (title.length <= 8) size = "text-[clamp(0.95rem,18cqw,2rem)]";
+  else if (title.length <= 18 && !longWord) size = "text-[clamp(0.875rem,14cqw,1.5rem)]";
+  else if (title.length <= 32) size = "text-[clamp(0.8125rem,12.5cqw,1.25rem)]";
+  return cn(lines, size, "text-balance font-bold leading-[1.12] tracking-tight [overflow-wrap:anywhere]", longWord && "hyphens-auto");
+}
+
 export function PosterCard({
   title,
   subtitle,
@@ -188,16 +207,28 @@ export function PosterCard({
   testid,
   dataset,
 }: PosterCardProps) {
-  const [failed, setFailed] = React.useState(false);
-  const arts = Array.isArray(art) ? art : art ? [art] : (collage?.flatMap((t) => (t.src ? [t.src] : [])).slice(0, 1) ?? []);
+  const { available, fail } = useArtworkFailures();
   // Four covers make a mosaic; fewer show the first.
-  const mosaic = arts.length >= 4 ? arts.slice(0, 4) : null;
-  const showArt = arts.length > 0 && !failed;
+  const first = Array.isArray(art) ? art[0] : art;
+  const covers = Array.isArray(art) && art.length >= 4 ? art.slice(0, 4) : null;
+  const mosaic = covers?.some(available) ? covers.map((src, i) => ({ src, seed: `${title}-${i}` })) : null;
+  // Explicit collages retain their layout, even if none of the tiles has an image.
+  const tiles = mosaic ?? (!available(first) && collage?.length ? collage.slice(0, 4) : null);
+  const source = tiles ? tiles.find((tile) => available(tile.src))?.src : available(first) ? first : null;
+  const coverless = !source && (tiles !== null || placeholder == null);
   const [sampleArt, setSampleArt] = React.useState(false);
-  const accent = useArtworkAccent(sampleArt && showArt ? arts[0] ?? null : null);
+  const accent = useArtworkAccent(sampleArt ? source ?? null : null);
   const circle = shape === "circle";
   const pct = progress ?? 0;
   const hasDetails = Boolean(subtitle || meta);
+  // Keep the play target in the artwork, clear of taller fallback titles.
+  const playPosition = coverless ? "@container items-start pt-[6%]" : "items-center";
+  const bubble = coverless ? cn(
+    BUBBLE,
+    "size-[clamp(1.625rem,29cqw,2.75rem)] [&>svg]:size-1/2",
+    corner && !badge && "@max-[7rem]:absolute @max-[7rem]:left-2",
+    badge && corner && !onPlay && "@max-[7rem]:hidden",
+  ) : BUBBLE;
   return (
     <div className={cn("group relative min-w-0", className)} data-card-text="overlay"
       onLoadCapture={() => setSampleArt(true)}
@@ -211,53 +242,57 @@ export function PosterCard({
       >
         <div
           className={cn(
-            "relative overflow-hidden bg-muted shadow-lg shadow-black/40 ring-1 ring-wash/5 transition duration-300",
+            "relative overflow-hidden bg-muted shadow-md shadow-black/20 ring-1 ring-wash/5 transition duration-300",
             "group-hover:-translate-y-1 group-hover:shadow-[0_18px_40px_-12px_color-mix(in_oklab,var(--card-accent,var(--accent))_45%,transparent)] group-hover:ring-[color:var(--card-accent,var(--accent))]/60",
             "group-focus-within:ring-2 group-focus-within:ring-[color:var(--card-accent,var(--accent))]",
             circle ? "rounded-full" : "rounded-xl",
             ASPECT[shape],
+            coverless && "@container",
           )}
         >
-          {collage && collage.length > 0 && !(art && !failed) ? (
-            <div className="h-full w-full transition duration-500 group-hover:scale-105">
-              <Collage tiles={collage} seed={title} icon={placeholderIcon} />
-            </div>
-          ) : showArt && mosaic ? (
-            <div className="grid h-full w-full grid-cols-2 grid-rows-2 transition duration-500 group-hover:scale-105">
-              {mosaic.map((src) => (
-                <ArtworkImage key={src} src={src} alt="" loading="lazy" onError={() => setFailed(true)} className="h-full w-full object-cover" />
-              ))}
-            </div>
-          ) : showArt ? (
-            <ArtworkImage src={arts[0]} alt="" loading="lazy" onError={() => setFailed(true)} className="h-full w-full object-cover transition duration-500 group-hover:scale-105" />
-          ) : (
-            (placeholder ?? <ArtPlaceholder seed={title} icon={placeholderIcon} />)
-          )}
+          {tiles ? (
+            <CollageGrid tiles={tiles} available={available} fail={fail} icon={source ? placeholderIcon : undefined}
+              className={cn("transition duration-500 group-hover:scale-105", mosaic && "gap-0")} />
+          ) : source ? (
+            <ArtworkImage src={source} alt="" loading="lazy" onError={() => fail(source)} className="h-full w-full object-cover transition duration-500 group-hover:scale-105" />
+          ) : coverless ? (
+            <CoverPlanes title={title} />
+          ) : placeholder}
           {playable && (onClick || onPlay) && (
-            <div className="absolute inset-0 flex items-center justify-center bg-black/25 opacity-0 transition-opacity duration-300 group-hover:opacity-100 group-focus-within:opacity-100">
-              {!onPlay && <span className={BUBBLE}><Play className="ml-0.5 h-5 w-5 fill-current" /></span>}
+            <div className={cn("absolute inset-0 flex justify-center bg-black/25 opacity-0 transition-opacity duration-300 group-hover:opacity-100 group-focus-within:opacity-100", playPosition)}>
+              {!onPlay && <span className={bubble}><Play className="ml-0.5 h-5 w-5 fill-current" /></span>}
             </div>
           )}
-            <div className="absolute inset-x-0 bottom-0">
-              <ProgressiveBlur direction="up" layers={CARD_BLUR_LAYERS} tint={CARD_SCRIM} className="absolute inset-0" />
-              <div className="relative px-2.5 pb-2.5 [text-shadow:0_1px_2px_color-mix(in_oklab,var(--color-background)_60%,transparent)]" style={{ paddingTop: EDGE_BLUR.fade }}>
-                {/* Two lines before it cuts off: half-width phone cards fit about a dozen characters a line. */}
-                <div className="line-clamp-2 break-words text-sm font-medium leading-snug text-foreground">{title}</div>
-                {hasDetails && (
-                  <HoverReveal>
-                    <DetailsRow subtitle={subtitle} meta={meta} className={cn("pt-0.5", FG_75)} />
-                  </HoverReveal>
-                )}
-                <ProgressBar pct={pct} className="mt-1.5" track="bg-[color-mix(in_oklab,var(--color-foreground)_20%,transparent)]" />
+          <div className="absolute inset-x-0 bottom-0">
+            {!coverless && <ProgressiveBlur direction="up" layers={CARD_BLUR_LAYERS} tint={CARD_SCRIM} className="absolute inset-0" />}
+            <div
+              className={cn(
+                "relative",
+                coverless
+                  ? "bg-[linear-gradient(transparent,#0a0b12ad_32cqw,#0a0b12e6)] px-[7cqw] pb-[7cqw] pt-[32cqw] text-white"
+                  : "px-2.5 pb-2.5 text-foreground [text-shadow:0_1px_2px_color-mix(in_oklab,var(--color-background)_60%,transparent)]",
+                coverless && circle && "px-[18cqw] pb-[14cqw] text-center",
+              )}
+              style={coverless ? undefined : { paddingTop: EDGE_BLUR.fade }}
+            >
+              <div data-card-title="" className={coverless ? coverTitle(title, shape) : "line-clamp-2 break-words text-sm font-medium leading-snug"}>
+                {title}
               </div>
+              {hasDetails && (
+                <HoverReveal>
+                  <DetailsRow subtitle={subtitle} meta={meta} className={coverless ? "pt-0.5 text-white/75" : cn("pt-0.5", FG_75)} />
+                </HoverReveal>
+              )}
+              <ProgressBar pct={pct} className="mt-1.5" track={coverless ? "bg-white/20" : "bg-[color-mix(in_oklab,var(--color-foreground)_20%,transparent)]"} />
             </div>
+          </div>
         </div>
       </button>
       {playable && onPlay && (
         // Touch screens have no hover to reveal it, so there a tap anywhere opens the page.
-        <div className="pointer-events-none absolute inset-x-0 top-0 flex items-center justify-center transition duration-300 group-hover:-translate-y-1 [@media(hover:none)]:hidden" style={{ aspectRatio: shape === "poster" ? "2 / 3" : shape === "wide" ? "16 / 9" : "1 / 1" }}>
+        <div className={cn("pointer-events-none absolute inset-x-0 top-0 flex justify-center transition duration-300 group-hover:-translate-y-1 [@media(hover:none)]:hidden", playPosition)} style={{ aspectRatio: shape === "poster" ? "2 / 3" : shape === "wide" ? "16 / 9" : "1 / 1" }}>
           <button type="button" aria-label={playLabel ?? `Play ${title}`} onClick={onPlay} data-testid={testid ? `${testid}-play` : undefined}
-            className={cn(BUBBLE, "pointer-events-auto opacity-0 outline-none hover:scale-105 focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-white group-hover:opacity-100 group-focus-within:opacity-100")}>
+            className={cn(bubble, "pointer-events-auto opacity-0 outline-none hover:scale-105 focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-white group-hover:opacity-100 group-focus-within:opacity-100")}>
             <Play className="ml-0.5 h-5 w-5 fill-current" />
           </button>
         </div>
