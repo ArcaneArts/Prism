@@ -19,7 +19,7 @@ from run_phase6_web_e2e import ADMIN_PASSWORD, audio, listen_item, play_until, r
 expect.set_options(timeout=20_000)
 
 
-def capture(page, section, name):
+def capture(page, section, name, *, at_end=False):
     shots = os.environ.get("PRISM_P7_SHOTS")
     if not shots:
         return
@@ -28,6 +28,15 @@ def capture(page, section, name):
     original = page.viewport_size
     for width in (390, 820, 1280, 1920):
         page.set_viewport_size({"width": width, "height": 844})
+        if at_end:
+            # Changing the column count can unmount the last row until we scroll back down.
+            page.wait_for_function("""async () => {
+                await new Promise(requestAnimationFrame);
+                window.scrollTo(0, document.documentElement.scrollHeight);
+                await new Promise(requestAnimationFrame);
+                return window.scrollY + innerHeight >= document.documentElement.scrollHeight;
+            }""")
+            expect(section).to_be_in_viewport()
         for theme in ("light", "dark"):
             page.emulate_media(color_scheme=theme, reduced_motion="reduce")
             section.scroll_into_view_if_needed()
@@ -1033,6 +1042,9 @@ def transcode_settings(ctx):
 
 
 SHOWS, BOOKS, SONGS = 430, 450, 1250
+SHOW_CARDS = '[data-testid="shows-grid"] [data-testid^="media-card-"]'
+# At 1400x900 allow ten six-column rows, including the rows buffered offscreen.
+MAX_MOUNTED_SHOWS = 60
 
 
 def fill_catalogue(ctx, root):
@@ -1089,6 +1101,45 @@ def scroll_to_last(page, cards, last, total):
     assert page.get_by_test_id("more-pages").count() == 0
 
 
+def scroll_shows(page, numbers):
+    """Check every mounted window and count each position once as it enters the viewport."""
+    expected = [f"media-card-Harbor {n:04}" for n in numbers]
+    posters = page.locator(SHOW_CARDS)
+    posters.first.wait_for()
+    seen = peak = 0
+    deadline = time.monotonic() + 90
+    while seen < len(expected):
+        assert time.monotonic() < deadline, f"Shows stalled after {seen} of {len(expected)}"
+        cards = posters.evaluate_all("""cards => cards.map(card => {
+            const item = card.closest('[role="listitem"]');
+            const rect = card.getBoundingClientRect();
+            return [Number(item?.getAttribute('aria-posinset')), card.dataset.testid,
+                    Number(item?.getAttribute('aria-setsize')), rect.bottom > 0 && rect.top < innerHeight];
+        })""")
+        assert 0 < len(cards) <= MAX_MOUNTED_SHOWS, f"Shows mounted {len(cards)} cards after {seen} titles"
+        peak = max(peak, len(cards))
+        first = cards[0][0]
+        for index, (pos, title, size, visible) in enumerate(cards):
+            assert pos == first + index and 1 <= pos <= size <= len(expected), (title, first, index, pos, size)
+            assert title == expected[pos - 1], (pos, title, expected[pos - 1])
+            if visible and pos > seen:
+                assert pos == seen + 1, f"Shows skipped from {seen} to {pos}"
+                seen = pos
+        if seen < len(expected):
+            page.evaluate("""() => {
+                window.scrollBy(0, innerHeight * 0.75);
+                return new Promise(requestAnimationFrame);
+            }""")
+
+    assert first > 1, "The first row was never recycled"
+    expect(page.get_by_test_id("more-pages")).to_have_count(0)
+    last = page.get_by_test_id("shows-grid").get_by_test_id(expected[-1])
+    last.scroll_into_view_if_needed()
+    expect(last).to_be_in_viewport(ratio=1)
+    print(f"[ok] Shows reached all {seen} titles in order with at most {peak} cards mounted")
+    return last
+
+
 def whole_library(ctx, root):
     """A large library's Shows, Read and Songs scroll to their last title, and a detail page returns to the same spot."""
     fill_catalogue(ctx, root)
@@ -1099,17 +1150,23 @@ def whole_library(ctx, root):
         })
         page.emulate_media(reduced_motion="reduce")
         go(page, "watch", "shows")
-        show = f"media-card-Harbor {SHOWS:04}"
-        scroll_to_last(page, '[data-testid="shows-grid"] [data-testid^="media-card-"]:not([data-testid$="-play"])', show, SHOWS)
-        capture(page, page.get_by_test_id(show), "shows-last")
-        place = page.evaluate("() => window.scrollY")
+        show = scroll_shows(page, range(1, SHOWS + 1))
+        # Stay just above the end so a jump to the bottom can't pass for restoration.
+        page.evaluate("window.scrollBy(0, -13)")
+        position = "card => [window.scrollY, card.getBoundingClientRect().top]"
+        place, top = show.evaluate(position)
         assert place > 5000, place
-        page.get_by_test_id(show).click(position={"x": 12, "y": 12})
+        show.click(position={"x": 12, "y": 12})
         expect(page.get_by_test_id("detail-title")).to_have_text(f"Harbor {SHOWS:04}")
         page.get_by_test_id("detail-back").click()
-        expect(page.get_by_test_id(show)).to_be_in_viewport()
-        page.wait_for_function("y => Math.abs(window.scrollY - y) < 5", arg=place, timeout=10_000)
-        print(f"[ok] Shows scrolled to the last of {SHOWS}, once each, and a show's page returned to it")
+        expect(show).to_be_in_viewport()
+        page.wait_for_function("y => window.scrollY === y", arg=place, timeout=10_000)
+        restored = show.evaluate(position)
+        assert restored == [place, top], (restored, [place, top])
+        mounted = page.locator(SHOW_CARDS).count()
+        assert 0 < mounted <= MAX_MOUNTED_SHOWS, f"Back mounted {mounted} cards"
+        print(f"[ok] Back restored the last show at scroll Y {place} and card top {top}")
+        capture(page, show, "shows-last", at_end=True)
 
         go(page, "read", "library")
         expect(page.get_by_test_id("read-filter-all")).to_have_text(f"All {BOOKS}")
@@ -1151,9 +1208,7 @@ def whole_library(ctx, root):
         expect(page.get_by_test_id("profile-switcher-btn")).to_have_attribute("data-active-profile", "Junior")
         go(page, "watch", "shows")
         allowed = [n for n in range(1, SHOWS + 1) if n % 7]
-        scroll_to_last(page, '[data-testid="shows-grid"] [data-testid^="media-card-"]:not([data-testid$="-play"])',
-                       f"media-card-Harbor {allowed[-1]:04}", len(allowed))
-        assert page.get_by_test_id("media-card-Harbor 0007").count() == 0
+        scroll_shows(page, allowed)
         print(f"[ok] A child's profile reached the last of its {len(allowed)} shows and saw none rated R")
     finally:
         browser.close()
