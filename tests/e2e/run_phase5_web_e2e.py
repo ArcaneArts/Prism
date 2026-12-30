@@ -71,6 +71,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from playwright.sync_api import sync_playwright  # noqa: E402
 
 from android_live import run_android_live  # noqa: E402
+from player_ui import reveal_video_controls  # noqa: E402
 from run_phase2_web_e2e import pick_free_port, plain_start, sigv4_put_bucket_and_cors, start_minio, stop_minio, stored_file_keys  # noqa: E402
 from run_phase3_web_e2e import make_epub  # noqa: E402
 from run_phase4_web_e2e import MPV_BRIDGE_SCRIPT, Api, go, unauthed_get, wait_until  # noqa: E402
@@ -1522,7 +1523,14 @@ def section_search_and_trickplay(ctx):
         const video = document.querySelector('[data-testid="prism-video-element"]');
         return video && !video.paused && video.currentTime > start + 0.15;
     }""", arg=start, timeout=10_000)
-    assert scrub.count() == 0, "reopening after a denial reused the earlier sprite"
+    # The timeline still previews the time when the sprite is unavailable.
+    reveal_video_controls(page)
+    bar = scrub.bounding_box()
+    scrub.hover(position={"x": bar["width"] * 0.55, "y": bar["height"] / 2})
+    bubble = page.get_by_test_id("trickplay-scrub-preview")
+    bubble.wait_for(timeout=5000)
+    assert bubble.inner_text().strip() == "0:04", "expected 0:04 at 55% of the eight-second clip"
+    assert preview.count() == 0, "reopening after a denial reused the earlier sprite"
     page.get_by_test_id("close-player-btn").click()
     page.get_by_test_id("video-player-modal").wait_for(state="detached", timeout=5000)
     print(f"[ok] Trickplay seek-bar previews: early={xywh_early}, late={xywh_late}, click sought to {cur['t']:.1f}s/{cur['d']:.1f}s; private JPEG decoded and released, video plays without denied preview")

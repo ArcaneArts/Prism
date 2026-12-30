@@ -806,7 +806,7 @@ def main():
             page.get_by_test_id("detail-play-btn").click()
             page.get_by_test_id("video-player-modal").wait_for(timeout=8000)
             got = media_sha256()
-            badge = page.get_by_test_id("playback-delivery-badge").inner_text()
+            badge = page.get_by_test_id("playback-delivery-badge").text_content()
             assert "Direct Encrypted S3" in badge, f"video: expected Direct Encrypted S3 badge, got {badge}"
             page.wait_for_function("""() => {
                 const video = document.querySelector('[data-testid="prism-video-element"]');

@@ -18,6 +18,7 @@ from urllib.request import Request, urlopen
 
 sys.dont_write_bytecode = True
 
+from player_ui import reveal_video_controls
 from run_phase3_web_e2e import make_epub, make_pdf
 from run_phase4_web_e2e import load_fixture_module, open_comic, wait_indicator
 from run_phase5_web_e2e import import_files, library_bytes, movie_by_title, range_movie, stored_file_keys
@@ -857,6 +858,7 @@ def fallback(ctx, item_id, *, lose_reply=False):
         wait_until(lambda: not receiver("GET", "/_relay/health")["worker_connected"], 8, "disconnect")
         api("PUT", settings, config)
         wait_until(lambda: receiver("GET", "/_relay/health")["linked_devices"] >= 2, 8, "reconnect")
+        reveal_video_controls(page)
         with page.expect_response(lambda response: response.request.method == "DELETE" and response.status == 204
                                   and response.url == receiver.base + "/api/v1/transcode/" + job["session_id"],
                                   timeout=30_000) as stop:

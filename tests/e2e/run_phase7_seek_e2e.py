@@ -5,6 +5,7 @@ import time
 
 sys.dont_write_bytecode = True
 
+from player_ui import reveal_video_controls
 from run_phase7_audio_e2e import (
     FILM, VIDEO, attach_meter, check_position, choose_captions, expect_captions, hear,
     make_subtitled_movie, run_movie_test, sign_in, take_request, wait_until,
@@ -27,6 +28,7 @@ def observe_jobs(page):
 
 
 def close_player(page, sessions, stopped, expected):
+    reveal_video_controls(page)
     with page.expect_response(lambda response: response.request.method == "DELETE" and "/transcode/" in response.url):
         page.get_by_test_id("close-player-btn").click()
     assert [response.status for response in sessions] == [200] * expected

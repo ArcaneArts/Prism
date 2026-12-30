@@ -8,12 +8,13 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+from struct import iter_unpack
 
 sys.dont_write_bytecode = True
 
 from playwright.sync_api import sync_playwright
 
-from player_ui import check_contrast
+from player_ui import reveal_video_controls
 from run_phase6_web_e2e import (
     ADMIN_PASSWORD, S3_BUCKET, Api, plain_s3_library, sign_in, sigv4, start_worker, stop_worker, wait_until,
 )
@@ -191,12 +192,32 @@ def check_position(video, target=7.33):
 
 
 def check_layout(page, track):
+    def linear(channel):
+        value = channel / 255
+        return value / 12.92 if value <= 0.04045 else ((value + 0.055) / 1.055) ** 2.4
+
     modal = page.get_by_test_id("video-player-modal")
     capture(page, modal, "soundtrack")
     original = page.viewport_size
-    check_contrast(page, [track])
+    # The native select is transparent. Measure the visible icon against the paused picture.
+    icon = track.locator("..").locator("svg")
+    track.focus()
+    assert track.evaluate("el => getComputedStyle(el.parentElement).boxShadow !== 'none'")
+    for theme in ("dark", "light"):
+        page.emulate_media(color_scheme=theme, reduced_motion="reduce")
+        page.wait_for_function("theme => document.documentElement.dataset.theme === theme", arg=theme)
+        pixels = subprocess.run([
+            "ffmpeg", "-nostdin", "-v", "error", "-i", "pipe:0", "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1",
+        ], input=icon.screenshot(), capture_output=True, check=True).stdout
+        light = sorted(0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b)
+                       for r, g, b in iter_unpack("BBB", pixels))
+        # Ignore isolated pixels and antialiased edges.
+        contrast = (light[len(light) * 9 // 10] + 0.05) / (light[len(light) // 10] + 0.05)
+        assert contrast >= 4.5, (theme, contrast)
+        print(f"[ok] {theme} audio icon contrast {contrast:.1f}:1")
     for width in (390, 820, 1280, 1920):
         page.set_viewport_size({"width": width, "height": 844})
+        track.tap(trial=True)
         for control in (track, page.get_by_test_id("close-player-btn"), page.get_by_test_id(VIDEO)):
             box = control.bounding_box()
             assert box and box["x"] >= 0 and box["x"] + box["width"] <= width + 1, (width, box)
@@ -382,7 +403,7 @@ def check_incompatible_hls(page, video, track):
     assert track.input_value() == "2"
     print(f"[ok] Two incompatible HLS sessions stopped. Manual retry kept track 2 paused at {position:.3f} s, 1.25x")
     track.select_option("1")
-    page.get_by_test_id("playback-delivery-badge").filter(has_text="Worker Direct Play").wait_for()
+    page.get_by_test_id("playback-delivery-badge").filter(has_text="Worker Direct Play").wait_for(state="attached")
     check_position(video)
 
 
@@ -430,7 +451,7 @@ def section_audio(ctx, item_id):
         session = pending.value.json()
         assert session["delivery"] == "worker_hls", session["delivery"]
         assert abs(session["stream_start_ms"] - 6000) <= 20, session["stream_start_ms"]
-        badge.filter(has_text="Worker HLS").wait_for()
+        badge.filter(has_text="Worker HLS").wait_for(state="attached")
         assert first.value.text().count("#EXTINF:") == 1
         page.wait_for_function("typeof window.releaseSource === 'function'")
     assert refreshed.value.text().count("#EXTINF:") == 4
@@ -446,13 +467,14 @@ def section_audio(ctx, item_id):
     alternate = hear(video, 880)
     print(f"[ok] paused switch to {alternate} Hz at {after:.3f} s, same frame")
     wait_until(lambda: video.evaluate("video => video.currentTime") > 8.5, 5, "alternate advancing")
+    reveal_video_controls(page)
     began = time.monotonic()
     playing_at = video.evaluate("video => video.currentTime")
     with page.expect_response(lambda response: response.request.method == "DELETE" and
                               response.url.endswith(f"/api/v1/transcode/{session['session_id']}")) as stopping:
         track.select_option("1")
     assert stopping.value.ok, stopping.value.status
-    page.get_by_text("Worker Direct Play", exact=True).wait_for()
+    page.get_by_text("Worker Direct Play", exact=True).wait_for(state="attached")
     restored = hear(video, 440)
     returned = started_near(video, playing_at, began)
     print(f"[ok] playing switch to {restored} Hz at {returned:.3f} s, previous HLS stopped")
@@ -498,7 +520,7 @@ def section_audio(ctx, item_id):
     check_position(video)
     expect_captions(video, "fr", "Français: Red", 7, 8)
     track.select_option("1")
-    badge.filter(has_text="Worker Direct Play").wait_for()
+    badge.filter(has_text="Worker Direct Play").wait_for(state="attached")
     check_position(video)
     check_recovery(ctx["api"], page, video, track)
     if not page.evaluate("""MediaSource.isTypeSupported('video/mp4; codecs="avc1.42E01E"')"""):

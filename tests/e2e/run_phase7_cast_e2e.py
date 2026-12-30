@@ -268,6 +268,7 @@ def show(ctx, episodes):
         until(page, "tv.loads.length === 1 && tv.player.currentTime > 2", 40, "the first episode on the TV")
         video = release()
         assert not video.evaluate("v => v.controls")
+        assert page.get_by_test_id("video-controls").count() == 0
         video.press("Space")
         page.evaluate("() => { tv.delayReply = false; tv.reply(); }")
         page.get_by_test_id("cast-active-bar").wait_for()
@@ -319,7 +320,7 @@ def show(ctx, episodes):
                    "the local player to finish seeking")
         assert abs(video.evaluate("v => v.currentTime") - stopped) < 0.4
         assert video.evaluate("v => v.paused") and tv(page, "playedHere") == 0
-        video.evaluate("v => v.play()")
+        page.get_by_test_id("video-play-toggle").click()
         wait_until(lambda: video.evaluate("v => v.currentTime") > stopped + 0.5, 10, "Play after casting")
         print(f"[ok] The next episode played only on the TV. Stop left the browser paused at {stopped:.2f} s until Play")
 

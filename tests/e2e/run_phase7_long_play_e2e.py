@@ -10,6 +10,7 @@ from urllib.parse import urlsplit
 
 from playwright.sync_api import expect
 
+from player_ui import reveal_video_controls
 from run_phase6_web_e2e import (
     ADMIN_PASSWORD, audio, go, listen_item, session_token, sign_in, start_worker, stop_worker, wait_until,
 )
@@ -197,6 +198,7 @@ def watch(ctx, item, *, convert):
         session.clean(1)
         saved = ctx["api"]("GET", f"/api/v1/items/{job_item(session)}")["summary"]["progress"]
         assert saved and saved["position_ms"] > 5000, saved
+        reveal_video_controls(page)
         page.get_by_test_id("close-player-btn").click()
         print(f"[ok] {'Converted' if convert else 'Direct'} film ran from {started:.1f}s to {at:.1f}s across "
               f"{len(session.tokens) - 1} token refreshes with one session (longest pause between clock samples "
@@ -237,6 +239,7 @@ def tabs(ctx, item, *, lan):
         assert len(refreshes) >= 2 and {status for _, status in refreshes} == {200}, [status for _, status in refreshes]
         assert len({token for token, _ in refreshes}) == len(refreshes), "a refresh token was used twice"
         kept = len(refreshes)
+        reveal_video_controls(first)
         first.get_by_test_id("close-player-btn").click()
         go(second, "watch")
         second.get_by_test_id("profile-switcher-btn").click()
