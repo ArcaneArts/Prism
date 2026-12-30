@@ -94,6 +94,14 @@ pub async fn build_library_dto(
     user_access: Option<prism_core::LibraryAccessLevel>,
 ) -> AppResult<LibraryDto> {
     let sources = storage_repo::list_library_sources(state.db.pool(), lib.id).await?;
+    Ok(library_dto(lib, user_access, sources))
+}
+
+pub(super) fn library_dto(
+    lib: &storage_repo::LibraryRow,
+    user_access: Option<prism_core::LibraryAccessLevel>,
+    sources: Vec<storage_repo::LibrarySourceRow>,
+) -> LibraryDto {
     let mapped = sources
         .into_iter()
         .map(|ls| LibrarySourceAttachmentDto {
@@ -105,7 +113,7 @@ pub async fn build_library_dto(
         })
         .collect();
 
-    Ok(LibraryDto {
+    LibraryDto {
         id: lib.id,
         name: lib.name.clone(),
         content_type: parse_content_type(&lib.content_type),
@@ -117,7 +125,7 @@ pub async fn build_library_dto(
         image_artifact_id: lib.image_artifact_id,
         color: lib.color.clone(),
         created_at: lib.created_at,
-    })
+    }
 }
 
 // --- Storage Connections ---

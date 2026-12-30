@@ -21,13 +21,14 @@ use prism_protocol::{
     UpdateProgressRequest, WatchHomeResponse,
 };
 use serde::Deserialize;
+use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
 use crate::auth::AuthUser;
 use crate::error::AppResult;
 use crate::relay_client::{RelayFileOffset, MAX_RESPONSE_BODY_BYTES};
-use crate::routes::admin::build_library_dto;
-use crate::routes::music_shelves::browse_libraries;
+use crate::routes::admin::library_dto;
+use crate::routes::music_shelves::{browse_libraries, ALBUM_ARTIST_PREDICATE};
 use crate::state::WorkerState;
 
 /// 404 (not 403, so restricted titles are not even confirmed to exist) when the caller's active
@@ -200,26 +201,132 @@ pub fn item_row_to_summary(
     }
 }
 
+#[derive(Debug, Deserialize)]
+pub struct LibrariesQuery {
+    pub browse: Option<String>,
+}
+
+const CONTINUE_WATCHING: &str = "NOT pp.completed AND pp.position_ms > 0
+    AND mi.client_tab = 'watch'
+    AND mi.item_kind IN ('movie', 'episode', 'unclassified_video', 'podcast_episode')";
+
+/// A library belongs to a section if one of its visible titles can appear in that list.
+/// The configured library type is only a hint for ingest.
+async fn libraries_in_section(
+    state: &WorkerState,
+    auth: &AuthUser,
+    libraries: &[Uuid],
+    section: &str,
+) -> AppResult<HashSet<Uuid>> {
+    let (tab, kinds): (&str, &[&str]) = match section {
+        "watch" => ("watch", &["movie", "series", "podcast_episode"]),
+        "movies" => ("watch", &["movie"]),
+        "shows" => ("watch", &["series"]),
+        "video_podcasts" => ("watch", &["podcast_episode"]),
+        "listen" => (
+            "listen",
+            &["album", "track", "audiobook", "podcast_episode"],
+        ),
+        "albums" | "artists" => ("listen", &["album"]),
+        "songs" => ("listen", &["track"]),
+        "genres" => ("listen", &["album", "track"]),
+        "audiobooks" => ("listen", &["audiobook"]),
+        "audio_podcasts" => ("listen", &["podcast_episode"]),
+        "read" => ("read", &["ebook"]),
+        _ => return Err(PrismError::BadRequest(format!("unknown browse scope {section}")).into()),
+    };
+    let join = match section {
+        "artists" => {
+            format!("JOIN music_album_details d ON d.item_id = mi.id AND {ALBUM_ARTIST_PREDICATE}")
+        }
+        "genres" => "JOIN media_tags t ON t.item_id = mi.id".into(),
+        _ => String::new(),
+    };
+    let visible = if kinds.contains(&"track") {
+        visibility_predicate("mi.id", 4)
+    } else {
+        rating_predicate("mi.id", 4)
+    };
+    let restrictions = auth.restrictions(state).await?;
+    let (rank, unrated) = restrictions.sql_binds();
+    // Keep visibility correlated to each candidate. Without the scalar SELECT PostgreSQL
+    // can hash effective ratings for the whole catalog before finding the first match.
+    let mut sql = format!(
+        "SELECT lib.id FROM unnest($1::uuid[]) AS lib(id)
+         WHERE EXISTS (
+             SELECT 1 FROM media_items mi {join}
+             WHERE mi.library_id = lib.id AND mi.client_tab = $2
+               AND mi.item_kind = ANY($3) AND (SELECT {visible})
+         )"
+    );
+    // Start from this profile's progress instead of searching every episode in the library.
+    if section == "watch" {
+        sql.push_str(&format!(
+            " UNION SELECT mi.library_id FROM playback_progress pp
+              JOIN media_items mi ON mi.id = pp.item_id
+              WHERE pp.profile_key = $6 AND mi.library_id = ANY($1)
+                AND {CONTINUE_WATCHING} AND (SELECT {visible})"
+        ));
+    }
+    let mut query = sqlx::query_scalar::<_, Uuid>(&sql)
+        .bind(libraries)
+        .bind(tab)
+        .bind(kinds)
+        .bind(rank)
+        .bind(unrated);
+    if section == "watch" {
+        query = query.bind(ProfileScope::new(auth.user.id, restrictions.profile_id).key());
+    }
+    let ids = query
+        .fetch_all(state.db.pool())
+        .await
+        .map_err(|e| PrismError::Database(format!("list libraries in section: {e}")))?;
+    Ok(ids.into_iter().collect())
+}
+
 pub async fn list_libraries(
     State(state): State<WorkerState>,
     auth: AuthUser,
+    Query(q): Query<LibrariesQuery>,
 ) -> AppResult<Json<Vec<LibraryDto>>> {
-    let all_libs = storage_repo::list_all_libraries(state.db.pool()).await?;
-    let perms = users_repo::list_user_library_permissions(state.db.pool(), auth.user.id).await?;
-    let mut out = Vec::new();
-    for lib in all_libs {
-        let access = if auth.user.is_admin || auth.user.is_owner {
-            Some(LibraryAccessLevel::ReadWrite)
-        } else {
-            perms
-                .iter()
-                .find(|p| p.library_id == lib.id)
-                .map(|p| p.parsed_access_level())
-        };
-        if let Some(level) = access {
-            out.push(build_library_dto(&state, &lib, Some(level)).await?);
-        }
+    let pool = state.db.pool();
+    let libraries = storage_repo::list_all_libraries(pool).await?;
+    let mut access: HashMap<_, _> = if auth.user.is_admin || auth.user.is_owner {
+        libraries
+            .iter()
+            .map(|l| (l.id, LibraryAccessLevel::ReadWrite))
+            .collect()
+    } else {
+        users_repo::list_user_library_permissions(pool, auth.user.id)
+            .await?
+            .into_iter()
+            .map(|p| (p.library_id, p.parsed_access_level()))
+            .collect()
+    };
+    if let Some(section) = q.browse {
+        let ids: Vec<_> = access.keys().copied().collect();
+        let visible = libraries_in_section(&state, &auth, &ids, &section).await?;
+        access.retain(|id, _| visible.contains(id));
     }
+    let ids: Vec<_> = access.keys().copied().collect();
+    let mut sources = HashMap::new();
+    for source in storage_repo::list_sources_for_libraries(pool, &ids).await? {
+        sources
+            .entry(source.library_id)
+            .or_insert_with(Vec::new)
+            .push(source);
+    }
+    let out = libraries
+        .iter()
+        .filter_map(|lib| {
+            let level = *access.get(&lib.id)?;
+            Some(library_dto(
+                lib,
+                Some(level),
+                sources.remove(&lib.id).unwrap_or_default(),
+            ))
+        })
+        .collect();
     Ok(Json(out))
 }
 
@@ -340,10 +447,7 @@ pub async fn watch_home(
         JOIN media_items mi ON mi.id = pp.item_id
         WHERE pp.profile_key = $1
           AND mi.library_id = ANY($2)
-          AND pp.completed = FALSE
-          AND pp.position_ms > 0
-          AND mi.client_tab = 'watch'
-          AND mi.item_kind IN ('movie', 'episode', 'unclassified_video', 'podcast_episode')
+          AND {CONTINUE_WATCHING}
           AND {vis}
         ORDER BY pp.last_played_at DESC
         LIMIT 20
