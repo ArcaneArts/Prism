@@ -1,19 +1,22 @@
 //! Watch > Movies: every movie the caller can see, a page at a time, sorted and filtered on the
 //! server so a library of thousands loads as fast as one of ten.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use axum::extract::{Query, State};
 use axum::Json;
+use base64::engine::general_purpose::STANDARD;
+use base64::Engine;
 use prism_core::PrismError;
 use prism_db::repos::catalog as catalog_repo;
 use prism_db::repos::profiles::rating_predicate;
-use prism_protocol::MovieBrowseResponse;
+use prism_protocol::{MovieBrowseResponse, MoviePosterPreviewDto};
 use serde::Deserialize;
 use uuid::Uuid;
 
 use crate::auth::AuthUser;
 use crate::error::AppResult;
+use crate::ingest::artwork::sniff_image;
 use crate::routes::catalog::{item_row_to_summary, progress_to_dto};
 use crate::state::WorkerState;
 
@@ -59,6 +62,28 @@ fn order_by(sort: Option<&str>, order: Option<&str>) -> AppResult<String> {
     Ok(format!(
         "{col} {dir}, lower(COALESCE(mi.sort_title, mi.title)), mi.id"
     ))
+}
+
+fn page_previews(
+    poster_ids: &[Uuid],
+    mut ready: HashMap<Uuid, (Uuid, Vec<u8>)>,
+) -> BTreeMap<Uuid, MoviePosterPreviewDto> {
+    poster_ids
+        .iter()
+        .filter_map(|id| {
+            let (thumbnail_artifact_id, jpeg) = ready.remove(id)?;
+            if sniff_image(&jpeg) != Some("image/jpeg") || !jpeg.ends_with(&[0xff, 0xd9]) {
+                return None;
+            }
+            Some((
+                *id,
+                MoviePosterPreviewDto {
+                    thumbnail_artifact_id,
+                    preview_jpeg: STANDARD.encode(jpeg),
+                },
+            ))
+        })
+        .collect()
 }
 
 /// `GET /api/v1/watch/movies`.
@@ -141,6 +166,17 @@ pub async fn browse_movies(
         .map(|r| item_row_to_summary(r, progress.get(&r.id).map(progress_to_dto), None, None))
         .collect();
 
+    // Look up only posters from the authorized, filtered page. Several movies may share one.
+    let mut poster_ids: Vec<_> = rows.iter().filter_map(|r| r.poster_artifact_id).collect();
+    poster_ids.sort_unstable();
+    poster_ids.dedup();
+    let poster_previews = if poster_ids.is_empty() {
+        BTreeMap::new()
+    } else {
+        let ready = crate::movie_thumbnails::for_page(&state, &poster_ids).await;
+        page_previews(&poster_ids, ready)
+    };
+
     // What the filter menus offer: everything visible, before filtering.
     let all = format!(
         "FROM media_items mi WHERE mi.library_id = ANY($1) AND mi.item_kind = 'movie' AND {}",
@@ -170,6 +206,7 @@ pub async fn browse_movies(
 
     Ok(Json(MovieBrowseResponse {
         items,
+        poster_previews,
         total,
         genres,
         decades,
@@ -178,7 +215,28 @@ pub async fn browse_movies(
 
 #[cfg(test)]
 mod tests {
-    use super::order_by;
+    use super::{order_by, page_previews};
+    use std::collections::HashMap;
+    use uuid::Uuid;
+
+    #[test]
+    fn only_ready_posters_on_the_page_get_previews() {
+        let poster = Uuid::new_v4();
+        let thumbnail = Uuid::new_v4();
+        let off_page = Uuid::new_v4();
+        let missing = Uuid::new_v4();
+        let truncated = Uuid::new_v4();
+        let jpeg = vec![0xff, 0xd8, 0xff, 0xe0, 0, 2, 0xff, 0xd9];
+        let ready = HashMap::from([
+            (poster, (thumbnail, jpeg.clone())),
+            (off_page, (Uuid::new_v4(), jpeg)),
+            (truncated, (Uuid::new_v4(), vec![0xff, 0xd8, 0xff])),
+        ]);
+        let previews = page_previews(&[poster, missing, truncated], ready);
+        assert_eq!(previews.len(), 1);
+        assert_eq!(previews[&poster].thumbnail_artifact_id, thumbnail);
+        assert_eq!(previews[&poster].preview_jpeg, "/9j/4AAC/9k=");
+    }
 
     #[test]
     fn sorts_default_to_the_useful_direction() {

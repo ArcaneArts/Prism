@@ -1269,11 +1269,21 @@ export interface components {
             /** @description Genres among the movies the caller can see (in the chosen library), by name. */
             genres: string[];
             items: components["schemas"]["MediaItemSummaryDto"][];
+            /** @description Ready previews keyed by the original poster_artifact_id of movies on this page. */
+            poster_previews?: {
+                [key: string]: components["schemas"]["MoviePosterPreviewDto"];
+            };
             /**
              * Format: int64
              * @description Movies matching the filters, across all pages.
              */
             total: number;
+        };
+        MoviePosterPreviewDto: {
+            /** @description Tiny JPEG encoded as standard base64 without a data URL prefix. */
+            preview_jpeg: string;
+            /** Format: uuid */
+            thumbnail_artifact_id: string;
         };
         /** @description One stream playing now, from recent progress heartbeats and live transcode sessions. */
         NowPlayingDto: {

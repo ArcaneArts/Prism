@@ -227,5 +227,6 @@ async fn movies_sort_filter_and_page_on_the_server() {
     )
     .await;
     assert_eq!((bobs.total, bobs.items.len(), bobs.genres.len()), (0, 0, 0));
+    assert!(bobs.poster_previews.is_empty());
     h.worker.shutdown().await;
 }
