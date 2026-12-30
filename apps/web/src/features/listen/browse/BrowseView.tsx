@@ -37,7 +37,12 @@ export function BrowseView({
       <BrowseTiles value={category} onChange={onCategory} />
       <div role="tabpanel" id="browse-panel" aria-labelledby={`browse-tab-${category ?? "overview"}`} className="space-y-5">
         {category === null && (
-          <MusicSection home={home} onOpenAlbum={open.onOpenAlbum} onOpenArtist={open.onOpenArtist}>
+          <MusicSection
+            home={home}
+            onOpenAlbum={open.onOpenAlbum}
+            onOpenArtist={open.onOpenArtist}
+            onOpenAudiobook={open.onOpenAudiobook}
+          >
             {!!home.recent_playlists?.length && <RecentPlaylistsShelf playlists={home.recent_playlists} onOpen={open.onOpenPlaylist} />}
           </MusicSection>
         )}
