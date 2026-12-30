@@ -42,6 +42,10 @@ pub fn spawn_job_worker(
         let mut lanes = vec![
             tokio::spawn(schedule_upload_cleanup(state.clone(), shutdown_rx.clone())),
             tokio::spawn(crate::auto_scan::run(state.clone(), shutdown_rx.clone())),
+            tokio::spawn(crate::movie_thumbnails::run(
+                state.clone(),
+                shutdown_rx.clone(),
+            )),
             tokio::spawn(run_lane(
                 state.clone(),
                 shutdown_rx.clone(),
