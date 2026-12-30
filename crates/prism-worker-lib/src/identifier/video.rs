@@ -46,13 +46,13 @@ pub(crate) async fn local_nfo(video: &Path) -> Option<NfoMetadata> {
 pub(super) async fn identify_video(
     state: &WorkerState,
     obj: &catalog_repo::SourceObjectRow,
-    local_full: Option<&Path>,
+    local_full: Option<(&prism_storage::LocalFsDriver, &Path)>,
     probe_opt: Option<&MediaProbeResult>,
     pending_items: &[(Uuid, Uuid)],
     hand_off: bool,
 ) -> Result<()> {
     // Check optional local .nfo sidecar first
-    let nfo_meta = if let Some(lp) = local_full {
+    let nfo_meta = if let Some((_, lp)) = local_full {
         local_nfo(lp).await
     } else {
         None
@@ -132,6 +132,10 @@ pub(super) async fn identify_video(
     }
 
     let final_state = if matched_any {
+        // Identification can merge versions. Look up the surviving movie through the file.
+        if let Some((local, _)) = local_full {
+            super::movie_artwork::attach(state, local, std::slice::from_ref(obj), None).await;
+        }
         // Extras filed before their movie or show was.
         if !parsed.looks_like_extra {
             if let Err(e) = super::extras::adopt_waiting_extras(state, obj).await {
@@ -835,7 +839,7 @@ async fn unfile_automatic_movies(state: &WorkerState, item_ids: &[Uuid]) -> Resu
 }
 
 /// True when a folder on the path holds extras (`Featurettes/`, `Behind the Scenes/`, ...).
-fn in_extras_folder(relative_path: &str) -> bool {
+pub(super) fn in_extras_folder(relative_path: &str) -> bool {
     const EXTRAS: [&str; 10] = [
         "featurettes",
         "featurette",

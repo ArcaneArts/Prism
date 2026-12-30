@@ -4,6 +4,24 @@ use uuid::Uuid;
 
 use crate::state::WorkerState;
 
+/// Largest picture accepted (a phone photo fits).
+pub const MAX_IMAGE_BYTES: usize = 12 * 1024 * 1024;
+
+/// The image type, read from the file's first bytes (the declared type isn't trusted).
+pub(crate) fn sniff_image(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        Some("image/png")
+    } else if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        Some("image/jpeg")
+    } else if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        Some("image/webp")
+    } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        Some("image/gif")
+    } else {
+        None
+    }
+}
+
 pub async fn cache_inline_artwork(
     state: &WorkerState,
     fingerprint: &str,
